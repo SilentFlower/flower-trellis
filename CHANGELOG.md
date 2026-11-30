@@ -4,6 +4,61 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [0.6.13](https://github.com/SilentFlower/flower-trellis/compare/v0.6.12...v0.6.13) (2026-11-30)
+
+
+### ✨ 新功能 Features
+
+* **brief:** 同步关键取舍展示与规划审查规则 ([338ceaf](https://github.com/SilentFlower/flower-trellis/commit/338ceaf94afca8f66a35e33b94d7941ca065e2e9))
+* **confirmation:** 实现 Codex 与 Claude 后台超时确认 ([9fbd2f8](https://github.com/SilentFlower/flower-trellis/commit/9fbd2f89a763573e7c46fe84b9f98269ce8e6d84))
+* **confirmation:** 将确认运行时迁移为项目内 Python ([016cde7](https://github.com/SilentFlower/flower-trellis/commit/016cde775f1a8dec3a1a01634802915369e9c19e))
+* **confirmation:** 支持 Codex 后台计时与单次领取 ([fdb4198](https://github.com/SilentFlower/flower-trellis/commit/fdb4198ccf0475240a5880e15fe9c84dea4f7de1))
+* **confirmation:** 支持绑定原生窗口的后台超时确认 ([d98888f](https://github.com/SilentFlower/flower-trellis/commit/d98888fc9a9ed79e25cdce3d8d2e5d8654ecf3fa))
+* **confirmation:** 统一原生会话前台确认 ([e0aebc1](https://github.com/SilentFlower/flower-trellis/commit/e0aebc132bb6ed4e8cc84f7c7817783decdee7ec))
+* **gpt:** 明确限制与兜底的工程判断规则 ([0d67473](https://github.com/SilentFlower/flower-trellis/commit/0d6747337bb7218c00b57e1844d592681fb61deb))
+* **session:** 将工作流提示扩展到全部 GPT 模型 ([9e5f07e](https://github.com/SilentFlower/flower-trellis/commit/9e5f07eaff810c0e01b42359d6a8ee870470514a))
+* **session:** 接入前台限时确认与退出清理 ([5517830](https://github.com/SilentFlower/flower-trellis/commit/551783027f3ada4057c86b1f992a06b0169f305b))
+* **skills:** 同步业务 Wave 与小时工时协作规则 ([70c96ee](https://github.com/SilentFlower/flower-trellis/commit/70c96ee463a85ebead84626f5c2cc6ae6faf6d14))
+
+
+### 🐛 修复 Bug Fixes
+
+* **codex:** 为启动状态段留出上下文预算 ([64ca495](https://github.com/SilentFlower/flower-trellis/commit/64ca495f78a3ebc6089561c1033b4bce57ef87f6))
+* **confirmation:** 从当前回合观察两端自动确认 ([60a565e](https://github.com/SilentFlower/flower-trellis/commit/60a565eaf43d9af5b35d464e03f6754fd3c37f27))
+* **confirmation:** 以输入事件序号统一两端确认 ([eb41a07](https://github.com/SilentFlower/flower-trellis/commit/eb41a073d7379b83fb5bf9dcbb6e3646c04f897f))
+* **confirmation:** 修复 Codex 内置窗口定位与混用确认 ([cfc3ec2](https://github.com/SilentFlower/flower-trellis/commit/cfc3ec23dba421e3e07fe574ab929393ab51f7c4))
+* **confirmation:** 修复 Python 3.8 夹具与日志追加误判 ([0d9db53](https://github.com/SilentFlower/flower-trellis/commit/0d9db53e661512bd949f659ea3ac898e92b28a2e))
+* **confirmation:** 修复 Windows 文件共享占用竞争 ([8e24d13](https://github.com/SilentFlower/flower-trellis/commit/8e24d131abc7724413ce4bac26137e18447fed33))
+* **confirmation:** 修复 Windows 目录锁短暂拒绝创建 ([6b09023](https://github.com/SilentFlower/flower-trellis/commit/6b0902332c7d2ae40070a55fdbcb1ecc657ce527))
+* **confirmation:** 减少重复观察的锁竞争与写盘 ([e7acd12](https://github.com/SilentFlower/flower-trellis/commit/e7acd129500baf297476ee9276a0b394d59c94a2))
+* **confirmation:** 分离回合来源并移除多余确认拦截 ([3702d40](https://github.com/SilentFlower/flower-trellis/commit/3702d40b09c2c190a0d421064fca57ae4c81f849))
+* **confirmation:** 同步 8 MiB 任务元数据上限 ([ef614ae](https://github.com/SilentFlower/flower-trellis/commit/ef614ae913df3621990c4d534c0fe34dc36c0de7))
+* **confirmation:** 完善原生确认运行时与失效恢复 ([12ca130](https://github.com/SilentFlower/flower-trellis/commit/12ca130e4ac02441dbf83298cdc94250b764b773))
+* **confirmation:** 撤销共享服务超时确认并恢复人工确认 ([ab6f5cb](https://github.com/SilentFlower/flower-trellis/commit/ab6f5cba917cca20c42740fb4440c9c22418f397))
+* **confirmation:** 支持原生 Windows 后台超时确认 ([ef33e72](https://github.com/SilentFlower/flower-trellis/commit/ef33e724b329aea745af069d32c31eae0341d070))
+* **confirmation:** 支持恢复回合并修正会话身份识别 ([8eb4c02](https://github.com/SilentFlower/flower-trellis/commit/8eb4c02eaf3bb595826200fba1d0cbb49a24a784))
+* **confirmation:** 支持未绑定任务的 Brief 确认 ([1203748](https://github.com/SilentFlower/flower-trellis/commit/1203748888a536f99f4608797eeda831fdf98557))
+* **confirmation:** 支持未绑定任务的 Brief 确认 ([d6a2cd1](https://github.com/SilentFlower/flower-trellis/commit/d6a2cd19ae662af92466e59cf05fbebf51fd1fb1))
+* **confirmation:** 支持长会话与大型确认计划 ([a4f159d](https://github.com/SilentFlower/flower-trellis/commit/a4f159d58d7cc3ea0cba81e65c771947dcd58db0))
+* **confirmation:** 移除超时自动确认并恢复人工确认 ([45c9eb8](https://github.com/SilentFlower/flower-trellis/commit/45c9eb80031c1c7f31e0068a65fb6fe627e884aa))
+* **confirmation:** 空轮询跳过状态写锁 ([3c6291d](https://github.com/SilentFlower/flower-trellis/commit/3c6291d45d4a2a4bb2e22af0b9bdb97fe277f4d9))
+* **confirmation:** 隔离进程归属测试并保留权限拒绝边界 ([e3923d7](https://github.com/SilentFlower/flower-trellis/commit/e3923d7f1ad919b3ac4de5655c931e21560c0e10))
+* **gpt:** 统一 GPT 工作流提示 ([4a9c6ff](https://github.com/SilentFlower/flower-trellis/commit/4a9c6ffd781db831e3cdb23207912a5c82ca9071))
+* **hooks:** 同步索引发现修复与大目录预算回归 ([975cf5f](https://github.com/SilentFlower/flower-trellis/commit/975cf5f5c1927bd614b2f3e8c09c940dd70301a0))
+* **skills:** 同步具体业务摘要与校验规则 ([b01131e](https://github.com/SilentFlower/flower-trellis/commit/b01131e5da1f7df2c21bce9c8a9fe7fc91fd6538))
+* **update:** 升级快照排除运行时资料并前置范围判定 ([2cdc2de](https://github.com/SilentFlower/flower-trellis/commit/2cdc2de7233ed17aff3b84af9f5e85a720fccfec))
+* **update:** 清理历代自动确认遗留配置 ([c6f0c79](https://github.com/SilentFlower/flower-trellis/commit/c6f0c798ffb2cd63a8acbd48accd4b97a7d2c7d9))
+
+
+### 📝 文档 Docs
+
+* 同步 Trellis Meta 的术语修订 ([972160b](https://github.com/SilentFlower/flower-trellis/commit/972160be06b92d6896b23c57b96a1b9d5de9cbb2))
+
+
+### 🧰 维护 Maintenance
+
+* **trellis:** 同步项目 Flower 至 0.6.13-beta.24 ([2ff74ab](https://github.com/SilentFlower/flower-trellis/commit/2ff74ab89abce7ed5be1482143b6688699c58f05))
+
 ## [0.6.13-beta.24](https://github.com/SilentFlower/flower-trellis/compare/v0.6.13-beta.22...v0.6.13-beta.24) (2026-11-20)
 
 
