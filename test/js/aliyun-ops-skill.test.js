@@ -345,14 +345,22 @@ test("统一阿里云 Skill 源、快照与双平台保持一致", () => {
   assert.match(skill, /不自动创建、复制、合并、改写、改权限或删除/);
   assert.match(skill, /MSE 当前配置与历史配置无 `--grep` 时只输出摘要/);
   assert.match(skill, /不提供任意远程 shell/);
+  assert.match(skill, /三级受控边界/);
+  assert.match(skill, /ack\.py patch/);
+  assert.match(skill, /NONE_CONTROL/);
 
   const ackReference = fs.readFileSync(path.join(sourceCodex, "references/ack.md"), "utf8");
   assert.match(ackReference, /--via-workbench/);
   assert.match(ackReference, /ecs-workbench:LoginECSInstance/);
   assert.match(ackReference, /Secret 的 `data` 和 `stringData` 值始终输出/);
+  assert.match(ackReference, /set-strategy/);
+  assert.match(ackReference, /rollout-restart/);
+  assert.match(ackReference, /显式单次授权逃生舱/);
 
   const dmsReference = fs.readFileSync(path.join(sourceCodex, "references/dms.md"), "utf8");
   assert.match(dmsReference, /CreateDataCorrectOrder/);
+  assert.match(dmsReference, /python3 scripts\/dms\.py inspect --db/);
+  assert.match(dmsReference, /python3 scripts\/dms\.py exec --db/);
   assert.match(dmsReference, /python3 scripts\/dms\.py --format csv query/);
   assert.doesNotMatch(dmsReference, /python3 scripts\/dms\.py query[^\n]*--format/);
 
@@ -367,13 +375,20 @@ test("统一阿里云 Skill 源、快照与双平台保持一致", () => {
   assert.match(envExample, /^ALIYUN_ACCESS_KEY_SECRET=$/m);
   assert.match(envExample, /^ALIYUN_MSE_REGION=cn-hangzhou$/m);
   assert.doesNotMatch(envExample, /LTAI[0-9A-Za-z]+/);
+
+  const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+  assert.match(readme, /set-strategy/);
+  assert.match(readme, /NONE_CONTROL/);
+  assert.match(readme, /`exec`/);
 });
 
-test("DMS CLI 保持 DML 拦截与工单默认预览", () => {
+test("DMS CLI 保持只读拦截、模式探测帮助与工单默认预览", () => {
   const help = runDms(["--help"]);
   assert.equal(help.error, undefined);
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /只读直连，DML 走工单/);
+  assert.match(help.stdout, /管控模式探测、自由操作直写与工单提交/);
+  assert.match(help.stdout, /\binspect\b/);
+  assert.match(help.stdout, /\bexec\b/);
 
   const rejected = runDms([
     "query",
@@ -384,7 +399,9 @@ test("DMS CLI 保持 DML 拦截与工单默认预览", () => {
   ]);
   assert.equal(rejected.status, 2);
   assert.match(rejected.stderr, /拒绝执行/);
-  assert.match(rejected.stderr, /请改用: dms\.py order/);
+  assert.match(rejected.stderr, /dms\.py inspect --db 1/);
+  assert.match(rejected.stderr, /dms\.py exec --db 1/);
+  assert.match(rejected.stderr, /dms\.py order --db 1/);
 
   const preview = runDms([
     "--format",
@@ -398,9 +415,11 @@ test("DMS CLI 保持 DML 拦截与工单默认预览", () => {
     "0",
     "--comment",
     "【生产库】零影响预览\n【原因】验证默认不提交",
+    "--no-inspect",
   ]);
   assert.equal(preview.status, 0);
   assert.match(preview.stdout, /待提交的数据变更工单/);
+  assert.doesNotMatch(preview.stdout, /模式探测/);
   assert.match(preview.stderr, /未提交/);
   assert.doesNotMatch(`${preview.stdout}\n${preview.stderr}`, /工单已创建/);
 });
@@ -451,7 +470,7 @@ for (const platforms of [["codex"], ["claude"], ["codex", "claude"]]) {
     const catalog = listSkillCatalog(target, "0.6");
     const item = catalog.commonSkills.find(({ name }) => name === SKILL_NAME);
     assert.ok(item);
-    assert.equal(item.description, "统一查询阿里云 DMS、SLS、MSE 与 ACK 运维数据");
+    assert.equal(item.description, "统一查询并受控变更阿里云 DMS、SLS、MSE 与 ACK 运维资源");
     assert.equal(item.installed, false);
     assert.equal(catalog.commonSkills.some(({ name }) => OLD_SKILL_NAMES.includes(name)), false);
 

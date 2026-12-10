@@ -6,24 +6,20 @@
 
 线上库通常不允许从开发机直连，但 DMS 已经纳管了实例并做了审计与管控。走 DMS OpenAPI 既能拿到真实生产数据，又天然落在审计里。**注意区分测试库**：库名可能有极强迷惑性（见过线上 schema 叫 `srm`、测试库反而叫 `srm_prod` 的情况），务必用 `EnvType=product` 和 `InstanceId` 确认，而不是看库名。
 
-## 核心安全模型（先理解，再动手）
+## 核心安全模型（按实例管控模式分流）
 
-DMS 对只读和写入是**两条完全不同的通道**，这是本 skill 的核心：
+DMS 的变更能力取决于目标库所属实例的管控模式（`StandardGroup.GroupMode`），脚本通过前置小查询自动识别模式并分流：
 
-| 操作 | 通道 | 行为 |
+| 入口 | 通道 | 适用实例与行为 |
 |---|---|---|
-| SELECT/SHOW/DESC/EXPLAIN/WITH | `ExecuteScript` | 直连执行，立即返回结果集，**不经审批** |
-| UPDATE/DELETE/INSERT/DDL | `CreateDataCorrectOrder` | 创建数据变更工单，**走审批流** |
+| `query` | `ExecuteScript` | 始终只读（`SELECT/SHOW/DESC/EXPLAIN/WITH`），发请求前拦截一切写语句 |
+| `inspect` | 只读元数据探测 | 自动解析目标 `DbId` 所属实例、环境、`Mode` 与可用写入通道，无需额外配白名单 |
+| `exec` | `ExecuteScript` | 仅在确认实例为 `NONE_CONTROL`(自由操作模式) 时放行；默认先预览，加 `--yes` 直接执行并保留 DMS 审计 |
+| `order` | `CreateDataCorrectOrder` | 创建数据变更审批工单，适用于 `COMMON`(安全协同) / `STABLE`(稳定变更) 实例；默认预览，加 `--yes` 提交 |
 
-在 `COMMON`(安全协作) 管控模式的实例上，DML 走 `ExecuteScript` 会被安全规则直接拦截，返回类似：
-
-```
-匹配到的安全规则: 数字化自研管控规则(ID:2354483)
-根据安全规则,需要提交SQL变更工单执行该命令类型:UPDATE
-具体规则ID=114801843( 规则名：禁止所有DML在SQL控制台直接执行，必须以工单方式执行 )
-```
-
-所以脚本在本地就拦掉 DML 并提示改用 `order` 子命令 —— 不是多余的保护，而是匹配服务端的真实行为。先用 `instances` 看实例的 `Mode` 列确认管控模式：`NONE_CONTROL`(自由操作) / `STABLE`(稳定变更) / `COMMON`(安全协作)。
+- 在 `COMMON`(安全协同) / `STABLE`(稳定变更) 管控模式的实例上，SQL 窗口直接执行 DML 会被安全规则拦截，因此 `exec` 会在发写请求前提前拒绝并引导改走 `order`。
+- 在 `NONE_CONTROL`(自由操作) 管控模式的实例上，工单审批流通常未配置或走不通，而阿里云 DMS 支持在 SQL 窗口 / `ExecuteScript` 直接变更并保留审计。`exec` 经前置小查询确认 `NONE_CONTROL` 后，**不做会卡死业务的硬性 SQL 防呆阻断**（对 DDL 或无 `WHERE` 删改在预览中醒目提示风险但不拦死），由用户在预览核对真实实例、环境、库名与 SQL 后显式加 `--yes` 执行；服务端权限或安全规则拒绝时会原文透出错误。
+- `order` 预览前也会执行非阻塞前置小查询（可用 `--no-inspect` 显式跳过）：若发现目标实例是 `NONE_CONTROL`，会醒目提醒可改用 `exec`；若账号缺少元数据查询权限则降级提示，不影响工单提交。
 
 ## 凭证纪律
 
@@ -32,7 +28,7 @@ DMS 对只读和写入是**两条完全不同的通道**，这是本 skill 的�
    ```bash
    ... | sed -E 's/LTAI[0-9A-Za-z]+/<AK>/g'
    ```
-3. RAM 授权按最小面给。只读取数场景给 `dms:ExecuteScript` + `dms:ListInstances` + `dms:ListDatabases`；需要提工单再加 `dms:CreateDataCorrectOrder`。同机多把 AK 时用 `--ak-env` / `--sk-env` 指定变量名，不要写死。
+3. RAM 授权按最小面给。只读取数与模式探测给 `dms:ExecuteScript` + `dms:ListInstances` + `dms:ListDatabases`（如额外授予 `dms:GetPhysicalDatabase` / `dms:GetLogicDatabase` 可将 `inspect`/`exec` 的元数据探测加速为单次调用，缺少时自动回退分页查询）；受控实例提工单再加 `dms:CreateDataCorrectOrder`。同机多把 AK 时用 `--ak-env` / `--sk-env` 指定变量名，不要写死。
 
 新用户首次使用：
 
@@ -49,22 +45,31 @@ install -m 600 assets/env.example ~/.config/aliyun-ops/env
 
 ```bash
 # 1) 找实例 —— 先看 Env 和 Mode，确认是不是生产、什么管控模式
-python3 scripts/dms.py instances --search SRM
+python3 scripts/dms.py instances --search <关键字>
 
-# 2) 拿 DbId —— 查询必须用 DbId，不是库名
-python3 scripts/dms.py databases --instance 2873479
+# 2) 拿 DbId —— 查询与变更必须用 DbId，不是库名
+python3 scripts/dms.py databases --instance <instance-id>
 
-# 3) 只读查询
-python3 scripts/dms.py query --db 78407446 --sql "SELECT COUNT(*) FROM t_xxx"
-python3 scripts/dms.py --format csv query --db 78407446 --file ./stat.sql > out.csv
+# 3) 探测目标库的真实实例、环境、管控模式与可用变更通道
+python3 scripts/dms.py inspect --db <db-id>
 
-# 4) 变更走工单：不加 --yes 只预览，加了才真正创建
-python3 scripts/dms.py order --db 78407446 \
+# 4) 只读查询
+python3 scripts/dms.py query --db <db-id> --sql "SELECT COUNT(*) FROM t_xxx"
+python3 scripts/dms.py --format csv query --db <db-id> --file ./stat.sql > out.csv
+
+# 5) 自由操作模式 (NONE_CONTROL) 实例直接变更：不加 --yes 只预览，加了才执行
+python3 scripts/dms.py exec --db <db-id> \
+    --sql "UPDATE t_xxx SET c_a='1' WHERE id='...'" --rows 1
+python3 scripts/dms.py exec --db <db-id> \
+    --sql "UPDATE t_xxx SET c_a='1' WHERE id='...'" --rows 1 --yes
+
+# 6) 受控模式 (COMMON/STABLE) 实例变更走工单：不加 --yes 只预览，加了才真正创建
+python3 scripts/dms.py order --db <db-id> \
     --sql "UPDATE t_xxx SET c_a='1' WHERE id='...'" \
     --rows 1 --comment "【生产库】xxx
 【原因】yyy" --yes
 
-# 5) 看工单
+# 7) 看工单
 python3 scripts/dms.py orders --limit 10
 ```
 

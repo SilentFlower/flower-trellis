@@ -1,6 +1,6 @@
 # 阿里云 ACK 查询与受控变更
 
-用于查询 ACK 控制面信息，以及在本机无法访问私网 APIServer 时，通过 ACK Worker 和 Workbench CLI 查询 Kubernetes 对象。查询入口全部只读；变更只提供 Deployment 切镜像与改环境变量两个受控命令，默认预览、显式 `--yes` 才执行。
+用于查询 ACK 控制面信息，以及直连或通过 ACK Worker + Workbench CLI 查询与受控变更 Kubernetes 对象。查询入口全部只读；变更遵循“一级结构化子命令 → 二级受控 `patch` → 三级显式单次授权逃生舱”三级边界，所有内置写命令均默认预览、显式 `--yes` 才执行。
 
 ## 查询顺序
 
@@ -57,9 +57,11 @@ Workbench 路径固定签发内网临时 KubeConfig，默认有效期 30 分钟�
 
 Secret 的 `data` 和 `stringData` 值始终输出 `<REDACTED>`，只保留键名。ConfigMap 可在用户明确指定名称后输出正文；列表摘要只显示名称和键。
 
-## 受控写命令
+## 受控写命令与三级授权边界
 
-只在用户明确要求变更时使用。先不带 `--yes` 运行预览，把集群、命名空间、Deployment、容器、当前值 → 目标值和白名单状态展示给用户，获得确认后原样加 `--yes` 重跑。
+只在用户明确要求变更时使用。先不带 `--yes` 运行预览，把集群、命名空间、目标资源、当前值 → 目标值、通道和白名单状态展示给用户，获得确认后原样加 `--yes` 重跑。
+
+### 一级：结构化受控子命令（首选）
 
 ```bash
 # 切换或回退镜像（回退 = 用旧 tag 再执行一次）
@@ -70,21 +72,58 @@ python3 scripts/ack.py set-image --cluster <cluster-id> --namespace <namespace> 
 python3 scripts/ack.py set-env --cluster <cluster-id> --namespace <namespace> \
   --deployment <deployment> [--container <container>] --set KEY=VALUE --unset OLD_KEY
 
-# 确认后执行并在同一会话等待发布完成
+# 调整滚动发布策略（例如单副本/资源紧缺时临时设为 maxSurge=0, maxUnavailable=1）
+python3 scripts/ack.py set-strategy --cluster <cluster-id> --namespace <namespace> \
+  --deployment <deployment> --max-surge 0 --max-unavailable 1
+
+# 触发滚动重启 / 调整副本数
+python3 scripts/ack.py rollout-restart --cluster <cluster-id> --namespace <namespace> \
+  --deployment <deployment>
+python3 scripts/ack.py scale --cluster <cluster-id> --namespace <namespace> \
+  --deployment <deployment> --replicas 2
+
+# 确认后执行并在同一会话等待发布完成（本机可达 APIServer 时可加 --direct [--internal]）
 python3 scripts/ack.py set-image ... --yes --wait --timeout 300
+python3 scripts/ack.py set-strategy ... --direct --yes
 
 # 只读等待或查看发布状态
 python3 scripts/ack.py rollout-status --cluster <cluster-id> --namespace <namespace> \
-  --deployment <deployment> --timeout 300
+  --deployment <deployment> --timeout 300 [--direct]
 ```
 
-- 写命令固定经 Workbench 执行，复用临时内网 KubeConfig 与两端清理流程，无需 `--via-workbench`。
-- Deployment 只有一个容器时可省略 `--container`；多个容器必须显式指定。
+### 二级：通用受控单对象 `patch`
+
+结构化子命令未覆盖的单对象变更（如调整 annotations、resources、探针、ConfigMap 字段等），统一走 `ack.py patch`：
+
+```bash
+python3 scripts/ack.py patch --cluster <cluster-id> --namespace <namespace> \
+  --resource deployments --name <name> \
+  --patch-type merge \
+  --patch '{"spec":{"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxSurge":0,"maxUnavailable":1}}}}'
+```
+
+- 支持 `--patch` 或 `--patch-file`，`--patch-type` 支持 `strategic`（默认）/ `merge` / `json`（RFC 6902）。
+- 明确排除 `secrets`，防止经通用入口覆盖或泄露密钥明文；`--wait` 仅允许用于 `deployments`。
+- 同样受 `ALIYUN_ACK_WRITE_NAMESPACES` 白名单、现网预览、`--yes` 确认与凭据自动清理约束。
+
+### 三级：显式单次授权逃生舱
+
+当需求确属上述一级、二级命令都无法覆盖的特殊运维操作（例如删除卡死 Pod、复杂多资源修复等）时：
+
+- **不要机械拒绝到底，也禁止未经授权自行变通**。
+- 必须先向用户完整展示：目标集群、命名空间、资源对象、具体命令或 API 载荷、预期影响及回滚方案。
+- 仅在获得用户**本轮明确单次授权**后方可执行单次操作，且执行结束后必须立即清理任何临时 KubeConfig / 凭据文件，并汇报真实结果。
+
+### 共享约束
+
+- 写命令与 `rollout-status` 默认经 Workbench 执行，复用临时内网 KubeConfig 与两端清理流程；本机可达 APIServer 时可传 `--direct`（配可选 `--internal`）直连执行与轮询等待，无需经过 Workbench 或本机安装 `kubectl`。
+- `set-image` / `set-env` 在 Deployment 只有一个容器时可省略 `--container`；多个容器必须显式指定。
 - 镜像必须带 `:tag` 或 `@sha256:` digest；当前值与目标值一致时不执行写入。
 - `set-env` 只修改指定键，拒绝修改通过 `valueFrom` 引用 Secret/ConfigMap 的键；不支持批量导入。
+- `set-strategy` 拒绝有效 `maxSurge` 与 `maxUnavailable` 同时为 0；`Recreate` 策略不能同时传 `maxSurge`/`maxUnavailable`。
+- `scale` 仅接受非负整数副本数，缩容至 `0` 时在预览中醒目提示。
 - `--timeout` 为 10~570 秒。写入成功但等待或清理失败时，错误会注明"写入已生效"，不要重复执行写命令，先用 `rollout-status` 或 `get` 核对。
 - 在私有 ENV 中配置 `ALIYUN_ACK_WRITE_NAMESPACES`、`ALIYUN_ACK_IMAGE_PREFIXES`（逗号分隔）后，未命中的命名空间或镜像在任何云调用前失败；留空表示不限制。
-- 不提供重启、扩缩容、删除、任意 `patch` 或远程 shell。需求超出以上命令时向用户说明，禁止改用 `workbench exec` 或临时脚本自行执行写操作。
 
 ## Workbench 前置条件
 
@@ -114,7 +153,7 @@ python3 scripts/ack.py rollout-status --cluster <cluster-id> --namespace <namesp
 
 ### ACK 集群 RBAC
 
-KubeConfig 只代表当前 RAM 身份。该身份还必须在目标集群与命名空间内拥有对应资源的 `get`、列表场景的 `list` 权限；受控写命令还需要 `deployments` 的 `patch` 权限，`--wait` / `rollout-status` 需要 `deployments`、`replicasets` 的 `get`/`list`/`watch`。OpenAPI 成功不代表 Kubernetes RBAC 已授权。
+KubeConfig 只代表当前 RAM 身份。该身份还必须在目标集群与命名空间内拥有对应资源的 `get`、列表场景的 `list` 权限；Deployment 受控写命令需要 `deployments` 的 `patch` 权限（经 Workbench 执行 `scale` 还可能需要 `deployments/scale` 的 `update`/`patch`），`ack.py patch` 需要目标资源类型的 `patch` 权限，`--wait` / `rollout-status` 需要 `deployments`、`replicasets` 的 `get`/`list`/`watch`。OpenAPI 成功不代表 Kubernetes RBAC 已授权。
 
 ### Workbench / ECS RAM
 

@@ -24,7 +24,7 @@
       "content": {
         "value": {
           "matcher": "*",
-          "timeout": 5,
+          "timeout": 15,
           "commandResolver": "codex-flower-confirmation",
           "prependGroup": true
         }
@@ -51,7 +51,7 @@
       "content": {
         "value": {
           "matcher": "*",
-          "timeout": 3,
+          "timeout": 10,
           "commandResolver": "codex-flower-confirmation",
           "prependGroup": false
         }

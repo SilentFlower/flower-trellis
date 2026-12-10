@@ -30,6 +30,14 @@ function hookCounts(target, platform) {
   return Object.fromEntries(events.map(event => [event, (hooks[event] || []).flatMap(group => group.hooks).filter(hook => hook.command.includes("flower_confirmation_hook.py")).length]));
 }
 
+/** 读取平台配置中的确认 Hook 超时秒数列表。 */
+function hookTimeouts(target, platform) {
+  const file = platform === "codex" ? ".codex/hooks.json" : ".claude/settings.json";
+  const hooks = JSON.parse(fs.readFileSync(path.join(target, file), "utf8")).hooks;
+  const events = ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd", ...(platform === "codex" ? ["Interrupt"] : [])];
+  return Object.fromEntries(events.map(event => [event, (hooks[event] || []).flatMap(group => group.hooks).filter(hook => hook.command.includes("flower_confirmation_hook.py")).map(hook => hook.timeout)]));
+}
+
 test("实际安装及重复叠加保留用户 Hook，卸载只清理自有确认事件", t => {
   const target = fs.mkdtempSync(path.join(tmpdir(), "flower-confirm-install-"));
   t.after(() => fs.rmSync(target, { recursive: true, force: true }));
@@ -46,6 +54,8 @@ test("实际安装及重复叠加保留用户 Hook，卸载只清理自有确认
   const counts = { SessionStart: 1, UserPromptSubmit: 1, Stop: 1, SessionEnd: 1 };
   assert.deepEqual(hookCounts(target, "claude"), counts);
   assert.deepEqual(hookCounts(target, "codex"), { SessionStart: 0, UserPromptSubmit: 1, Stop: 0, SessionEnd: 0, Interrupt: 1 });
+  assert.deepEqual(hookTimeouts(target, "claude"), { SessionStart: [15], UserPromptSubmit: [15], Stop: [15], SessionEnd: [15] });
+  assert.deepEqual(hookTimeouts(target, "codex"), { SessionStart: [], UserPromptSubmit: [15], Stop: [], SessionEnd: [], Interrupt: [10] });
   assert.ok(fs.existsSync(path.join(target, ".trellis/scripts/confirmation_policy.py")));
   assert.ok(fs.existsSync(path.join(target, ".trellis/scripts/confirmation.md")));
   for (const asset of ["flower_confirmation_hook.py", "flower_confirmation.py", "flower_tui_lifetime.py", "flower_session_host.py", "flower_confirmation_runtime/runtime.py"]) {

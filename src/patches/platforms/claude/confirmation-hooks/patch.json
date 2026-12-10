@@ -24,7 +24,7 @@
       "content": {
         "value": {
           "matcher": "startup|resume|clear|compact",
-          "timeout": 5,
+          "timeout": 15,
           "commandResolver": "claude-flower-confirmation"
         }
       }
@@ -50,7 +50,7 @@
       "content": {
         "value": {
           "matcher": "*",
-          "timeout": 5,
+          "timeout": 15,
           "commandResolver": "claude-flower-confirmation",
           "prependGroup": true
         }
@@ -77,7 +77,7 @@
       "content": {
         "value": {
           "matcher": "*",
-          "timeout": 5,
+          "timeout": 15,
           "commandResolver": "claude-flower-confirmation"
         }
       }
@@ -103,7 +103,7 @@
       "content": {
         "value": {
           "matcher": "*",
-          "timeout": 5,
+          "timeout": 15,
           "commandResolver": "claude-flower-confirmation"
         }
       }

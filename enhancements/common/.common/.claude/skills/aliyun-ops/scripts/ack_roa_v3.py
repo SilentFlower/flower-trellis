@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""阿里云 ROA 风格 OpenAPI 的 ACS3-HMAC-SHA256 签名与只读请求实现。"""
+"""阿里云 ROA 风格 OpenAPI 的 ACS3-HMAC-SHA256 签名与 APIServer 请求实现。"""
 
 import hashlib
 import hmac
@@ -173,8 +173,18 @@ def roa_request(
         return status, text
 
 
-def k8s_request(server, ca_data, cert_data, key_data, path, timeout=30):
-    """用 KubeConfig 客户端证书直连 Kubernetes APIServer 执行 GET。
+def k8s_request(
+    server,
+    ca_data,
+    cert_data,
+    key_data,
+    path,
+    timeout=30,
+    method="GET",
+    body=None,
+    content_type=None,
+):
+    """用 KubeConfig 客户端证书直连 Kubernetes APIServer 执行 GET 或 PATCH。
 
     @param server: APIServer 地址。
     @param ca_data: PEM 格式 CA 证书。
@@ -182,8 +192,28 @@ def k8s_request(server, ca_data, cert_data, key_data, path, timeout=30):
     @param key_data: PEM 格式客户端私钥。
     @param path: Kubernetes API 资源路径。
     @param timeout: 请求超时秒数。
+    @param method: HTTP 方法，仅允许 ``GET`` 或 ``PATCH``。
+    @param body: 可选请求体，对象将按 UTF-8 JSON 序列化。
+    @param content_type: 可选 ``Content-Type`` 请求头。
     @return: ``(HTTP 状态码, 响应对象或原始文本)``。
     """
+    http_method = str(method or "GET").upper()
+    if http_method not in {"GET", "PATCH"}:
+        raise ValueError(f"不支持的 APIServer HTTP 方法: {method!r}")
+
+    payload = None
+    headers = {}
+    if body is not None:
+        if isinstance(body, bytes):
+            payload = body
+        elif isinstance(body, str):
+            payload = body.encode("utf-8")
+        else:
+            payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = content_type or "application/json"
+    elif content_type:
+        headers["Content-Type"] = content_type
+
     temp_paths = []
     cleanup_errors = []
     operation_error = None
@@ -209,7 +239,9 @@ def k8s_request(server, ca_data, cert_data, key_data, path, timeout=30):
         context.load_cert_chain(write_temp(cert_data), write_temp(key_data))
         request = urllib.request.Request(
             f"{server.rstrip('/')}{path}",
-            method="GET",
+            data=payload,
+            headers=headers,
+            method=http_method,
         )
         try:
             with urllib.request.urlopen(
@@ -223,9 +255,14 @@ def k8s_request(server, ca_data, cert_data, key_data, path, timeout=30):
             status = error.code
             text = error.read().decode("utf-8", errors="replace")
         except urllib.error.URLError as error:
+            hint = (
+                "可改用 ack.py get --via-workbench。"
+                if http_method == "GET"
+                else "请去掉 --direct 改走默认 Workbench 路径。"
+            )
             raise ConnectionError(
                 f"无法连通 APIServer {server}: {error.reason}。"
-                "该端点可能仅限 VPC 访问；可改用 ack.py get --via-workbench。"
+                f"该端点可能仅限 VPC 访问；{hint}"
             ) from None
         try:
             result = (status, json.loads(text))
@@ -248,5 +285,17 @@ def k8s_request(server, ca_data, cert_data, key_data, path, timeout=30):
             ) from operation_error
         raise operation_error
     if cleanup_detail:
-        raise OSError(f"APIServer 查询成功，但清理客户端证书失败: {cleanup_detail}")
+        status, resp_body = result
+        if http_method == "GET" and status == 200:
+            raise OSError(f"APIServer 查询成功，但清理客户端证书失败: {cleanup_detail}")
+        if http_method != "GET" and status in (200, 201):
+            raise OSError(f"APIServer 写入已生效，但清理客户端证书失败: {cleanup_detail}")
+        body_text = (
+            resp_body
+            if isinstance(resp_body, str)
+            else json.dumps(resp_body, ensure_ascii=False, default=str)
+        )
+        raise OSError(
+            f"APIServer HTTP {status}: {body_text[:500]}；同时清理客户端证书失败: {cleanup_detail}"
+        )
     return result

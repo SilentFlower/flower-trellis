@@ -71,6 +71,26 @@ class FlowerConfirmationHookTest(unittest.TestCase):
                     self.assertEqual(HOOK.main(), 0)
                 self.assertEqual(run.call_args[0][0], ["python", "project.py", "hook", "--platform", platform])
                 self.assertEqual(run.call_args[1]["input"], raw)
+                self.assertEqual(run.call_args[1]["timeout"], HOOK.HOOK_FORWARD_TIMEOUT)
+                self.assertEqual(HOOK.HOOK_FORWARD_TIMEOUT, 8)
+
+    def test_forward_timeout_exits_zero_without_blocking_prompt(self):
+        """转发子进程超时时静默返回 0，不阻断用户普通对话。"""
+        with tempfile.TemporaryDirectory() as directory:
+            raw = json.dumps({"cwd": directory, "hook_event_name": "UserPromptSubmit"}).encode("utf-8")
+            output = io.StringIO()
+            with patch.object(HOOK.sys, "argv", [str(ASSET)]), \
+                    patch.object(HOOK.sys, "platform", "linux"), \
+                    patch.object(HOOK.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw))), \
+                    patch.object(HOOK.sys, "stdout", output), \
+                    patch.object(HOOK, "resolve_confirmation_entry", return_value=["python", "project.py"]), \
+                    patch.object(
+                        HOOK.subprocess,
+                        "run",
+                        side_effect=subprocess.TimeoutExpired(["python", "project.py"], HOOK.HOOK_FORWARD_TIMEOUT),
+                    ):
+                self.assertEqual(HOOK.main(), 0)
+            self.assertEqual(output.getvalue(), "")
 
 
 if __name__ == "__main__":

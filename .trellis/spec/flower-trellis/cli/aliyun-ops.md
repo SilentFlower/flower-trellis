@@ -104,42 +104,50 @@ vendor/skill-garden/.common/.codex|.claude/skills/aliyun-ops
 
 ---
 
-## Scenario: ACK Controlled Deployment Writes
+## Scenario: ACK Controlled Deployment And Resource Writes
 
 ### 1. Scope / Trigger
 
-- Trigger:用户明确要求切换/回退 Deployment 镜像、设置/删除容器环境变量或等待发布结果。Claude 与
-  Codex 必须走同一受控入口，不得各自用 `workbench exec`、手工 KubeConfig 或临时脚本执行写操作。
-- Scope:仅 Deployment 单容器的 `image` 与指定 `env` 键，以及只读 `rollout status`；不含重启、扩缩容、
-  删除、任意 `patch`、批量导入环境变量、`exec` 进 Pod 或直连 APIServer 写入。
+- Trigger:用户明确要求变更 ACK 集群资源（切换/回退 Deployment 镜像、设置/删除容器环境变量、调整发布策略、滚动重启、扩缩容、受控单对象 patch 或等待发布结果）。Claude 与 Codex 必须遵循同一三级受控边界。
+- Scope:
+  1. 一级内置结构化命令：`set-image`、`set-env`、`set-strategy`、`rollout-restart`、`scale` 与只读 `rollout-status`。
+  2. 二级受控通用单对象变更：`patch`（白名单资源类型，明确排除 `secrets`）。
+  3. 三级显式单次授权逃生舱：仅当一/二级均无法覆盖时，先向用户完整展示目标、操作、影响与回滚方案，取得当次明确授权后方可执行单次操作并立即清理临时凭据；禁止未经授权的写入、删除或任意远程 shell。
+  - 所有写命令与 `rollout-status` 默认经 Workbench 执行，本机可达 APIServer 时支持 `--direct`（配可选 `--internal`）直连执行与轮询等待。
 
 ### 2. Signatures
 
 ```text
-ack.py set-image      --cluster C --namespace N --deployment D [--container X] --image IMG     [--wait] [--timeout S] [--yes]
-ack.py set-env        --cluster C --namespace N --deployment D [--container X]
-                      [--set KEY=VALUE]... [--unset KEY]...                                 [--wait] [--timeout S] [--yes]
-ack.py rollout-status --cluster C --namespace N --deployment D [--timeout S]
+ack.py set-image       --cluster C --namespace N --deployment D [--container X] --image IMG     [--wait] [--timeout S] [--yes] [--direct] [--internal]
+ack.py set-env         --cluster C --namespace N --deployment D [--container X]
+                       [--set KEY=VALUE]... [--unset KEY]...                                    [--wait] [--timeout S] [--yes] [--direct] [--internal]
+ack.py set-strategy    --cluster C --namespace N --deployment D
+                       [--type RollingUpdate|Recreate] [--max-surge V] [--max-unavailable V]    [--wait] [--timeout S] [--yes] [--direct] [--internal]
+ack.py rollout-restart --cluster C --namespace N --deployment D                                 [--wait] [--timeout S] [--yes] [--direct] [--internal]
+ack.py scale           --cluster C --namespace N --deployment D --replicas N                    [--wait] [--timeout S] [--yes] [--direct] [--internal]
+ack.py patch           --cluster C --namespace N --resource R --name NAME
+                       (--patch JSON | --patch-file PATH) [--patch-type strategic|merge|json]   [--wait] [--timeout S] [--yes] [--direct] [--internal]
+ack.py rollout-status  --cluster C --namespace N --deployment D [--timeout S]                   [--direct] [--internal]
 共用 Workbench 参数：[--minutes] [--instance-id] [--workbench-profile] [--workbench-timeout]
-apply_deployment_change(args, plan, verb_args) -> None
-plan_image_change(container, image) / plan_env_changes(container, changes)
-  -> [(label, current, target, kubectl_token)]
+k8s_request(server, ca_data, cert_data, key_data, path, timeout=30, method="GET", body=None, content_type=None) -> (status, body)
+DirectK8sClient(args): get_object / patch_object / wait_rollout
+apply_deployment_change(args, plan, verb_args, direct_patch=None) -> None
+plan_image_change(container, image) / plan_env_changes(container, changes) / plan_strategy_change(...)
+parse_patch_payload(patch_text, patch_file, patch_type) -> dict | list
 ```
 
 ### 3. Contracts
 
-- 写命令隐式使用 `workbench_kubectl_session`，同一会话内依次执行 `kubectl get deployment D -o json`、
-  可选的 `kubectl set image|env ... --namespace N --request-timeout 20s` 与可选的 `rollout status`。
-- 未带 `--yes` 只输出预览（集群、命名空间、Deployment、容器、白名单状态、变更键的 当前值 → 目标值）
-  并返回 0；变更列表为空时即使带 `--yes` 也不执行写入。
-- 可选 ENV 白名单：`ALIYUN_ACK_WRITE_NAMESPACES`、`ALIYUN_ACK_IMAGE_PREFIXES`，逗号分隔，经
-  `load_product_env("ack")` 从私有 ENV 补齐；非空时强制精确命中命名空间 / 前缀匹配镜像，空值不限制。
-  脚本、文档和测试不得写死任何真实命名空间、镜像仓库或集群 ID。
+- 写命令默认使用 `workbench_kubectl_session`，同一会话内依次读取现网对象、可选执行变更命令（带 `--request-timeout 20s`）与可选 `rollout status`；传 `--direct` 时经 `DirectK8sClient` 直连 APIServer 执行 GET/PATCH 与 rollout 轮询，不调用 Workbench。
+- 未带 `--yes` 只输出预览（集群、命名空间、目标资源、通道、白名单状态、变更内容）并返回 0；`set-image`/`set-env`/`set-strategy`/`scale` 无变化时即使带 `--yes` 也不执行写入。
+- 可选 ENV 白名单：`ALIYUN_ACK_WRITE_NAMESPACES`、`ALIYUN_ACK_IMAGE_PREFIXES`，逗号分隔，经 `load_product_env("ack")` 从私有 ENV 补齐；非空时强制精确命中命名空间 / 前缀匹配镜像，空值不限制。脚本、文档和测试不得写死任何真实命名空间、镜像仓库或集群 ID。
 - `--container` 省略时仅单容器 Deployment 可自动选择；容器名来自集群数据，仍须经 `validate_path_segment`。
-- `set-env` 只提交有变化的键（`KEY=VALUE` / `KEY-`），并以 `--containers <name>` 固定目标容器。
-- `rollout status` 不得附加 `--request-timeout`（会中断 watch）；Workbench exec 超时 = `timeout + 30`。
-- 写入执行后 `session.outcome` 改为 `写入已生效`；此后等待失败或清理失败的错误都必须包含该前缀，
-  防止用户误判未生效而重复执行。
+- `set-env` 只提交有变化的键（`KEY=VALUE` / `KEY-`），Workbench 路径以 `--containers <name>` 固定目标容器，直连路径以 strategic merge patch（删除项使用 `{"name": k, "$patch": "delete"}`）更新目标容器。
+- `set-strategy` 拒绝有效 `maxSurge` 与 `maxUnavailable` 同时为 0（含 `0` 与 `"0%"`）；`Recreate` 不允许同时传 `--max-surge`/`--max-unavailable`。
+- `scale` 拒绝负副本数；缩容至 `0` 时在预览输出醒目风险提示。
+- `patch` 明确拒绝 `secrets`，仅放行 `PATCHABLE_RESOURCES`；`strategic`/`merge` 要求非空 JSON 对象，`json` 要求非空 RFC 6902 操作对象数组；`--wait` 仅允许 `--resource deployments`。
+- `rollout status` 不得附加 `--request-timeout`（会中断 watch）；Workbench exec 超时 = `timeout + 30`。直连 `--direct --wait` 轮询必须先校验 `observedGeneration >= generation`（并接受写入返回的新 `min_generation`），再判定 `ProgressDeadlineExceeded`，避免回退上一轮失败发布时误判超时；`--minutes 0` 必须触发有效期校验失败，不得因假值回退为 30 分钟。
+- 写入执行后 `session.outcome` 改为 `写入已生效`，`k8s_request(..., method="PATCH")` 仅在 HTTP `200`/`201` 且清理证书失败时报告 `APIServer 写入已生效，但清理客户端证书失败`，非成功状态码必须保留 `APIServer HTTP <status>` 与残留证书路径且不得误报 `写入已生效`；此后等待失败或清理失败的错误都必须包含 `写入已生效`，防止用户误判未生效而重复执行。
 
 ### 4. Validation & Error Matrix
 
@@ -147,29 +155,78 @@ plan_image_change(container, image) / plan_env_changes(container, changes)
 | --- | --- |
 | 镜像不匹配 `SAFE_IMAGE` 或缺少 `:tag` / `@sha256:` | 任何节点、KubeConfig、Workbench 调用前失败 |
 | env 键不匹配 `^[A-Za-z_][A-Za-z0-9_]*$`、值含 `\r`/`\n`/NUL、键重复或 set/unset 为空 | 同上，调用前失败 |
-| namespace / deployment / container 非法，或 `--timeout` 不在 10~570 | 同上，调用前失败 |
+| `set-strategy` 传 `Recreate` 同时带 surge/unavailable、格式非法，或合并后有效值同时为 0 | 调用前或写入前失败，不执行写入 |
+| `scale --replicas` 为负数 | 任何云调用前失败 |
+| `patch` 目标为 `secrets`、JSON 结构非法、`--patch`/`--patch-file` 非二选一、非 `deployments` 传 `--wait` | 任何云调用前失败 |
+| namespace / deployment / name / container 非法，或 `--timeout` 不在 10~570 | 任何云调用前失败 |
 | 白名单已配置且命名空间或镜像未命中 | 同上，错误列出白名单内容 |
-| 多容器 Deployment 未指定 `--container` | 读取后失败并列出容器名，不写入，照常清理 |
-| 目标键当前使用 `valueFrom` | 拒绝修改，不写入，照常清理 |
-| 写入成功但 `--wait` 或清理失败 | 整体失败，消息以 `写入已生效` 开头并保留原因/残留路径 |
+| 多容器 Deployment 未指定 `--container` 或目标键当前使用 `valueFrom` | 读取后失败，不写入，照常清理 |
+| 写入成功但 `--wait` 或清理失败 | 整体失败，消息包含 `写入已生效` 并保留原因/残留路径 |
 
 ### 5. Scenarios and Examples
 
-- Normal:先 `set-image ... --image repo/app:v2` 预览，用户确认后原样加 `--yes --wait` 重跑；回退即对旧 tag
-  再执行一次 `set-image`。
-- Base:`set-env --set MODE=new --unset OLD` 中 `OLD` 本就不存在，只提交 `MODE=new`；全部无变化时不执行写入。
-- Incorrect use:skill 只读能力不满足需求时，用 `ack.py kubeconfig --save` + `workbench exec "kubectl set image ..."`
-  自行拼命令。应改用 `set-image` / `set-env`；需求超出两者时向用户说明，不自行变通。
-- Incorrect use:在测试中依赖开发者 shell 未导出白名单变量。应在 `AckCliTest.setUp` 用
-  `mock.patch.dict(os.environ)` 移除两个白名单键，需要白名单的用例显式注入。
+- Normal:单副本/资源紧缺发布时先 `set-strategy ... --max-surge 0 --max-unavailable 1` 预览，确认后加 `--yes`（可达 APIServer 时加 `--direct`），再切镜像并在发布后恢复原策略。
+- Base:`patch --resource deployments --name web --patch-type json --patch-file p.json` 先读取现网版本并预览完整 patch 内容，确认后加 `--yes` 提交。
+- Incorrect use:需求已被 `set-strategy`/`scale`/`rollout-restart`/`patch` 覆盖时仍手拼临时脚本或未经授权直接 `workbench exec` 写操作。应优先走一级结构化命令与二级 `patch`；确属脚本未覆盖场景须先向用户展示完整操作/影响/回滚并取得本轮明确单次授权，用完立即清理临时凭据。
+- Incorrect use:在测试中依赖开发者 shell 未导出白名单变量。应在测试 `setUp` 用 `mock.patch.dict(os.environ)` 移除两个白名单键，需要白名单的用例显式注入。
 
 ### 6. Tests Required
 
-- 预览不执行 `kubectl set`，且预览包含 当前值 → 目标值 与白名单状态。
-- `--yes` 的远端命令尾部精确等于 `kubectl set image deployment/<d> <c>=<img> --namespace <n> --request-timeout 20s`；
-  `set-env` 断言 `--containers` 与只含变化键的 token（含 `shlex` 引号）。
-- 无变化、带 `--yes` 时不写入；多容器与 `valueFrom` 拒绝且清理仍执行。
-- 非法输入与白名单不命中时 `select_workbench_instance`、`fetch_kubeconfig`、`run_process` 均未被调用。
-- `--wait` 的 `rollout status` 不含 `--request-timeout`，exec 超时为 `timeout + 30`；`rollout-status` 只执行一条 kubectl。
-- 写入后清理失败的错误包含 `写入已生效，但临时 KubeConfig 清理失败`。
+- 既有 `set-image`/`set-env`/`rollout-status` 契约回归不退化。
+- `set-strategy` 预览、执行、无变化跳过、拒绝有效 `0/0` 与 `Recreate` 参数校验。
+- `rollout-restart` 与 `scale` 预览、执行、0 副本提示、负副本拒绝与清理失败 `写入已生效` 前缀。
+- `patch` 拒绝 `secrets`、非法 JSON、非 `deployments` 传 `--wait`，支持 `--patch-file` 与 `strategic`/`merge`/`json`。
+- `--direct` 写入与 rollout 轮询不调用 Workbench，`k8s_request(..., method="PATCH")` 证书清理失败报错包含 `APIServer 写入已生效，但清理客户端证书失败`。
 - 导出 `ALIYUN_ACK_WRITE_NAMESPACES` 等变量时 `test_aliyun_ops.py` 仍全部通过。
+
+---
+
+## Scenario: DMS Control-Mode Pre-Check And Direct Execution
+
+### 1. Scope / Trigger
+
+- Trigger:需要通过 `dms.py` 确认目标库管控模式，或在自由操作模式（`NONE_CONTROL`）实例直接变更数据、在受控模式（`COMMON`/`STABLE`）实例提交工单时适用。
+- Scope:前置只读元数据探测（`inspect`）、保持 `query` 纯只读、新增 `NONE_CONTROL` 直写通道 `exec`、以及 `order` 预览前的非阻塞模式提示。不引入强制本地 `DbId` 白名单或新强制 RAM 权限。
+
+### 2. Signatures
+
+```text
+dms.py inspect --db <DbId> [--instance <InstanceId>] [--logic]
+dms.py exec    --db <DbId> (--sql SQL | --file PATH) [--instance <InstanceId>] [--rows N] [--logic] [--timeout 60] [--yes]
+dms.py order   --db <DbId> (--sql SQL | --file PATH) --rows N --comment TEXT [--instance <InstanceId>] [--rollback SQL] [--classify C] [--logic] [--no-inspect] [--yes]
+resolve_db_context(tid, db_id, ak, sk, logic=False, instance_id=None) -> dict
+```
+
+### 3. Contracts
+
+- `query` 始终保持纯只读，在发请求前拒绝一切非只读语句并返回退出码 `2`，提示同时指引 `inspect`/`exec`/`order`。
+- `resolve_db_context` 优先尝试 `GetPhysicalDatabase`（逻辑库用 `GetLogicDatabase`），元数据探测统一使用短超时（`10s`）；网络错误（`status == -1`）或凭证错误（`InvalidAccessKey*`/`SignatureDoesNotMatch`）立即失败；仅在缺权/无结果时回退分页 `ListInstances` + `ListDatabases`（逻辑库回退 `ListLogicDatabases`），且逐实例回退循环隔离单个无关实例的非致命失败（致命错误仍立即中止），无需额外 RAM 权限。逻辑库关联多个物理实例时按最严格管控模式判定（`COMMON > STABLE > NONE_CONTROL`，任一未知即 `UNKNOWN`）。
+- `exec` 强制前置探测成功且确认 `Mode == "NONE_CONTROL"` 后才允许预览与执行；`COMMON`、`STABLE` 或 `UNKNOWN`/探测失败一律在调用 `ExecuteScript` 前返回退出码 `2`。
+- `exec` 不对自由操作实例施加硬性 SQL 防呆阻断（因为工单模式在自由操作实例可能不可用），对 DDL 或无 `WHERE` 删改仅在预览中输出醒目 `风险提示`；不带 `--yes` 返回 `0` 不执行，带 `--yes` 经 `ExecuteScript` 执行并保留 DMS 审计，服务端拒绝时原文透出错误并返回 `1`。
+- `order` 保持大驼峰 `Param` 契约；预览前做非阻塞前置探测（可用 `--no-inspect` 跳过以支持离线预览与零网络测试），目标为 `NONE_CONTROL` 时醒目提示改用 `exec`，缺元数据权限时优雅降级不阻断既有工单提交。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 预期行为 |
+| --- | --- |
+| `query` 传入 DML/DDL、CTE 写语句或 MySQL 可执行注释 | 发 RPC 前拒绝并返回退出码 `2`，提示指引 `inspect`/`exec`/`order` |
+| `inspect` 目标库 `GetPhysicalDatabase` 缺权返回 403 | 自动回退分页 `ListInstances` + `ListDatabases`，跳过单实例非致命错误继续扫描 |
+| `inspect` 遇到网络失败或 AK/签名错误 | 立即报错，不盲目回退扫描全部实例 |
+| `inspect` 逻辑库关联多个物理实例（含 `COMMON` 与 `NONE_CONTROL`） | 按最严格模式判定为 `COMMON` / `order` |
+| `exec` 目标实例为 `COMMON`/`STABLE`/`UNKNOWN` 或探测失败 | 在调用 `ExecuteScript` 前拒绝并返回退出码 `2` |
+| `exec` 目标实例为 `NONE_CONTROL` 且含 DDL 或无 `WHERE` 删改 | 预览输出醒目 `风险提示` 但不硬性阻断；无 `--yes` 返回 `0` 不执行，带 `--yes` 调 `ExecuteScript` |
+| `order` 预览目标实例为 `NONE_CONTROL` | 预览与 stderr 均醒目提示工单可能不可用、建议改用 `exec`；传 `--no-inspect` 可跳过探测 |
+| `order` 预览缺少元数据查询权限 | 输出降级提示后继续预览/提交，不破坏既有工单契约 |
+
+### 5. Scenarios and Examples
+
+- Normal:先运行 `dms.py inspect --db <id>` 确认目标实例为 `NONE_CONTROL`，再运行 `dms.py exec --db <id> --sql "..."` 预览元信息与 SQL，用户确认后加 `--yes` 经 `ExecuteScript` 直接执行并留存 DMS 审计。
+- Base:在无外网环境或离线测试运行 `dms.py order --no-inspect ...` 完成纯本地工单预览，零外网调用。
+- Incorrect use:在 `NONE_CONTROL` 自由操作实例上通过 `dms.py query` 直接跑 `UPDATE`，或在 `COMMON` 受控实例上强行调 `dms.py exec`。应保持 `query` 纯只读、`NONE_CONTROL` 走 `exec`、`COMMON`/`STABLE` 走 `order`。
+
+### 6. Tests Required
+
+- `inspect` 覆盖 `GetPhysicalDatabase` 快速路径、403 分页回退路径、单实例 `ListDatabases` 403 跳过容错与逻辑库多实例最严格模式判定。
+- `exec` 覆盖 `NONE_CONTROL` 预览（含 DDL / 无 `WHERE` 风险提示但不阻断）与 `--yes` 执行输出影响行数，以及 `COMMON`/`STABLE`/`UNKNOWN` 在 `ExecuteScript` 前拒绝并返回 `2`。
+- `order` 覆盖 `NONE_CONTROL` 预警提示、元数据失败优雅降级、`--no-inspect` 零探测及既有大驼峰参数回归。
+- `query` 保持拦截混合语句、CTE 写操作与可执行注释回归通过。

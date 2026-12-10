@@ -8,11 +8,13 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import urllib.error
 import urllib.parse
 
 
@@ -1275,6 +1277,677 @@ class AckCliTest(unittest.TestCase):
 
         self.assertIn("<REDACTED>", output.getvalue())
         self.assertNotIn("real-secret", output.getvalue())
+
+
+class DmsModeAndExecTest(unittest.TestCase):
+    """验证 DMS 前置管控模式探测、自由操作直写与工单提醒。"""
+
+    def _inst(self, inst_id: str, alias: str, mode: str, env: str = "product", rule: str = "") -> dict:
+        """构造 DMS 实例响应对象。"""
+        return {
+            "InstanceId": inst_id,
+            "InstanceAlias": alias,
+            "InstanceType": "PostgreSQL",
+            "EnvType": env,
+            "StandardGroup": {"GroupMode": mode, "GroupName": rule},
+            "Host": "db.internal",
+        }
+
+    def test_inspect_uses_get_physical_database_fast_path(self) -> None:
+        """GetPhysicalDatabase 可用时一次定位物理库并识别 NONE_CONTROL。"""
+        calls = []
+
+        def fake_rpc(action, params, ak, sk, timeout=60):
+            calls.append((action, params))
+            if action == "GetPhysicalDatabase":
+                return 200, {
+                    "Success": True,
+                    "Database": {
+                        "DatabaseId": "7001",
+                        "InstanceId": "101",
+                        "SchemaName": "app_ai",
+                        "EnvType": "product",
+                        "State": "NORMAL",
+                    },
+                }
+            if action == "ListInstances":
+                return 200, {
+                    "Success": True,
+                    "TotalCount": 1,
+                    "InstanceList": {
+                        "Instance": [self._inst("101", "AI-Prod", "NONE_CONTROL", rule="自由操作")],
+                    },
+                }
+            raise AssertionError(f"unexpected action: {action}")
+
+        output = io.StringIO()
+        args = SimpleNamespace(tid="1", db="7001", logic=False, instance=None, format="json")
+        with mock.patch.object(dms, "rpc", side_effect=fake_rpc), contextlib.redirect_stdout(output):
+            rc = dms.cmd_inspect(args, "ak", "sk")
+
+        self.assertEqual(rc, 0)
+        rows = json.loads(output.getvalue())
+        self.assertEqual(rows[0]["Mode"], "NONE_CONTROL")
+        self.assertEqual(rows[0]["WriteChannel"], "direct")
+        self.assertEqual(rows[0]["Schema"], "app_ai")
+        self.assertEqual([action for action, _ in calls], ["GetPhysicalDatabase", "ListInstances"])
+
+    def test_inspect_falls_back_to_paginated_list_when_get_physical_db_forbidden(self) -> None:
+        """缺少 GetPhysicalDatabase 权限时自动回退 ListInstances + ListDatabases 分页扫描。"""
+        def fake_rpc(action, params, ak, sk, timeout=60):
+            if action == "GetPhysicalDatabase":
+                return 403, {"Code": "NoPermission", "Message": "denied"}
+            if action == "ListInstances":
+                if params["PageNumber"] == 1:
+                    return 200, {
+                        "Success": True,
+                        "TotalCount": 2,
+                        "InstanceList": {"Instance": [self._inst("101", "AI-Prod", "NONE_CONTROL")]},
+                    }
+                return 200, {
+                    "Success": True,
+                    "TotalCount": 2,
+                    "InstanceList": {"Instance": [self._inst("102", "Core-Prod", "COMMON", rule="安全规则")]},
+                }
+            if action == "ListDatabases":
+                if params["InstanceId"] == "101":
+                    return 200, {
+                        "Success": True,
+                        "TotalCount": 1,
+                        "DatabaseList": {"Database": [{"DatabaseId": "7001", "SchemaName": "ai_db"}]},
+                    }
+                if params["InstanceId"] == "102":
+                    if params["PageNumber"] == 1:
+                        return 200, {
+                            "Success": True,
+                            "TotalCount": 2,
+                            "DatabaseList": {"Database": [{"DatabaseId": "8001", "SchemaName": "other"}]},
+                        }
+                    return 200, {
+                        "Success": True,
+                        "TotalCount": 2,
+                        "DatabaseList": {
+                            "Database": [{"DatabaseId": "8002", "SchemaName": "core_db", "EnvType": "product"}],
+                        },
+                    }
+            raise AssertionError(f"unexpected action: {action} {params}")
+
+        output = io.StringIO()
+        args = SimpleNamespace(tid="1", db="8002", logic=False, instance=None, format="json")
+        with mock.patch.object(dms, "rpc", side_effect=fake_rpc), contextlib.redirect_stdout(output):
+            rc = dms.cmd_inspect(args, "ak", "sk")
+
+        self.assertEqual(rc, 0)
+        rows = json.loads(output.getvalue())
+        self.assertEqual(rows[0]["InstanceId"], "102")
+        self.assertEqual(rows[0]["Mode"], "COMMON")
+        self.assertEqual(rows[0]["WriteChannel"], "order")
+
+    def test_inspect_logic_db_picks_strictest_mode(self) -> None:
+        """逻辑库跨越自由操作与受控实例时按最严格管控模式判定。"""
+        def fake_rpc(action, params, ak, sk, timeout=60):
+            if action == "GetLogicDatabase":
+                return 200, {
+                    "Success": True,
+                    "LogicDatabase": {
+                        "DatabaseId": "9001",
+                        "SchemaName": "logic_db",
+                        "EnvType": "product",
+                        "DatabaseIds": {"DatabaseIds": ["7001", "8001"]},
+                    },
+                }
+            if action == "ListInstances":
+                return 200, {
+                    "Success": True,
+                    "TotalCount": 2,
+                    "InstanceList": {
+                        "Instance": [
+                            self._inst("101", "Free", "NONE_CONTROL"),
+                            self._inst("102", "Strict", "COMMON", rule="安全协同"),
+                        ],
+                    },
+                }
+            if action == "GetPhysicalDatabase":
+                inst_id = "101" if params["DbId"] == "7001" else "102"
+                return 200, {"Success": True, "Database": {"DatabaseId": params["DbId"], "InstanceId": inst_id}}
+            raise AssertionError(f"unexpected action: {action}")
+
+        ctx = None
+        with mock.patch.object(dms, "rpc", side_effect=fake_rpc):
+            ctx = dms.resolve_db_context(1, "9001", "ak", "sk", logic=True)
+        self.assertEqual(ctx["Mode"], "COMMON")
+        self.assertEqual(ctx["WriteChannel"], "order")
+
+    def test_exec_none_control_preview_and_execute_without_blocking_ddl_or_no_where(self) -> None:
+        """自由操作实例 exec 不硬拦 DDL 或无 WHERE 删改，仅高亮提示风险并经 --yes 执行。"""
+        ctx = {
+            "DbId": "7001",
+            "Logic": False,
+            "Schema": "app_ai",
+            "Env": "product",
+            "State": "NORMAL",
+            "InstanceId": "101",
+            "Alias": "AI-Prod",
+            "Type": "PostgreSQL",
+            "SafeRule": "自由操作",
+            "Mode": "NONE_CONTROL",
+            "WriteChannel": "direct",
+            "ChannelHint": "",
+        }
+        sql = "ALTER TABLE t_demo ADD COLUMN c1 INT; UPDATE t_demo SET c1 = 1"
+
+        # 1) 不带 --yes 仅预览，展示风险提示但不调用 ExecuteScript
+        out_preview = io.StringIO()
+        err_preview = io.StringIO()
+        preview_args = SimpleNamespace(
+            tid="1", db="7001", sql=sql, file=None, instance=None,
+            rows="10", logic=False, timeout=60, format="table", yes=False,
+        )
+        with mock.patch.object(dms, "resolve_db_context", return_value=ctx), \
+                mock.patch.object(dms, "rpc") as mock_rpc, \
+                contextlib.redirect_stdout(out_preview), contextlib.redirect_stderr(err_preview):
+            rc = dms.cmd_exec(preview_args, "ak", "sk")
+
+        self.assertEqual(rc, 0)
+        mock_rpc.assert_not_called()
+        self.assertIn("风险提示", out_preview.getvalue())
+        self.assertIn("ALTER", out_preview.getvalue())
+        self.assertIn("无 WHERE", out_preview.getvalue())
+        self.assertIn("未执行", err_preview.getvalue())
+
+        # 2) 带 --yes 经 ExecuteScript 执行并打印影响行数
+        out_exec = io.StringIO()
+        exec_args = SimpleNamespace(**{**vars(preview_args), "yes": True})
+        with mock.patch.object(dms, "resolve_db_context", return_value=ctx), \
+                mock.patch.object(
+                    dms,
+                    "rpc",
+                    return_value=(
+                        200,
+                        {"Success": True, "Results": [{"Success": True, "RowCount": 3}]},
+                    ),
+                ) as mock_rpc, \
+                contextlib.redirect_stdout(out_exec):
+            rc = dms.cmd_exec(exec_args, "ak", "sk")
+
+        self.assertEqual(rc, 0)
+        mock_rpc.assert_called_once()
+        self.assertEqual(mock_rpc.call_args.args[0], "ExecuteScript")
+        self.assertIn("影响行数: 3", out_exec.getvalue())
+
+    def test_exec_rejects_controlled_and_unknown_modes_before_execute_script(self) -> None:
+        """COMMON、STABLE 和 UNKNOWN 模式在发起 ExecuteScript 前拒绝并返回 2。"""
+        for mode in ("COMMON", "STABLE", "UNKNOWN"):
+            with self.subTest(mode=mode):
+                ctx = {
+                    "DbId": "8002",
+                    "Logic": False,
+                    "Schema": "core_db",
+                    "Env": "product",
+                    "State": "NORMAL",
+                    "InstanceId": "102",
+                    "Alias": "Core-Prod",
+                    "Type": "MySQL",
+                    "SafeRule": "安全规则",
+                    "Mode": mode,
+                    "WriteChannel": "order",
+                    "ChannelHint": "",
+                }
+                err = io.StringIO()
+                args = SimpleNamespace(
+                    tid="1", db="8002", sql="UPDATE t SET a=1 WHERE id=1", file=None,
+                    instance=None, rows=None, logic=False, timeout=60, format="table", yes=True,
+                )
+                with mock.patch.object(dms, "resolve_db_context", return_value=ctx), \
+                        mock.patch.object(dms, "rpc") as mock_rpc, \
+                        contextlib.redirect_stderr(err):
+                    rc = dms.cmd_exec(args, "ak", "sk")
+
+                self.assertEqual(rc, 2)
+                mock_rpc.assert_not_called()
+                self.assertIn(mode, err.getvalue())
+                self.assertIn("dms.py order", err.getvalue())
+
+    def test_order_warns_on_none_control_and_degrades_on_metadata_error(self) -> None:
+        """order 预览对 NONE_CONTROL 醒目提示改用 exec；元数据失败时降级不阻断。"""
+        none_ctx = {
+            "DbId": "7001",
+            "Logic": False,
+            "Schema": "app_ai",
+            "Env": "product",
+            "State": "NORMAL",
+            "InstanceId": "101",
+            "Alias": "AI-Prod",
+            "Type": "PostgreSQL",
+            "SafeRule": "自由操作",
+            "Mode": "NONE_CONTROL",
+            "WriteChannel": "direct",
+            "ChannelHint": "",
+        }
+        args = SimpleNamespace(
+            sql="UPDATE t SET a=1 WHERE id=1", file=None, tid="1", db="7001",
+            instance=None, logic=False, rows=1, classify=None, rollback=None,
+            comment="测试", yes=False,
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(dms, "resolve_db_context", return_value=none_ctx), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = dms.cmd_order(args, "ak", "sk")
+        self.assertEqual(rc, 0)
+        self.assertIn("NONE_CONTROL", out.getvalue())
+        self.assertIn("dms.py exec --db 7001", out.getvalue())
+        self.assertIn("dms.py exec --db 7001", err.getvalue())
+
+        out2 = io.StringIO()
+        with mock.patch.object(dms, "resolve_db_context", side_effect=dms.DmsError("NoPermission")), \
+                contextlib.redirect_stdout(out2), contextlib.redirect_stderr(io.StringIO()):
+            rc2 = dms.cmd_order(args, "ak", "sk")
+        self.assertEqual(rc2, 0)
+        self.assertIn("跳过前置模式提示", out2.getvalue())
+
+        # --no-inspect 显式跳过前置探测，完全不发起元信息查询
+        args_skip = SimpleNamespace(**{**vars(args), "no_inspect": True})
+        out3 = io.StringIO()
+        with mock.patch.object(dms, "resolve_db_context") as probe, \
+                contextlib.redirect_stdout(out3), contextlib.redirect_stderr(io.StringIO()):
+            rc3 = dms.cmd_order(args_skip, "ak", "sk")
+        self.assertEqual(rc3, 0)
+        probe.assert_not_called()
+
+    def test_fallback_scan_skips_single_forbidden_instance(self) -> None:
+        """回退扫描物理库时单个无关实例 ListDatabases 403 不中止其余实例扫描。"""
+        def fake_rpc(action, params, ak, sk, timeout=60):
+            if action == "GetPhysicalDatabase":
+                return 403, {"Code": "NoPermission", "Message": "denied"}
+            if action == "ListInstances":
+                return 200, {
+                    "Success": True,
+                    "TotalCount": 2,
+                    "InstanceList": {
+                        "Instance": [
+                            self._inst("101", "Restricted-Inst", "COMMON"),
+                            self._inst("102", "Target-AI", "NONE_CONTROL"),
+                        ],
+                    },
+                }
+            if action == "ListDatabases":
+                if params["InstanceId"] == "101":
+                    return 403, {"Code": "Forbidden.RAM", "Message": "no access"}
+                return 200, {
+                    "Success": True,
+                    "TotalCount": 1,
+                    "DatabaseList": {"Database": [{"DatabaseId": "7009", "SchemaName": "ai_target"}]},
+                }
+            raise AssertionError(f"unexpected action: {action}")
+
+        with mock.patch.object(dms, "rpc", side_effect=fake_rpc):
+            ctx = dms.resolve_db_context(1, "7009", "ak", "sk")
+        self.assertEqual(ctx["InstanceId"], "102")
+        self.assertEqual(ctx["Mode"], "NONE_CONTROL")
+        self.assertEqual(ctx["WriteChannel"], "direct")
+
+
+class AckExpandedWriteTest(unittest.TestCase):
+    """验证 ACK 新增受控写命令（set-strategy/rollout-restart/scale/patch）与 --direct 直连路径。"""
+
+    def setUp(self) -> None:
+        """隔离可能来自开发环境的 ACK 写入白名单。"""
+        self.env_patcher = mock.patch.dict(os.environ, {}, clear=False)
+        self.env_patcher.start()
+        os.environ.pop("ALIYUN_ACK_WRITE_NAMESPACES", None)
+        os.environ.pop("ALIYUN_ACK_IMAGE_PREFIXES", None)
+
+    def tearDown(self) -> None:
+        """恢复进程环境变量。"""
+        self.env_patcher.stop()
+
+    def base_args(self, **overrides) -> SimpleNamespace:
+        """构造扩展写命令基础参数。"""
+        values = {
+            "region": "cn-hangzhou",
+            "cluster": "c-test",
+            "namespace": "prod",
+            "deployment": "web",
+            "container": None,
+            "image": "registry.example.com/team/web:v2",
+            "set": None,
+            "unset": None,
+            "type": "RollingUpdate",
+            "max_surge": None,
+            "max_unavailable": None,
+            "replicas": 2,
+            "resource": "deployments",
+            "name": "web",
+            "patch": None,
+            "patch_file": None,
+            "patch_type": "strategic",
+            "wait": False,
+            "timeout": 120,
+            "yes": False,
+            "direct": False,
+            "internal": False,
+            "minutes": None,
+            "instance_id": None,
+            "workbench_profile": "aliyun-ops",
+            "workbench_timeout": 60,
+            "_access_key": "ak",
+            "_access_secret": "sk",
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def deployment_obj(
+        self,
+        *,
+        replicas: int = 1,
+        strategy: dict | None = None,
+        generation: int = 2,
+        observed: int = 2,
+        updated: int = 1,
+        available: int = 1,
+        conditions: list | None = None,
+    ) -> dict:
+        """构造现网 Deployment 对象。"""
+        return {
+            "kind": "Deployment",
+            "metadata": {"name": "web", "resourceVersion": "42", "generation": generation},
+            "spec": {
+                "replicas": replicas,
+                "strategy": strategy or {
+                    "type": "RollingUpdate",
+                    "rollingUpdate": {"maxSurge": "25%", "maxUnavailable": "25%"},
+                },
+                "template": {
+                    "metadata": {"annotations": {}},
+                    "spec": {
+                        "containers": [
+                            {
+                                "name": "app",
+                                "image": "registry.example.com/team/web:v1",
+                                "env": [{"name": "OLD", "value": "1"}],
+                            }
+                        ],
+                    },
+                },
+            },
+            "status": {
+                "observedGeneration": observed,
+                "replicas": replicas,
+                "updatedReplicas": updated,
+                "readyReplicas": available,
+                "availableReplicas": available,
+                "conditions": conditions or [],
+            },
+        }
+
+    @contextlib.contextmanager
+    def mock_workbench(self, obj: dict, *, cleanup_ok: bool = True):
+        """拦截 Workbench 执行并记录发出的 kubectl 命令。"""
+        commands = []
+        serialized = json.dumps(obj)
+
+        def run(argv):
+            if argv[0].endswith("shred"):
+                Path(argv[-1]).unlink()
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[1] == "upload":
+                return subprocess.CompletedProcess(argv, 0, "{}", "")
+            cmd = argv[argv.index("--command") + 1]
+            commands.append(cmd)
+            if "rm -f --" in cmd and not cleanup_ok:
+                return subprocess.CompletedProcess(argv, 0, '{"exit_code":1,"stdout":"","stderr":"denied"}', "")
+            stdout = serialized if " get " in cmd else "ok"
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps({"exit_code": 0, "stdout": stdout, "stderr": ""}), ""
+            )
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(ack.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"), \
+                mock.patch.object(ack, "select_workbench_instance", return_value="i-test"), \
+                mock.patch.object(ack, "fetch_kubeconfig", return_value=("secret", "exp")), \
+                mock.patch.object(ack, "run_process", side_effect=run), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            yield {"commands": commands, "out": out, "err": err}
+
+    def test_set_strategy_preview_execute_noop_and_zero_zero_rejection(self) -> None:
+        """set-strategy 支持预览、执行、无变化跳过、Recreate 切换与拒绝 0/0。"""
+        # 1) 预览不写入
+        args = self.base_args(max_surge="0", max_unavailable="1", yes=False)
+        with self.mock_workbench(self.deployment_obj()) as rec:
+            ack.cmd_set_strategy(args)
+        self.assertIn("maxSurge=0, maxUnavailable=1", rec["out"].getvalue())
+        self.assertFalse(any("kubectl patch" in c for c in rec["commands"]))
+
+        # 2) --yes 执行 merge patch
+        with self.mock_workbench(self.deployment_obj()) as rec:
+            ack.cmd_set_strategy(self.base_args(max_surge="0", max_unavailable="1", yes=True))
+        patch_cmds = [c for c in rec["commands"] if "kubectl patch" in c]
+        self.assertEqual(len(patch_cmds), 1)
+        self.assertIn("--type merge", patch_cmds[0])
+        self.assertIn('"maxSurge":0', patch_cmds[0])
+        self.assertIn('"maxUnavailable":1', patch_cmds[0])
+
+        # 3) 有效值同时为 0 被拒绝且不写入
+        with self.mock_workbench(self.deployment_obj()) as rec:
+            with self.assertRaisesRegex(ack.AckError, "不能同时为 0"):
+                ack.cmd_set_strategy(self.base_args(max_surge="0", max_unavailable="0%", yes=True))
+        self.assertFalse(any("kubectl patch" in c for c in rec["commands"]))
+
+        # 4) 策略一致时跳过写入
+        already = self.deployment_obj(
+            strategy={"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1}}
+        )
+        with self.mock_workbench(already) as rec:
+            ack.cmd_set_strategy(self.base_args(max_surge="0", max_unavailable="1", yes=True))
+        self.assertFalse(any("kubectl patch" in c for c in rec["commands"]))
+
+        # 5) Recreate 传 max-surge 在任何云调用前失败
+        with mock.patch.object(ack, "select_workbench_instance") as select:
+            with self.assertRaisesRegex(ack.AckError, "Recreate"):
+                ack.cmd_set_strategy(self.base_args(type="Recreate", max_surge="1"))
+        select.assert_not_called()
+
+    def test_rollout_restart_and_scale_workbench_flows(self) -> None:
+        """rollout-restart 与 scale 支持预览、执行、零副本提醒、负值拦截与清理失败前缀。"""
+        with self.mock_workbench(self.deployment_obj()) as rec:
+            ack.cmd_rollout_restart(self.base_args(yes=True, wait=True, timeout=60))
+        self.assertTrue(any("kubectl rollout restart deployment/web --namespace prod" in c for c in rec["commands"]))
+        self.assertTrue(any("kubectl rollout status deployment/web --namespace prod --timeout=60s" in c for c in rec["commands"]))
+
+        # scale 0 副本风险提示 + 预览不写
+        with self.mock_workbench(self.deployment_obj(replicas=2)) as rec:
+            ack.cmd_scale(self.base_args(replicas=0, yes=False))
+        self.assertIn("目标副本数为 0", rec["out"].getvalue())
+        self.assertFalse(any("kubectl scale" in c for c in rec["commands"]))
+
+        # scale 负副本在云调用前拒绝
+        with mock.patch.object(ack, "select_workbench_instance") as select:
+            with self.assertRaisesRegex(ack.AckError, "非负整数"):
+                ack.cmd_scale(self.base_args(replicas=-1, yes=True))
+        select.assert_not_called()
+
+        # scale 执行并在清理失败时带 写入已生效 前缀
+        with self.mock_workbench(self.deployment_obj(replicas=1), cleanup_ok=False):
+            with self.assertRaisesRegex(ack.AckError, "写入已生效，但临时 KubeConfig 清理失败"):
+                ack.cmd_scale(self.base_args(replicas=3, yes=True))
+
+    def test_patch_validation_preview_and_execute(self) -> None:
+        """受控 patch 排除 secrets、校验 JSON 与 --wait，支持 --patch-file 预览和执行。"""
+        with mock.patch.object(ack, "select_workbench_instance") as select:
+            with self.assertRaisesRegex(ack.AckError, "禁止操作 secrets"):
+                ack.cmd_patch(self.base_args(resource="secrets", name="s1", patch='{"data":{}}'))
+            with self.assertRaisesRegex(ack.AckError, "非空 JSON 数组"):
+                ack.cmd_patch(self.base_args(resource="configmaps", name="cm1", patch_type="json", patch='{"a":1}'))
+            with self.assertRaisesRegex(ack.AckError, "--wait 仅支持"):
+                ack.cmd_patch(self.base_args(resource="configmaps", name="cm1", patch='{"data":{"k":"v"}}', wait=True))
+        select.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            patch_path = Path(tmp) / "p.json"
+            patch_path.write_text('[{"op":"replace","path":"/spec/replicas","value":3}]', encoding="utf-8")
+            with self.mock_workbench(self.deployment_obj()) as rec:
+                ack.cmd_patch(self.base_args(
+                    resource="deployments", name="web", patch_type="json",
+                    patch_file=str(patch_path), yes=True,
+                ))
+        patch_cmds = [c for c in rec["commands"] if "kubectl patch" in c]
+        self.assertEqual(len(patch_cmds), 1)
+        self.assertIn("kubectl patch deployments/web --type json", patch_cmds[0])
+
+    def test_direct_transport_executes_without_workbench_and_polls_rollout(self) -> None:
+        """--direct 直连路径不调用 Workbench，发起 APIServer GET/PATCH 并轮询 rollout。"""
+        requests = []
+        poll_objects = [
+            self.deployment_obj(replicas=2, generation=3, observed=2, updated=1, available=1),
+            self.deployment_obj(replicas=2, generation=3, observed=3, updated=2, available=2),
+        ]
+
+        def fake_k8s(server, ca, cert, key, path, timeout=30, method="GET", body=None, content_type=None):
+            requests.append((method, path, body, content_type))
+            if method == "GET":
+                return 200, poll_objects.pop(0) if len(poll_objects) > 1 else poll_objects[0]
+            return 200, {"status": "ok"}
+
+        with mock.patch.object(ack, "select_workbench_instance") as select, \
+                mock.patch.object(ack, "run_process") as proc, \
+                mock.patch.object(ack, "fetch_kubeconfig", return_value=("cfg", "exp")), \
+                mock.patch.object(ack, "parse_kubeconfig", return_value=("https://api:6443", "ca", "cert", "key")), \
+                mock.patch.object(ack, "k8s_request", side_effect=fake_k8s), \
+                mock.patch.object(ack.time, "sleep"), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            ack.cmd_set_env(self.base_args(
+                direct=True, set=["MODE=prod"], unset=["OLD"], yes=True, wait=True, timeout=30,
+            ))
+
+        select.assert_not_called()
+        proc.assert_not_called()
+        patch_reqs = [item for item in requests if item[0] == "PATCH"]
+        self.assertEqual(len(patch_reqs), 1)
+        self.assertEqual(patch_reqs[0][1], "/apis/apps/v1/namespaces/prod/deployments/web")
+        self.assertEqual(patch_reqs[0][3], "application/strategic-merge-patch+json")
+        env_patch = patch_reqs[0][2]["spec"]["template"]["spec"]["containers"][0]["env"]
+        self.assertIn({"name": "MODE", "value": "prod"}, env_patch)
+        self.assertIn({"name": "OLD", "$patch": "delete"}, env_patch)
+        self.assertIn("successfully rolled out", out.getvalue())
+
+    def test_k8s_request_patch_and_cleanup_failure_reports_write_applied(self) -> None:
+        """k8s_request 支持 PATCH 与 Content-Type，写入后证书清理失败报写入已生效。"""
+        with self.assertRaisesRegex(ValueError, "不支持的 APIServer HTTP 方法"):
+            ack_roa_v3.k8s_request("https://api:6443", "ca", "cert", "key", "/x", method="DELETE")
+
+        response = mock.MagicMock()
+        response.status = 200
+        response.read.return_value = b'{"ok":true}'
+        ctx = mock.MagicMock()
+        ctx.__enter__.return_value = response
+        ctx.__exit__.return_value = False
+        real_unlink = os.unlink
+
+        def fail_first_unlink(path):
+            if "aliyun-ops-ack-cert-" in path:
+                real_unlink(path)
+                raise OSError("busy")
+            real_unlink(path)
+
+        fake_ssl = mock.MagicMock()
+        with mock.patch.object(ack_roa_v3.ssl, "create_default_context", return_value=fake_ssl), \
+                mock.patch.object(ack_roa_v3.urllib.request, "urlopen", return_value=ctx) as urlopen, \
+                mock.patch.object(ack_roa_v3.os, "unlink", side_effect=fail_first_unlink):
+            with self.assertRaisesRegex(OSError, r"APIServer 写入已生效，但清理客户端证书失败"):
+                ack_roa_v3.k8s_request(
+                    "https://api:6443",
+                    "ca",
+                    "cert",
+                    "key",
+                    "/apis/apps/v1/namespaces/prod/deployments/web",
+                    method="PATCH",
+                    body={"spec": {"replicas": 2}},
+                    content_type="application/merge-patch+json",
+                )
+        req = urlopen.call_args.args[0]
+        self.assertEqual(req.get_method(), "PATCH")
+        self.assertEqual(req.get_header("Content-type"), "application/merge-patch+json")
+
+    def test_k8s_request_patch_http_error_with_cleanup_failure_does_not_claim_applied(self) -> None:
+        """直连 PATCH 返回 HTTP 403 且清理证书失败时，保留 HTTP 403 且不得误报写入已生效。"""
+        http_err = urllib.error.HTTPError(
+            "https://api:6443/apis/apps/v1/namespaces/prod/deployments/web",
+            403,
+            "Forbidden",
+            hdrs={},
+            fp=io.BytesIO(b'{"message":"forbidden"}'),
+        )
+        real_unlink = os.unlink
+
+        def fail_first_unlink(path):
+            if "aliyun-ops-ack-cert-" in path:
+                real_unlink(path)
+                raise OSError("busy")
+            real_unlink(path)
+
+        fake_ssl = mock.MagicMock()
+        with mock.patch.object(ack_roa_v3.ssl, "create_default_context", return_value=fake_ssl), \
+                mock.patch.object(ack_roa_v3.urllib.request, "urlopen", side_effect=http_err), \
+                mock.patch.object(ack_roa_v3.os, "unlink", side_effect=fail_first_unlink):
+            with self.assertRaises(OSError) as raised:
+                ack_roa_v3.k8s_request(
+                    "https://api:6443",
+                    "ca",
+                    "cert",
+                    "key",
+                    "/apis/apps/v1/namespaces/prod/deployments/web",
+                    method="PATCH",
+                    body={"spec": {"replicas": 2}},
+                    content_type="application/merge-patch+json",
+                )
+        msg = str(raised.exception)
+        self.assertIn("APIServer HTTP 403", msg)
+        self.assertIn("同时清理客户端证书失败", msg)
+        self.assertNotIn("写入已生效", msg)
+
+    def test_direct_rollout_waits_for_observed_generation_before_deadline_condition(self) -> None:
+        """回退上一轮超时发布时，observedGeneration 未追平前不得因旧 ProgressDeadlineExceeded 误报失败。"""
+        stale_failed_condition = [{
+            "type": "Progressing",
+            "status": "False",
+            "reason": "ProgressDeadlineExceeded",
+            "message": "ReplicaSet timed out",
+        }]
+        poll_objects = [
+            self.deployment_obj(
+                replicas=1, generation=3, observed=2, updated=1, available=0,
+                conditions=stale_failed_condition,
+            ),
+            self.deployment_obj(
+                replicas=1, generation=3, observed=3, updated=1, available=1,
+                conditions=[{"type": "Progressing", "status": "True", "reason": "NewReplicaSetAvailable"}],
+            ),
+        ]
+
+        def fake_k8s(server, ca, cert, key, path, timeout=30, method="GET", body=None, content_type=None):
+            if method == "PATCH":
+                return 200, {"metadata": {"generation": 3}}
+            return 200, poll_objects.pop(0) if len(poll_objects) > 1 else poll_objects[0]
+
+        with mock.patch.object(ack, "fetch_kubeconfig", return_value=("cfg", "exp")), \
+                mock.patch.object(ack, "parse_kubeconfig", return_value=("https://api:6443", "ca", "cert", "key")), \
+                mock.patch.object(ack, "k8s_request", side_effect=fake_k8s), \
+                mock.patch.object(ack.time, "sleep"), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            ack.cmd_set_image(self.base_args(direct=True, yes=True, wait=True, timeout=30))
+        self.assertIn("successfully rolled out", out.getvalue())
+
+    def test_minutes_zero_is_rejected_before_cloud_calls(self) -> None:
+        """显式传入 --minutes 0 在直连与 Workbench 路径下均于云调用前拒绝。"""
+        with mock.patch.object(ack, "fetch_kubeconfig") as fetch_kc, \
+                mock.patch.object(ack, "select_workbench_instance") as select_inst, \
+                mock.patch.object(ack.shutil, "which", return_value="/usr/bin/workbench"):
+            with self.assertRaisesRegex(ack.AckError, "15~4320"):
+                ack.cmd_rollout_status(self.base_args(direct=True, minutes=0))
+            with self.assertRaisesRegex(ack.AckError, "15~4320"):
+                ack.cmd_rollout_status(self.base_args(direct=False, minutes=0))
+        fetch_kc.assert_not_called()
+        select_inst.assert_not_called()
 
 
 if __name__ == "__main__":

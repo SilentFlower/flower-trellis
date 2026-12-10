@@ -27,6 +27,9 @@ python3 .trellis/scripts/flower_confirmation_hook.py --entry
 内部 `hook --platform <平台>` 从 stdin 接收原生 JSON。
 `--entry` 是只读查询，成功返回 `{entry:[<准确 argv>]}`；缺失时返回 `{entry:null,reason:<原因>}` 并退出 1。
 它与 Hook 转发共用 `[sys.executable, "-X", "utf8", <项目脚本绝对路径>]`；拒绝缺失入口和入口软链。
+确认 Hook 宿主注册超时固定为 Claude 四事件 `15s`、Codex `UserPromptSubmit 15s` 与 `Interrupt 10s`；
+`flower_confirmation_hook.py` 内层子进程转发超时固定为 `HOOK_FORWARD_TIMEOUT = 8`（严格小于两平台外层最小超时），
+为双次 Python 启动、锁竞争重试与状态文件 `os.fsync` 留出裕量，并在子进程超时时静默返回 `0`，避免宿主强杀丢弃输出。
 运行时只依赖 Python 标准库和项目脚本，Python 子调用复用当前解释器。旧 `flower-trellis confirm`
 入口及 Node 确认实现已移除；Flower 安装器继续负责资产部署。
 

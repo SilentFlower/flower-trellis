@@ -1,7 +1,7 @@
 {
-  "syncedAt": "2026-11-30T01:56:16.789Z",
+  "syncedAt": "2026-12-10T01:00:04.290Z",
   "syncedFrom": "vendor/skill-garden",
-  "sourceCommit": "e27588c702e92603c4e165b7333ec63965be119e",
+  "sourceCommit": "949e545d7c488556575f2c17770e2bf92138391e",
   "common": {
     "codexSkills": [
       "aliyun-ops",

@@ -12,8 +12,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -60,6 +62,15 @@ MIN_ROLLOUT_TIMEOUT = 10
 # Workbench 单次 exec 上限 600 秒，需给 rollout status 之外的连接开销预留 30 秒。
 MAX_ROLLOUT_TIMEOUT = 570
 ROLLOUT_EXEC_OVERHEAD = 30
+# 受控 patch 排除 Secret，避免经通用入口覆盖或泄露明文凭据。
+PATCHABLE_RESOURCES = tuple(sorted(set(RESOURCE_API_GROUPS) - {"secrets"}))
+PATCH_CONTENT_TYPES = {
+    "strategic": "application/strategic-merge-patch+json",
+    "merge": "application/merge-patch+json",
+    "json": "application/json-patch+json",
+}
+SAFE_INT_OR_PERCENT = re.compile(r"^(?:0|[1-9][0-9]*)(?:%)?$")
+DIRECT_ROLLOUT_POLL_INTERVAL = 2.0
 
 
 class AckError(RuntimeError):
@@ -761,7 +772,7 @@ def workbench_kubectl_session(args):
     """
     if not shutil.which("workbench"):
         raise AckError("未找到 workbench CLI，请先安装并配置可用 profile")
-    minutes = args.minutes or DEFAULT_TEMPORARY_MINUTES
+    minutes = DEFAULT_TEMPORARY_MINUTES if args.minutes is None else args.minutes
     validate_minutes(minutes)
     if not 1 <= args.workbench_timeout <= 600:
         raise AckError("Workbench 超时必须在 1~600 秒之间")
@@ -1015,6 +1026,366 @@ def describe_value(value):
     return "<未设置>" if value is None else repr(value)
 
 
+def extract_generation(obj):
+    """从 Kubernetes 对象中提取整数形式的 ``metadata.generation``。
+
+    @param obj: Kubernetes JSON 对象。
+    @return: 整数代次或 ``None``。
+    """
+    if not isinstance(obj, dict):
+        return None
+    generation = (obj.get("metadata") or {}).get("generation")
+    if isinstance(generation, bool) or not isinstance(generation, int):
+        return None
+    return generation
+
+
+def is_deployment_rollout_complete(deployment, min_generation=None):
+    """判断 Deployment 是否已完成当前代次的滚动发布。
+
+    @param deployment: Deployment JSON 对象。
+    @param min_generation: 可选的最低目标代次（如刚执行 PATCH 返回的新 generation）。
+    @return: 已完成返回 ``True``，进行中返回 ``False``。
+    """
+    metadata = deployment.get("metadata") or {}
+    spec = deployment.get("spec") or {}
+    status = deployment.get("status") or {}
+    name = metadata.get("name", "")
+
+    generation = int(metadata.get("generation") or 0)
+    if min_generation is not None and generation < int(min_generation):
+        return False
+    observed = int(status.get("observedGeneration") or 0)
+    # 必须先确认控制器已观测到当前代次，再检查 ProgressDeadlineExceeded，
+    # 避免回退上一轮超时发布时命中旧代次残留 condition 导致误报失败。
+    if observed < generation:
+        return False
+
+    for condition in status.get("conditions") or []:
+        if (
+            isinstance(condition, dict)
+            and condition.get("type") == "Progressing"
+            and condition.get("status") == "False"
+            and condition.get("reason") == "ProgressDeadlineExceeded"
+        ):
+            reason = condition.get("message") or "ProgressDeadlineExceeded"
+            raise AckError(f"Deployment {name} 发布超时失败: {reason}")
+
+    desired = 1 if spec.get("replicas") is None else int(spec.get("replicas"))
+    updated = int(status.get("updatedReplicas") or 0)
+    replicas = int(status.get("replicas") or 0)
+    available = int(status.get("availableReplicas") or 0)
+    if desired == 0:
+        return replicas == 0 and available == 0
+    return updated == desired and replicas == desired and available == desired
+
+
+class DirectK8sClient:
+    """使用临时 KubeConfig 直连 Kubernetes APIServer 的读写客户端。"""
+
+    def __init__(self, args):
+        """签发临时 KubeConfig 并解析直连证书信息。
+
+        @param args: 含 cluster/region/internal/minutes 的命令行参数。
+        """
+        self.args = args
+        raw_minutes = getattr(args, "minutes", None)
+        minutes = DEFAULT_TEMPORARY_MINUTES if raw_minutes is None else raw_minutes
+        validate_minutes(minutes)
+        config_text, _ = fetch_kubeconfig(
+            args,
+            internal=bool(getattr(args, "internal", False)),
+            minutes=minutes,
+        )
+        self.server, self.ca_pem, self.cert_pem, self.key_pem = parse_kubeconfig(config_text)
+
+    def _resource_path(self, resource, namespace, name):
+        """构造单个命名空间资源的 Kubernetes API 路径。"""
+        group = RESOURCE_API_GROUPS[resource]
+        return f"{group}/namespaces/{namespace}/{resource}/{name}"
+
+    def get_object(self, resource, namespace, name):
+        """直连读取单个 Kubernetes 资源对象。
+
+        @param resource: 白名单资源类型。
+        @param namespace: 命名空间。
+        @param name: 资源名。
+        @return: 资源 JSON 字典。
+        """
+        path = self._resource_path(resource, namespace, name)
+        try:
+            status, body = k8s_request(
+                self.server,
+                self.ca_pem,
+                self.cert_pem,
+                self.key_pem,
+                path,
+                method="GET",
+            )
+        except (ConnectionError, OSError, ValueError) as error:
+            raise AckError(str(error)) from None
+        if status != 200:
+            raise AckError(f"APIServer HTTP {status}: {scrub(body)[:500]}")
+        if not isinstance(body, dict):
+            raise AckError("APIServer 未返回合法资源 JSON 对象")
+        return body
+
+    def patch_object(self, resource, namespace, name, patch_body, patch_type):
+        """直连对单个 Kubernetes 资源执行受控 PATCH。
+
+        @param resource: 白名单资源类型。
+        @param namespace: 命名空间。
+        @param name: 资源名。
+        @param patch_body: Patch JSON 对象或数组。
+        @param patch_type: ``strategic``、``merge`` 或 ``json``。
+        @return: 服务端响应对象。
+        """
+        path = self._resource_path(resource, namespace, name)
+        try:
+            status, body = k8s_request(
+                self.server,
+                self.ca_pem,
+                self.cert_pem,
+                self.key_pem,
+                path,
+                method="PATCH",
+                body=patch_body,
+                content_type=PATCH_CONTENT_TYPES[patch_type],
+            )
+        except (ConnectionError, OSError, ValueError) as error:
+            raise AckError(str(error)) from None
+        if status not in (200, 201):
+            raise AckError(f"APIServer HTTP {status}: {scrub(body)[:500]}")
+        return body
+
+    def wait_rollout(self, namespace, deployment, timeout, min_generation=None):
+        """直连轮询 Deployment 状态直至发布完成或超时。
+
+        @param namespace: 命名空间。
+        @param deployment: Deployment 名。
+        @param timeout: 等待秒数。
+        @param min_generation: 可选的最低目标代次。
+        @return: 无返回值。
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            current = self.get_object("deployments", namespace, deployment)
+            if is_deployment_rollout_complete(current, min_generation=min_generation):
+                print(f'deployment "{deployment}" successfully rolled out')
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AckError(f"等待 Deployment {deployment} 发布完成超时（{timeout}s）")
+            time.sleep(min(DIRECT_ROLLOUT_POLL_INTERVAL, remaining))
+
+
+def use_direct_transport(args):
+    """判断写命令或 rollout-status 是否启用了直连 APIServer 模式。
+
+    @param args: 命令行参数。
+    @return: 启用直连返回 ``True``，默认 Workbench 返回 ``False``。
+    """
+    return bool(getattr(args, "direct", False))
+
+
+def format_transport_label(args):
+    """返回预览中展示的传输通道说明。
+
+    @param args: 命令行参数。
+    @return: 通道描述文本。
+    """
+    if not use_direct_transport(args):
+        return "Workbench（经 ACK Worker）"
+    scope = "内网" if getattr(args, "internal", False) else "公网/默认"
+    return f"直连 APIServer（{scope}）"
+
+
+def parse_int_or_percent(raw, label, max_percent=None):
+    """解析并校验 Kubernetes IntOrString 滚动策略参数。
+
+    @param raw: 原始字符串参数，如 ``0``、``1``、``25%``。
+    @param label: 参数中文名称。
+    @param max_percent: 百分数上限；``None`` 表示不设百分比上限。
+    @return: 非负整数或规范化百分比字符串。
+    """
+    text = str(raw).strip() if raw is not None else ""
+    if not SAFE_INT_OR_PERCENT.fullmatch(text):
+        raise AckError(f"{label} 格式不合法（须为非负整数或百分比，如 0、1、25%）: {raw!r}")
+    if text.endswith("%"):
+        percent = int(text[:-1])
+        if max_percent is not None and percent > max_percent:
+            raise AckError(f"{label} 百分比不能超过 {max_percent}%: {raw!r}")
+        return f"{percent}%"
+    return int(text)
+
+
+def is_zero_int_or_percent(value):
+    """判断 IntOrString 值是否等价于 0。
+
+    @param value: 整数或百分比字符串。
+    @return: 等价于 0 返回 ``True``。
+    """
+    return value == 0 or value == "0%"
+
+
+def format_strategy_summary(strategy_type, rolling_update=None):
+    """将 Deployment 发布策略格式化为单行可读摘要。
+
+    @param strategy_type: 策略类型（``RollingUpdate`` 或 ``Recreate``）。
+    @param rolling_update: ``RollingUpdate`` 参数字典。
+    @return: 摘要文本。
+    """
+    if strategy_type == "Recreate":
+        return "type=Recreate"
+    ru = rolling_update or {}
+    return (
+        f"type={strategy_type}, "
+        f"maxSurge={ru.get('maxSurge', '25%')}, "
+        f"maxUnavailable={ru.get('maxUnavailable', '25%')}"
+    )
+
+
+def plan_strategy_change(deployment, strategy_type, max_surge, max_unavailable):
+    """计算 Deployment 发布策略变更并拒绝同时为 0 的非法组合。
+
+    @param deployment: 现网 Deployment JSON 对象。
+    @param strategy_type: 目标策略类型（``RollingUpdate`` 或 ``Recreate``）。
+    @param max_surge: 目标 ``maxSurge``；``None`` 表示继承现网或默认值。
+    @param max_unavailable: 目标 ``maxUnavailable``；``None`` 表示继承现网或默认值。
+    @return: ``(当前摘要, 目标摘要, merge patch 字典)``；无变化时 patch 为 ``None``。
+    """
+    current_strategy = (deployment.get("spec") or {}).get("strategy") or {}
+    current_type = current_strategy.get("type") or "RollingUpdate"
+    current_ru = (
+        current_strategy.get("rollingUpdate") or {}
+        if current_type == "RollingUpdate"
+        else {}
+    )
+    current_summary = format_strategy_summary(current_type, current_ru)
+
+    if strategy_type == "Recreate":
+        target_summary = format_strategy_summary("Recreate")
+        if current_type == "Recreate":
+            return current_summary, target_summary, None
+        return (
+            current_summary,
+            target_summary,
+            {"spec": {"strategy": {"type": "Recreate", "rollingUpdate": None}}},
+        )
+
+    base_surge = current_ru.get("maxSurge", "25%") if current_type == "RollingUpdate" else "25%"
+    base_unavail = (
+        current_ru.get("maxUnavailable", "25%")
+        if current_type == "RollingUpdate"
+        else "25%"
+    )
+    target_surge = base_surge if max_surge is None else max_surge
+    target_unavail = base_unavail if max_unavailable is None else max_unavailable
+    # Kubernetes 禁止 RollingUpdate 的 maxSurge 与 maxUnavailable 同时为 0，否则发布将永久卡死。
+    if is_zero_int_or_percent(target_surge) and is_zero_int_or_percent(target_unavail):
+        raise AckError("RollingUpdate 的 maxSurge 与 maxUnavailable 不能同时为 0")
+
+    target_ru = {"maxSurge": target_surge, "maxUnavailable": target_unavail}
+    target_summary = format_strategy_summary("RollingUpdate", target_ru)
+    if (
+        current_type == "RollingUpdate"
+        and base_surge == target_surge
+        and base_unavail == target_unavail
+    ):
+        return current_summary, target_summary, None
+    return (
+        current_summary,
+        target_summary,
+        {"spec": {"strategy": {"type": "RollingUpdate", "rollingUpdate": target_ru}}},
+    )
+
+
+def parse_patch_payload(patch_text, patch_file, patch_type):
+    """解析并校验受控 patch 的 JSON 载荷。
+
+    @param patch_text: 命令行 ``--patch`` 字符串。
+    @param patch_file: 命令行 ``--patch-file`` 文件路径。
+    @param patch_type: ``strategic``、``merge`` 或 ``json``。
+    @return: 解析后的 JSON 对象或数组。
+    """
+    if bool(patch_text) == bool(patch_file):
+        raise AckError("patch 必须且只能指定 --patch 或 --patch-file 之一")
+    raw = patch_text
+    if patch_file:
+        try:
+            raw = Path(patch_file).expanduser().read_text(encoding="utf-8")
+        except OSError as error:
+            raise AckError(f"读取 patch 文件失败: {error}") from None
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise AckError(f"patch JSON 格式不合法: {error.msg}") from None
+
+    if patch_type in ("strategic", "merge"):
+        if not isinstance(payload, dict) or not payload:
+            raise AckError(f"{patch_type} patch 必须是非空 JSON 对象")
+        return payload
+
+    if not isinstance(payload, list) or not payload:
+        raise AckError("json patch (RFC 6902) 必须是非空 JSON 数组")
+    for idx, item in enumerate(payload):
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("op"), str)
+            or not item["op"].strip()
+            or not isinstance(item.get("path"), str)
+            or not item["path"].startswith("/")
+        ):
+            raise AckError(f"json patch 第 {idx + 1} 项缺少合法的 op 或 path")
+    return payload
+
+
+def print_allowlist_lines(include_image_prefixes=False):
+    """输出当前写入白名单生效状态。
+
+    @param include_image_prefixes: 是否同时输出镜像前缀白名单。
+    @return: 无返回值。
+    """
+    namespaces = read_allowlist(WRITE_NAMESPACES_ENV)
+    print(f"  命名空间白名单 : {', '.join(namespaces) if namespaces else '未配置（不限制）'}")
+    if include_image_prefixes:
+        prefixes = read_allowlist(IMAGE_PREFIXES_ENV)
+        print(f"  镜像前缀白名单 : {', '.join(prefixes) if prefixes else '未配置（不限制）'}")
+
+
+def fetch_resource_via_workbench(session, resource, namespace, name, operation):
+    """在 Workbench 会话内读取单个 Kubernetes 资源对象。
+
+    @param session: Workbench 会话。
+    @param resource: 资源类型。
+    @param namespace: 命名空间。
+    @param name: 资源名。
+    @param operation: 错误信息中的操作名称。
+    @return: 资源 JSON 字典。
+    """
+    payload = session.run(
+        [
+            "get",
+            resource,
+            name,
+            "--namespace",
+            namespace,
+            "--output",
+            "json",
+            "--request-timeout",
+            "20s",
+        ],
+        operation,
+    )
+    try:
+        obj = json.loads(payload.get("stdout", ""))
+    except json.JSONDecodeError:
+        raise AckError(f"kubectl 未返回合法 {resource} JSON") from None
+    if not isinstance(obj, dict):
+        raise AckError(f"kubectl 返回的 {resource} 响应必须是对象")
+    return obj
+
+
 def run_rollout_status(session, args, timeout):
     """在 Workbench 会话内等待 Deployment 滚动发布完成。
 
@@ -1039,12 +1410,13 @@ def run_rollout_status(session, args, timeout):
     print((payload.get("stdout") or "").strip())
 
 
-def apply_deployment_change(args, plan, verb_args):
+def apply_deployment_change(args, plan, verb_args, direct_patch=None):
     """读取 Deployment、输出预览，并在 ``--yes`` 时执行受控变更。
 
     @param args: 写命令参数。
     @param plan: 以容器对象为入参、返回变更列表的函数。
     @param verb_args: 以容器名为入参、返回 kubectl 动词参数的函数。
+    @param direct_patch: 可选直连补丁构造函数，入参为 ``(container_name, changes)``，返回 ``(patch_body, patch_type)``。
     @return: 无返回值。
     """
     validate_write_namespace(args.namespace)
@@ -1053,46 +1425,60 @@ def apply_deployment_change(args, plan, verb_args):
         validate_path_segment(args.container, "容器名")
     rollout_timeout = validate_rollout_timeout(args.timeout) if args.wait else None
 
-    with workbench_kubectl_session(args) as session:
-        payload = session.run(
-            [
-                "get",
-                "deployment",
-                args.deployment,
-                "--namespace",
-                args.namespace,
-                "--output",
-                "json",
-                "--request-timeout",
-                "20s",
-            ],
-            "读取 Deployment",
-        )
-        try:
-            deployment = json.loads(payload.get("stdout", ""))
-        except json.JSONDecodeError:
-            raise AckError("kubectl 未返回合法 Deployment JSON") from None
+    def preview_and_decide(deployment):
         container = pick_container(deployment, args.container)
         container_name = validate_path_segment(container.get("name", ""), "容器名")
         changes = plan(container)
 
-        namespaces = read_allowlist(WRITE_NAMESPACES_ENV)
-        prefixes = read_allowlist(IMAGE_PREFIXES_ENV)
         print("=== 待执行的 Deployment 变更 ===")
         print(f"  集群       : {args.cluster}")
         print(f"  命名空间   : {args.namespace}")
         print(f"  Deployment : {args.deployment}")
         print(f"  容器       : {container_name}")
-        print(f"  命名空间白名单 : {', '.join(namespaces) if namespaces else '未配置（不限制）'}")
-        print(f"  镜像前缀白名单 : {', '.join(prefixes) if prefixes else '未配置（不限制）'}")
+        print(f"  通道       : {format_transport_label(args)}")
+        print_allowlist_lines(include_image_prefixes=True)
         if not changes:
             print("  变更       : 无（当前值与目标值一致）")
             print("[ack] 无需变更，未执行写入。", file=sys.stderr)
-            return
+            return None, None
         for label, current, target, _ in changes:
             print(f"  {label}: {describe_value(current)} → {describe_value(target)}")
         if not args.yes:
             print("[ack] 仅预览，未执行。确认无误后加 --yes 重跑。", file=sys.stderr)
+            return None, None
+        return container_name, changes
+
+    if use_direct_transport(args):
+        client = DirectK8sClient(args)
+        deployment = client.get_object("deployments", args.namespace, args.deployment)
+        container_name, changes = preview_and_decide(deployment)
+        if not changes:
+            return
+        patch_body, patch_type = direct_patch(container_name, changes)
+        patched = client.patch_object("deployments", args.namespace, args.deployment, patch_body, patch_type)
+        print("[ack] 变更已提交。")
+        if rollout_timeout:
+            try:
+                client.wait_rollout(
+                    args.namespace,
+                    args.deployment,
+                    rollout_timeout,
+                    min_generation=extract_generation(patched),
+                )
+            except AckError as error:
+                raise AckError(f"写入已生效，但等待发布失败: {error}") from None
+        return
+
+    with workbench_kubectl_session(args) as session:
+        deployment = fetch_resource_via_workbench(
+            session,
+            "deployment",
+            args.namespace,
+            args.deployment,
+            "读取 Deployment",
+        )
+        container_name, changes = preview_and_decide(deployment)
+        if not changes:
             return
 
         session.run(
@@ -1115,6 +1501,34 @@ def apply_deployment_change(args, plan, verb_args):
                 raise AckError(f"写入已生效，但等待发布失败: {error}") from None
 
 
+def build_direct_env_patch(container_name, planned):
+    """为直连 APIServer 构造环境变量的 strategic merge patch。
+
+    @param container_name: 目标容器名。
+    @param planned: ``plan_env_changes`` 返回的变更列表。
+    @return: ``(patch 字典, "strategic")``。
+    """
+    env_entries = []
+    for label, _, target, _ in planned:
+        key = label.split(" ", 1)[1]
+        if target is None:
+            env_entries.append({"name": key, "$patch": "delete"})
+        else:
+            env_entries.append({"name": key, "value": target})
+    return (
+        {
+            "spec": {
+                "template": {
+                    "spec": {
+                        "containers": [{"name": container_name, "env": env_entries}]
+                    }
+                }
+            }
+        },
+        "strategic",
+    )
+
+
 def cmd_set_image(args):
     """受控切换 Deployment 容器镜像。
 
@@ -1126,6 +1540,18 @@ def cmd_set_image(args):
         args,
         lambda container: plan_image_change(container, image),
         lambda _: ["set", "image", f"deployment/{args.deployment}"],
+        direct_patch=lambda container_name, _: (
+            {
+                "spec": {
+                    "template": {
+                        "spec": {
+                            "containers": [{"name": container_name, "image": image}]
+                        }
+                    }
+                }
+            },
+            "strategic",
+        ),
     )
 
 
@@ -1146,7 +1572,393 @@ def cmd_set_env(args):
             "--containers",
             container_name,
         ],
+        direct_patch=build_direct_env_patch,
     )
+
+
+def cmd_set_strategy(args):
+    """受控调整 Deployment 滚动发布策略（RollingUpdate / Recreate）。
+
+    @param args: set-strategy 子命令参数。
+    @return: 无返回值。
+    """
+    validate_write_namespace(args.namespace)
+    validate_path_segment(args.deployment, "Deployment 名")
+    rollout_timeout = validate_rollout_timeout(args.timeout) if args.wait else None
+
+    strategy_type = args.type or "RollingUpdate"
+    if strategy_type == "Recreate":
+        if args.max_surge is not None or args.max_unavailable is not None:
+            raise AckError("Recreate 策略不允许同时指定 --max-surge 或 --max-unavailable")
+        max_surge = None
+        max_unavailable = None
+    else:
+        if args.max_surge is None and args.max_unavailable is None:
+            raise AckError("RollingUpdate 至少需要指定 --max-surge 或 --max-unavailable 之一")
+        max_surge = (
+            parse_int_or_percent(args.max_surge, "maxSurge")
+            if args.max_surge is not None
+            else None
+        )
+        max_unavailable = (
+            parse_int_or_percent(args.max_unavailable, "maxUnavailable", max_percent=100)
+            if args.max_unavailable is not None
+            else None
+        )
+
+    def preview_and_patch(deployment):
+        current_summary, target_summary, patch_body = plan_strategy_change(
+            deployment,
+            strategy_type,
+            max_surge,
+            max_unavailable,
+        )
+        print("=== 待执行的 Deployment 发布策略变更 ===")
+        print(f"  集群       : {args.cluster}")
+        print(f"  命名空间   : {args.namespace}")
+        print(f"  Deployment : {args.deployment}")
+        print(f"  通道       : {format_transport_label(args)}")
+        print_allowlist_lines()
+        if patch_body is None:
+            print(f"  策略       : {current_summary}（无变化）")
+            print("[ack] 无需变更，未执行写入。", file=sys.stderr)
+            return None
+        print(f"  策略       : {current_summary} → {target_summary}")
+        if not args.yes:
+            print("[ack] 仅预览，未执行。确认无误后加 --yes 重跑。", file=sys.stderr)
+            return None
+        return patch_body
+
+    if use_direct_transport(args):
+        client = DirectK8sClient(args)
+        deployment = client.get_object("deployments", args.namespace, args.deployment)
+        patch_body = preview_and_patch(deployment)
+        if patch_body is None:
+            return
+        patched = client.patch_object("deployments", args.namespace, args.deployment, patch_body, "merge")
+        print("[ack] 发布策略变更已提交。")
+        if rollout_timeout:
+            try:
+                client.wait_rollout(
+                    args.namespace,
+                    args.deployment,
+                    rollout_timeout,
+                    min_generation=extract_generation(patched),
+                )
+            except AckError as error:
+                raise AckError(f"写入已生效，但等待发布失败: {error}") from None
+        return
+
+    with workbench_kubectl_session(args) as session:
+        deployment = fetch_resource_via_workbench(
+            session,
+            "deployment",
+            args.namespace,
+            args.deployment,
+            "读取 Deployment",
+        )
+        patch_body = preview_and_patch(deployment)
+        if patch_body is None:
+            return
+        session.run(
+            [
+                "patch",
+                f"deployment/{args.deployment}",
+                "--type",
+                "merge",
+                "--patch",
+                json.dumps(patch_body, ensure_ascii=False, separators=(",", ":")),
+                "--namespace",
+                args.namespace,
+                "--request-timeout",
+                "20s",
+            ],
+            "kubectl patch",
+        )
+        session.outcome = "写入已生效"
+        print("[ack] 发布策略变更已提交。")
+        if rollout_timeout:
+            try:
+                run_rollout_status(session, args, rollout_timeout)
+            except AckError as error:
+                raise AckError(f"写入已生效，但等待发布失败: {error}") from None
+
+
+def cmd_rollout_restart(args):
+    """受控触发 Deployment 滚动重启。
+
+    @param args: rollout-restart 子命令参数。
+    @return: 无返回值。
+    """
+    validate_write_namespace(args.namespace)
+    validate_path_segment(args.deployment, "Deployment 名")
+    rollout_timeout = validate_rollout_timeout(args.timeout) if args.wait else None
+    restarted_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def preview_and_confirm(deployment):
+        spec = deployment.get("spec") or {}
+        status = deployment.get("status") or {}
+        annotations = ((spec.get("template") or {}).get("metadata") or {}).get("annotations") or {}
+        previous = annotations.get("kubectl.kubernetes.io/restartedAt")
+        desired = 1 if spec.get("replicas") is None else spec.get("replicas")
+        ready = status.get("readyReplicas", 0)
+        print("=== 待执行的 Deployment 滚动重启 ===")
+        print(f"  集群       : {args.cluster}")
+        print(f"  命名空间   : {args.namespace}")
+        print(f"  Deployment : {args.deployment}")
+        print(f"  副本状态   : ready={ready} / desired={desired}")
+        print(f"  上次重启   : {describe_value(previous)} → {restarted_at!r}")
+        print(f"  通道       : {format_transport_label(args)}")
+        print_allowlist_lines()
+        if not args.yes:
+            print("[ack] 仅预览，未执行。确认无误后加 --yes 重跑。", file=sys.stderr)
+            return False
+        return True
+
+    if use_direct_transport(args):
+        client = DirectK8sClient(args)
+        deployment = client.get_object("deployments", args.namespace, args.deployment)
+        if not preview_and_confirm(deployment):
+            return
+        patch_body = {
+            "spec": {
+                "template": {
+                    "metadata": {
+                        "annotations": {
+                            "kubectl.kubernetes.io/restartedAt": restarted_at,
+                        }
+                    }
+                }
+            }
+        }
+        patched = client.patch_object("deployments", args.namespace, args.deployment, patch_body, "strategic")
+        print("[ack] 滚动重启已触发。")
+        if rollout_timeout:
+            try:
+                client.wait_rollout(
+                    args.namespace,
+                    args.deployment,
+                    rollout_timeout,
+                    min_generation=extract_generation(patched),
+                )
+            except AckError as error:
+                raise AckError(f"写入已生效，但等待发布失败: {error}") from None
+        return
+
+    with workbench_kubectl_session(args) as session:
+        deployment = fetch_resource_via_workbench(
+            session,
+            "deployment",
+            args.namespace,
+            args.deployment,
+            "读取 Deployment",
+        )
+        if not preview_and_confirm(deployment):
+            return
+        session.run(
+            [
+                "rollout",
+                "restart",
+                f"deployment/{args.deployment}",
+                "--namespace",
+                args.namespace,
+                "--request-timeout",
+                "20s",
+            ],
+            "kubectl rollout restart",
+        )
+        session.outcome = "写入已生效"
+        print("[ack] 滚动重启已触发。")
+        if rollout_timeout:
+            try:
+                run_rollout_status(session, args, rollout_timeout)
+            except AckError as error:
+                raise AckError(f"写入已生效，但等待发布失败: {error}") from None
+
+
+def cmd_scale(args):
+    """受控调整 Deployment 副本数。
+
+    @param args: scale 子命令参数。
+    @return: 无返回值。
+    """
+    validate_write_namespace(args.namespace)
+    validate_path_segment(args.deployment, "Deployment 名")
+    if isinstance(args.replicas, bool) or not isinstance(args.replicas, int) or args.replicas < 0:
+        raise AckError(f"副本数必须是非负整数: {args.replicas!r}")
+    rollout_timeout = validate_rollout_timeout(args.timeout) if args.wait else None
+
+    def preview_and_confirm(deployment):
+        spec = deployment.get("spec") or {}
+        current = 1 if spec.get("replicas") is None else int(spec.get("replicas"))
+        print("=== 待执行的 Deployment 扩缩容 ===")
+        print(f"  集群       : {args.cluster}")
+        print(f"  命名空间   : {args.namespace}")
+        print(f"  Deployment : {args.deployment}")
+        print(f"  通道       : {format_transport_label(args)}")
+        print_allowlist_lines()
+        if current == args.replicas:
+            print(f"  副本数     : {current}（无变化）")
+            print("[ack] 无需变更，未执行写入。", file=sys.stderr)
+            return False
+        print(f"  副本数     : {current} → {args.replicas}")
+        if args.replicas == 0:
+            print("  风险提示   : 目标副本数为 0，将停止该 Deployment 下的全部 Pod")
+        if not args.yes:
+            print("[ack] 仅预览，未执行。确认无误后加 --yes 重跑。", file=sys.stderr)
+            return False
+        return True
+
+    if use_direct_transport(args):
+        client = DirectK8sClient(args)
+        deployment = client.get_object("deployments", args.namespace, args.deployment)
+        if not preview_and_confirm(deployment):
+            return
+        patched = client.patch_object(
+            "deployments",
+            args.namespace,
+            args.deployment,
+            {"spec": {"replicas": args.replicas}},
+            "merge",
+        )
+        print("[ack] 扩缩容变更已提交。")
+        if rollout_timeout:
+            try:
+                client.wait_rollout(
+                    args.namespace,
+                    args.deployment,
+                    rollout_timeout,
+                    min_generation=extract_generation(patched),
+                )
+            except AckError as error:
+                raise AckError(f"写入已生效，但等待发布失败: {error}") from None
+        return
+
+    with workbench_kubectl_session(args) as session:
+        deployment = fetch_resource_via_workbench(
+            session,
+            "deployment",
+            args.namespace,
+            args.deployment,
+            "读取 Deployment",
+        )
+        if not preview_and_confirm(deployment):
+            return
+        session.run(
+            [
+                "scale",
+                f"deployment/{args.deployment}",
+                f"--replicas={args.replicas}",
+                "--namespace",
+                args.namespace,
+                "--request-timeout",
+                "20s",
+            ],
+            "kubectl scale",
+        )
+        session.outcome = "写入已生效"
+        print("[ack] 扩缩容变更已提交。")
+        if rollout_timeout:
+            try:
+                run_rollout_status(session, args, rollout_timeout)
+            except AckError as error:
+                raise AckError(f"写入已生效，但等待发布失败: {error}") from None
+
+
+def cmd_patch(args):
+    """对白名单非 Secret 单资源执行受控 patch。
+
+    @param args: patch 子命令参数。
+    @return: 无返回值。
+    """
+    validate_write_namespace(args.namespace)
+    resource = (args.resource or "").lower()
+    if resource == "secrets":
+        raise AckError("受控 patch 禁止操作 secrets，避免覆盖或泄露密钥明文")
+    if resource not in PATCHABLE_RESOURCES:
+        raise AckError(
+            f"不支持 patch 的资源类型: {resource}；可选: {', '.join(PATCHABLE_RESOURCES)}"
+        )
+    validate_path_segment(args.name, "资源名")
+    patch_type = args.patch_type or "strategic"
+    if patch_type not in PATCH_CONTENT_TYPES:
+        raise AckError(f"不支持的 patch 类型: {patch_type!r}")
+    patch_body = parse_patch_payload(args.patch, args.patch_file, patch_type)
+    if args.wait and resource != "deployments":
+        raise AckError("--wait 仅支持 --resource deployments")
+    rollout_timeout = validate_rollout_timeout(args.timeout) if args.wait else None
+
+    def preview_and_confirm(current):
+        cleaned = strip_noise(current, keep_status=False)
+        metadata = cleaned.get("metadata") or {}
+        print("=== 待执行的受控资源 Patch ===")
+        print(f"  集群       : {args.cluster}")
+        print(f"  命名空间   : {args.namespace}")
+        print(f"  目标资源   : {resource}/{args.name}")
+        print(f"  当前版本   : resourceVersion={metadata.get('resourceVersion', '')}")
+        print(f"  Patch 类型 : {patch_type}")
+        print(f"  通道       : {format_transport_label(args)}")
+        print_allowlist_lines()
+        print("  Patch 内容 :")
+        for line in json.dumps(patch_body, ensure_ascii=False, indent=2).splitlines():
+            print(f"    {line}")
+        if not args.yes:
+            print("[ack] 仅预览，未执行。确认无误后加 --yes 重跑。", file=sys.stderr)
+            return False
+        return True
+
+    if use_direct_transport(args):
+        client = DirectK8sClient(args)
+        current = client.get_object(resource, args.namespace, args.name)
+        if not preview_and_confirm(current):
+            return
+        patched = client.patch_object(resource, args.namespace, args.name, patch_body, patch_type)
+        print("[ack] Patch 变更已提交。")
+        if rollout_timeout:
+            try:
+                client.wait_rollout(
+                    args.namespace,
+                    args.name,
+                    rollout_timeout,
+                    min_generation=extract_generation(patched),
+                )
+            except AckError as error:
+                raise AckError(f"写入已生效，但等待发布失败: {error}") from None
+        return
+
+    with workbench_kubectl_session(args) as session:
+        current = fetch_resource_via_workbench(
+            session,
+            resource,
+            args.namespace,
+            args.name,
+            f"读取 {resource}",
+        )
+        if not preview_and_confirm(current):
+            return
+        session.run(
+            [
+                "patch",
+                f"{resource}/{args.name}",
+                "--type",
+                patch_type,
+                "--patch",
+                json.dumps(patch_body, ensure_ascii=False, separators=(",", ":")),
+                "--namespace",
+                args.namespace,
+                "--request-timeout",
+                "20s",
+            ],
+            "kubectl patch",
+        )
+        session.outcome = "写入已生效"
+        print("[ack] Patch 变更已提交。")
+        if rollout_timeout:
+            wait_args = argparse.Namespace(namespace=args.namespace, deployment=args.name)
+            try:
+                run_rollout_status(session, wait_args, rollout_timeout)
+            except AckError as error:
+                raise AckError(f"写入已生效，但等待发布失败: {error}") from None
 
 
 def cmd_rollout_status(args):
@@ -1158,6 +1970,10 @@ def cmd_rollout_status(args):
     validate_path_segment(args.namespace, "命名空间")
     validate_path_segment(args.deployment, "Deployment 名")
     timeout = validate_rollout_timeout(args.timeout)
+    if use_direct_transport(args):
+        client = DirectK8sClient(args)
+        client.wait_rollout(args.namespace, args.deployment, timeout)
+        return
     with workbench_kubectl_session(args) as session:
         run_rollout_status(session, args, timeout)
 
@@ -1183,18 +1999,38 @@ def add_workbench_arguments(parser):
     )
 
 
-def add_deployment_arguments(parser, wait_flag):
+def add_direct_transport_arguments(parser):
+    """为写命令与 rollout-status 添加直连 APIServer 可选参数。
+
+    @param parser: 子命令解析器。
+    @return: 无返回值。
+    """
+    parser.add_argument(
+        "--direct",
+        action="store_true",
+        help="直接通过 Kubernetes APIServer 执行（不经过 Workbench）",
+    )
+    parser.add_argument(
+        "--internal",
+        action="store_true",
+        help="配合 --direct 使用内网 APIServer 端点",
+    )
+
+
+def add_deployment_arguments(parser, wait_flag, include_container=True):
     """为 Deployment 变更类子命令添加共享参数。
 
     @param parser: 子命令解析器。
     @param wait_flag: 是否提供 ``--wait``（写命令）而非必等（rollout-status）。
+    @param include_container: 是否添加 ``--container`` 参数。
     @return: 无返回值。
     """
     parser.add_argument("--cluster", required=True, help="集群 ID")
     parser.add_argument("--namespace", required=True, help="命名空间")
     parser.add_argument("--deployment", required=True, help="Deployment 名")
     if wait_flag:
-        parser.add_argument("--container", help="容器名；Deployment 只有一个容器时可省略")
+        if include_container:
+            parser.add_argument("--container", help="容器名；Deployment 只有一个容器时可省略")
         parser.add_argument("--wait", action="store_true", help="写入后等待 rollout 完成")
         parser.add_argument("--yes", action="store_true", help="确认执行；不传只输出预览")
     parser.add_argument(
@@ -1206,6 +2042,7 @@ def add_deployment_arguments(parser, wait_flag):
             f"默认 {DEFAULT_ROLLOUT_TIMEOUT}"
         ),
     )
+    add_direct_transport_arguments(parser)
     add_workbench_arguments(parser)
 
 
@@ -1215,7 +2052,7 @@ def build_parser():
     @return: 配置完成的 ``ArgumentParser``。
     """
     parser = argparse.ArgumentParser(
-        description="阿里云 ACK 只读查询与受控 Deployment 变更（stdlib-only）"
+        description="阿里云 ACK 只读查询与受控资源变更（stdlib-only）"
     )
     parser.add_argument("--env-file", help="私有 ENV 文件，默认 ~/.config/aliyun-ops/env")
     parser.add_argument("--region", default=DEFAULT_REGION, help=f"地域，默认 {DEFAULT_REGION}")
@@ -1279,7 +2116,7 @@ def build_parser():
 
     set_image = subparsers.add_parser(
         "set-image",
-        help="受控切换 Deployment 容器镜像（经 Workbench；默认预览，--yes 执行）",
+        help="受控切换 Deployment 容器镜像（默认经 Workbench，支持 --direct；默认预览，--yes 执行）",
     )
     add_deployment_arguments(set_image, wait_flag=True)
     set_image.add_argument("--image", required=True, help="目标镜像，须含 :tag 或 @sha256:")
@@ -1287,15 +2124,81 @@ def build_parser():
 
     set_env = subparsers.add_parser(
         "set-env",
-        help="受控设置或删除 Deployment 容器环境变量（经 Workbench；默认预览，--yes 执行）",
+        help="受控设置或删除 Deployment 容器环境变量（默认经 Workbench，支持 --direct；默认预览，--yes 执行）",
     )
     add_deployment_arguments(set_env, wait_flag=True)
     set_env.add_argument("--set", action="append", metavar="KEY=VALUE", help="设置环境变量，可重复")
     set_env.add_argument("--unset", action="append", metavar="KEY", help="删除环境变量，可重复")
     set_env.set_defaults(func=cmd_set_env)
 
+    set_strategy = subparsers.add_parser(
+        "set-strategy",
+        help="受控调整 Deployment 发布策略（RollingUpdate/Recreate；默认预览，--yes 执行）",
+    )
+    add_deployment_arguments(set_strategy, wait_flag=True, include_container=False)
+    set_strategy.add_argument(
+        "--type",
+        choices=("RollingUpdate", "Recreate"),
+        default="RollingUpdate",
+        help="发布策略类型，默认 RollingUpdate",
+    )
+    set_strategy.add_argument("--max-surge", help="RollingUpdate maxSurge，如 0、1、25%%")
+    set_strategy.add_argument("--max-unavailable", help="RollingUpdate maxUnavailable，如 0、1、25%%")
+    set_strategy.set_defaults(func=cmd_set_strategy)
+
+    rollout_restart = subparsers.add_parser(
+        "rollout-restart",
+        help="受控触发 Deployment 滚动重启（默认预览，--yes 执行）",
+    )
+    add_deployment_arguments(rollout_restart, wait_flag=True, include_container=False)
+    rollout_restart.set_defaults(func=cmd_rollout_restart)
+
+    scale = subparsers.add_parser(
+        "scale",
+        help="受控调整 Deployment 副本数（默认预览，--yes 执行）",
+    )
+    add_deployment_arguments(scale, wait_flag=True, include_container=False)
+    scale.add_argument("--replicas", type=int, required=True, help="目标副本数（非负整数）")
+    scale.set_defaults(func=cmd_scale)
+
+    patch_cmd = subparsers.add_parser(
+        "patch",
+        help="对白名单非 Secret 单资源执行受控 patch（默认预览，--yes 执行）",
+    )
+    patch_cmd.add_argument("--cluster", required=True, help="集群 ID")
+    patch_cmd.add_argument("--namespace", required=True, help="命名空间")
+    patch_cmd.add_argument(
+        "--resource",
+        required=True,
+        choices=PATCHABLE_RESOURCES,
+        help="可 patch 的资源类型（已排除 secrets）",
+    )
+    patch_cmd.add_argument("--name", required=True, help="目标资源名")
+    patch_cmd.add_argument("--patch", help="JSON 格式 patch 内容")
+    patch_cmd.add_argument("--patch-file", help="包含 JSON patch 的文件路径")
+    patch_cmd.add_argument(
+        "--patch-type",
+        choices=("strategic", "merge", "json"),
+        default="strategic",
+        help="patch 类型，默认 strategic",
+    )
+    patch_cmd.add_argument("--wait", action="store_true", help="写入后等待 rollout 完成（仅 deployments）")
+    patch_cmd.add_argument("--yes", action="store_true", help="确认执行；不传只输出预览")
+    patch_cmd.add_argument(
+        "--timeout",
+        type=int,
+        default=DEFAULT_ROLLOUT_TIMEOUT,
+        help=(
+            f"rollout 等待秒数，{MIN_ROLLOUT_TIMEOUT}~{MAX_ROLLOUT_TIMEOUT}，"
+            f"默认 {DEFAULT_ROLLOUT_TIMEOUT}"
+        ),
+    )
+    add_direct_transport_arguments(patch_cmd)
+    add_workbench_arguments(patch_cmd)
+    patch_cmd.set_defaults(func=cmd_patch)
+
     rollout = subparsers.add_parser("rollout-status", help="只读等待 Deployment 滚动发布结果")
-    add_deployment_arguments(rollout, wait_flag=False)
+    add_deployment_arguments(rollout, wait_flag=False, include_container=False)
     rollout.set_defaults(func=cmd_rollout_status)
     return parser
 
