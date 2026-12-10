@@ -1324,7 +1324,8 @@ test("Update-Spec Patch 与 Finish-Work 全平台硬删除保持幂等", () => {
     assertUpdateSpecExamples(value);
   }
 
-  assert.equal(removedFinishTargets.size, 21);
+  // 21 项历史 finish-work 入口 + 18 项平台 trellis-worktree Skill + 1 项 worktree_setup.py。
+  assert.equal(removedFinishTargets.size, 40);
   for (const [relativePath, file] of removedFinishTargets) {
     assert.equal(fs.existsSync(file), false, relativePath);
   }

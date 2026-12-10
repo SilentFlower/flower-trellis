@@ -1,4 +1,4 @@
-/** Flower 本机状态的标准局部忽略规则，兼容 worktree 准备入口。 */
+/** Flower 本机状态的标准局部忽略规则。 */
 export const REQUIRED_IGNORE_RULES = [
   "state.json",
   "cache/",
@@ -10,6 +10,7 @@ export const REQUIRED_IGNORE_RULES = [
 ];
 
 const SHARED_FILES = [".gitignore", "plugins.json", "plugin-lock.json"];
+const ROOT_EXTRA_IGNORES = ["/.claude/worktrees/"];
 const BEGIN = "# BEGIN Flower shared records";
 const END = "# END Flower shared records";
 
@@ -33,7 +34,7 @@ export function mergeFlowerIgnoreRules(current, options = {}) {
     outside = current.slice(0, starts[0].index) + current.slice(end + (current[end] === "\n" ? 1 : 0));
   }
   const rules = options.root
-    ? ["!/.flower/", "/.flower/*", ...SHARED_FILES.map((name) => `!/.flower/${name}`)]
+    ? ["!/.flower/", "/.flower/*", ...SHARED_FILES.map((name) => `!/.flower/${name}`), ...ROOT_EXTRA_IGNORES]
     : [...REQUIRED_IGNORE_RULES, "*", ...SHARED_FILES.map((name) => `!${name}`)];
   const prefix = outside && !outside.endsWith("\n") ? outside + eol : outside;
   return prefix + [BEGIN, ...rules, END, ""].join(eol);

@@ -552,273 +552,95 @@ runWithTrellisIntegrationEnabled(projectRoot, operation)
 **Correct**:先从所有权真源生成全项目计划，保存可验证恢复材料，再事务性 detach 全部可发现入口；
 恢复时三方合并共享配置，并在当前版本规范化成功后才清除 control state。
 
-## Scenario: Branch-Local Trellis Worktree
+## Scenario: Native Git Worktree Compatibility
 
 ### 1. Scope / Trigger
 
-- Trigger: 新增或修改 `trellis-worktree` skill、`worktree_setup.py`、Flower `worktree` facade、
-  linked Git worktree 的分支本地 Trellis/平台入口、schema v1 迁移、common-dir registry/锁，
-  或 hook / untracked 的 worktree 根解析。
-- Scope: 每个 worktree 运行时只加载当前分支自己的 `.trellis`、`.agents`、`.codex`、`.claude`、
-  `.flower` 和本地 runtime；准备阶段可从同仓 worktree 继承经过目标内容验证的独立 Flower 记录。
-  普通 task、untracked、check、push 阶段语义不改变。
+- Trigger: 修改原生 Git worktree / 宿主内置 worktree（Claude `EnterWorktree`/`ExitWorktree`、Codex worktree）的底层兼容边界，包括脚本 `.git` 根查找停止条件、linked worktree 开发者身份只读回退、Hook `cwd` 跟随、根 `.gitignore` 的 `/.claude/worktrees/` 忽略规则，或已下线 `trellis-worktree` / `flower-trellis worktree` 的退场契约。
+- Scope: Worktree 创建、切换与删除完全由原生 `git worktree` 或宿主内置工具负责；Flower/Skill-Garden 不再维护独立 `trellis-worktree` Skill、`worktree_setup.py`、`src/commands/worktree.js`、`src/lib/worktree-flower-state.js` 或 `<git-common-dir>/trellis/registry-v1.json`。
 
 ### 2. Signatures
 
 ```bash
-flower-trellis worktree status [--target <path>] [--json]
-flower-trellis worktree prepare [--target <path>] [--developer <name>] \
-  [--inherit-route-prefs] [--inherit-flower --source <path>] [--json]
-flower-trellis worktree migrate [--target <path>] [--dry-run] [--json]
-flower-trellis worktree create --target <path> --branch <branch> [--base <ref>] \
-  [--task-title <title> --task-slug <slug>] [--task-description <text>] [--developer <name>] [--json]
-flower-trellis worktree create --target <path> --branch <branch> [--base <ref>] \
-  [--task-title <title> --task-slug <slug>] [--task-description <text>] [--developer <name>] \
-  --yes --plan-fingerprint <sha256> [--json]
-flower-trellis worktree remove --target <path> [--json]
+flower-trellis worktree [...]   # 已下线：零写入输出中文迁移引导并退出 1
 ```
 
-```text
-<git-common-dir>/trellis/registry-v1.json
-<git-common-dir>/trellis/locks/registry.lock/
+```python
+# .trellis/scripts/common/paths.py (Patch: paths-worktree-root-and-developer)
+get_repo_root(start_path: Path | None = None) -> Path
+_linked_worktree_main_root(repo_root: Path) -> Path | None
+get_developer(repo_root: Path | None = None) -> str | None
+
+# .trellis/scripts/common/active_task.py (Patch: active-task-repo-root-boundary)
+_find_repo_root_from_cwd() -> Path | None
+
+# Skill-Garden 自有脚本（遇 .git 边界即停止）
+decision_log._repo_root() -> Path | None
+task_progress._find_repo_root(start: Path) -> Path | None
+pre_check_state._find_repo_root(start: Path | None = None) -> Path | None
+spec_router.find_trellis_root(start: Path) -> Path | None
+untracked_flow._find_repo_root(start: Path | None = None) -> Path | None
+
+# Hooks（切入其他 Git worktree 时优先跟随 cwd 所在 worktree 根）
+src/assets/flower_update_hook.py::_resolve_project_dir(hook_input: dict) -> tuple[Path, bool]
+src/assets/flower_session_start.py::_resolve_session_root(script_root: Path, hook_input: dict) -> Path
+.claude/hooks/session-start.py (Patch: session-start-worktree-cwd-resolution)
+```
+
+```javascript
+// src/plugin/state/ignore-rules.js
+mergeFlowerIgnoreRules(current, { root: true }) // 根受管块包含 /.claude/worktrees/
 ```
 
 ### 3. Contracts
 
-- `status` 只读；稳定状态为 `ready-local`、`needs-init`、`needs-prepare`、
-  `needs-migration`、`blocked`、`error`。输出稳定包含 target/Git 身份、branch、HEAD、entry、
-  local state、legacy、registry、actions、conflicts 和 reason，不再输出新流程 `sourceRoot`。
-  `setup` 返回 `status=ready|pending`、`issues` 和 `nextActions`；诊断包含 step/reason/path/message，
-  下一步命令使用 argv 数组。status 每次只根据当前文件重算本地和 Flower 状态，不跟踪任务进度；
-  create 的任务问题只保留在该次结果和 handoff 中。`ready-local` 不证明 Flower 安装完整。
-- `--target` 可指向 worktree 根、子目录或文件；缺省为当前目录。target 必须解析到 Git worktree
-  toplevel，非 Git 目录返回 `reason=not-git-worktree`。
-- `.trellis` 必须是当前 worktree 的真实目录；平台入口按目标 `.template-hashes.json` 和当前真实
-  目录识别，未启用平台可以缺失。任何整目录 symlink 一律进入 legacy 或 conflict 分支。
-- Hook、untracked helper 等向上解析项目根时，必须先检查当前目录的本地 `.trellis`，随后在遇到
-  第一个 `.git` 文件、目录或 symlink 时停止；不得越过嵌套仓库 / linked worktree 边界命中父项目。
-- Flower `worktree` facade 作为外部 bootstrap 入口时，不得从目标目录的生成文件推断 Python
-  命令；目标可能仍是 legacy symlink。只允许使用显式 `TRELLIS_PYTHON_CMD` 或当前平台默认值。
-- `prepare` 默认只补齐目标自己的 `.trellis/.developer`、`.trellis/.runtime/sessions`、Flower 安装信息
-  和既有 registry 机器映射，不创建或恢复任务。身份来自目标本地文件、`--developer` 或 common registry；显式身份先去除首尾空白，空值、NUL、换行写入前拒绝。
-  缺少身份只形成待准备项，不阻止 Git 创建；预检必须提前展示该事项。
-  显式 `--inherit-route-prefs` 时，Flower facade 把当前控制 worktree 作为 engine `--source`；同时显式
-  `--inherit-flower --source <path>` 时使用该同仓来源。engine
-  必须先验证 source/target canonical git-common-dir 和开发者身份相同，再读取 source 的普通文件
-  `.trellis/.route-prefs.tmp`。目标偏好已存在时保留，来源缺失或无合法值时完成 prepare 但报告未继承。
-  获取 registry 锁后必须重新读取并校验 registry，再进行任何目标本地写入。
-- `.flower` 缺失单独作为 Flower 安装记录不完整处理，即使模板声明过该目录也不据此要求重装 Trellis。
-  `ready-local` 不证明 Flower 完整；skill 对 `flower.installation=incomplete` 也必须处理补配。
-- create 在 Git 建立后调用 prepare；默认仅读取目标自己的声明、lock、state，优先保留有效安装，
-  否则按目标 lock 的精确 version/integrity 使用本地 builtin/local Provider 和既有
-  `PluginApplicationService.replay`；通过 writer 扩展点核对允许写入，再用统一事务一次应用。
-  创建前不执行安装重放或制作整仓临时镜像。
-  不调用可能联网的 `prepareLocked`，不升级目标基线；旧固定包不可用、坏记录、内容冲突或新增授权列为
-  Flower pending，独立的 Trellis/任务步骤仍可继续。没有安装证据的纯 Trellis 项目为 not-requested；
-  只有旧 manifest 或部分空记录不能报为安装完整，旧标记缺 lock 时不能套用来源新版。
-- 自动准备只接受本地安装记录及缺失、未入库且被忽略的受管 `.codex/.claude` 配置；既有内容必须
-  经完整固定包计划证明无需变更，不得直接重算摘要写回 state。不得改 tracked 文件、现有用户配置、
-  声明/lock 身份或新增受管内容目录；已入库后删除的文件即使匹配 ignore 也不能自动补写。
-  目标声明/lock 原字节保留，state 必须被忽略且不在 Git index 中；不整理根 `.gitignore`。
-- 目标版本依据不足时保留具体待办，不回退到来源。只有显式 `--inherit-flower --source` 才执行
-  原严格继承，它与默认目标准备互斥，不把来源异常变成 Git 创建的前置条件。
-  源/目标 canonical Git common dir 必须相同。白名单为缺失的 plugins、plugin-lock、state；settings
-  仅在同开发者且目标缺失时继承规范化 updateCheck 策略。目标已有记录保留原字节与权限，部分记录
-  必须与整个来源安装集合一致，不拼接不同版本。显式继承时源记录缺失返回 unavailable，损坏或冲突失败。
-- 继承前使用 Flower 既有 schema、lock 可达性及状态摘要规则校验声明、lock、state、平台和内容选择。
-  源与目标的受管文件/目录/Patch 必须匹配；校验所有祖先路径，不跟随跨 worktree 软链接。
-  本地 Plugin 来源必须在目标存在且内容与来源一致。严格继承不调用 replay、下载包或复制内容补平
-  分支差异；目标独立准备走上一条固定包路径。源或目标存在 trellis-control 时停止相关继承/准备，保留恢复语义。
-- Flower JS 随包服务拥有完整校验和写入；facade 提供自身 Node 与服务路径，由 Python engine 在生命周期
-  内通过 JSON 调用。不得从目标分支加载适配器；直接 engine 缺少适配器时，Flower 继承明确要求外部 CLI，
-  纯 Trellis 仍可准备。status 单独返回版本来源和 complete/incomplete/invalid；无适配器为 unchecked。
-- facade 固定 `FLOWER_WORKTREE_NODE=process.execPath` 和 `FLOWER_WORKTREE_HELPER` 为自身随包服务，
-  覆盖继承环境中的同名值。内部 stdin JSON 的 `operation=status|plan|apply|setup|rollback`；成功必须返回
-  `{ok:true,result:{...}}` 且退出 0，非法结果或 60 秒超时返回 `flower-adapter-failed`。
-  `localStateTransfer.flower.action` 为 `inherited|preserved|initialized|pending|unavailable|notRequested`；有计划时包含
-  `paths` 和具体 reason；只有显式继承计划需要 digest，可附 source/validationPending。回执不进入公开结果。
-  普通安装准备问题以 setup 局部待办表达；路径冲突阻止相关写入，registry/恢复错误仍用非零 `status=error`。
-- create 指纹只绑定 Git 创建依赖、可选任务和规范化本地偏好，不读取源安装或预演包计划。
-  checkout 后的安装写入严格限制为本地 state、缺失忽略配置，真实内容需要变更时返回 pending。
-  独立准备复用 Plugin 事务；继承用项目外回执记录写入 inode 与摘要，失败仅清理本轮
-  创建且未被修改的文件；适配器输出丢失也能从回执恢复。已有忽略规则不覆盖 state 时拒绝写入，
-  缺少局部 `.flower/.gitignore` 时生成标准规则，不改根忽略策略，不复制缓存或事务。
-  事务遗留或回滚不完整必须返回 repair/rollback 错误，不能伪装为普通 pending 或安装完整。
-- schema v1 `.trellis-worktree.json` 只读兼容。自动迁移要求 manifest target/path 白名单有效、
-  symlink 仍指向 manifest 声明来源，并且目标分支 `HEAD` 能重建全部受管真实目录。
-  旧 `sourceRoot` 只用于验证 symlink，禁止作为迁移内容源。
-- `_same_symlink_target(link: Path, expected: Path) -> bool` 读取 `os.readlink(link)`，相对目标以
-  `link.parent` 为基准，再用 `actual.samefile(expected)` 校验文件身份。Windows 3.12 的 `resolve()`
-  可能保留 `\\?\` 前缀，不能用两侧解析后路径的文本相等替代身份校验；readlink/stat 的 `OSError`
-  返回 False，双方均缺失也不能视为相同。manifest 白名单和目标 HEAD 内容来源合同保持不变。
-- 迁移先在目标项目外临时目录执行 `git archive HEAD` 和内容验证，再事务替换 symlink；成功删除
-  v1 manifest，失败恢复原链接和 manifest。新流程不再创建 worktree manifest。
-- registry 固定为 `{schemaVersion:1,developer?,worktrees:{<id>:{path,gitDir,branch,head,task,
-  trellisVersion,updatedAt}}}`；不增加 setupRequest 或任务恢复游标。
-  ID 从 canonical git-dir 哈希派生，写入使用同目录临时文件、
-  `fsync` 和原子替换。
-- registry 写入前必须全表校验：同一 worktree ID 的 path/gitDir 不得漂移，不同 ID 不得复用
-  path 或 gitDir，同一 task 路径不得绑定多个 worktree，非对象条目必须失败关闭。
-- registry 写操作先用原子 `mkdir` 获取 `registry.lock/`；无法可靠证明旧 owner 已退出时必须阻断，
-  不得无锁覆盖。
-- `create` 必须在 task 规划文件产生前运行，并固定为两阶段：不带 `--yes` 时只读返回
-  `status=confirmation-required`、`changed=false`、`requiresConfirmation=true` 和 plan fingerprint；真实
-  创建必须同时传 `--yes --plan-fingerprint <sha256>`。指纹仅绑定 common-dir、目标路径/分支、解析后的
-  base commit、任务请求、有效 developer/偏好；请求任务时还绑定实际写入 `base_branch` 的基线名称，
-  即使两个名称指向同一提交也不能沿用旧任务计划。真实依赖变化返回 `create-plan-changed`
-  和最新计划，且零写入。来源 dirty 清单、未操作子仓现场及其它展示字段变化不使确认失效。
-- `create --base` 缺省时使用来源当前分支；来源 detached 时回退 `HEAD`。计划必须展示 source 仓名、
-  canonical path、branch、HEAD，requested/effective base 与 resolved commit，以及 target branch/path/task。
-  来源根仓 tracked/staged/untracked/conflict 状态只作为 warning，明确 `includedInBase=false`；不得 stash、
-  提交或把 dirty 自动升级为 blocker。只有单独列入 Flower 继承计划的白名单记录可作为目标候选，
-  其它 dirty 内容不得复制。
-- 计划必须按 selected base commit 盘点根仓与 mode `160000` gitlink，记录各 repository name/path/base
-  commit；根仓固定 `selected=true`、`createsBranch=true` 并记录 target branch，submodule 固定
-  `selected=false`、`createsBranch=false`、`targetBranch=null`。已初始化来源 submodule 额外记录
-  branch/HEAD，但不得 fetch、checkout 或复制 working tree。
-- create/prepare 的个人偏好限于规范化 Flower 更新策略及 `.trellis/.route-prefs.tmp`。后者只读取普通文件，只接受
-  `implement=inline|subagent` 和 `check=check-all-inline|check-all-subagent`，按 implement/check 固定顺序
-  重写规范值，禁止复制原始字节。create 仅在目标 developer 与来源 `.developer` 相同时自动继承。
-- 不继承 current task/session、untracked/pre-check/auto-loop/Ralph、agent 临时状态、Flower control/detached 状态、
-  `.claude/settings.local.json`、cache、transaction 或 backup。handoff 必须返回 cwd、workspaceRoot、
-  `requiresNewSession=true` 和原因；目标后续规划必须在新会话开始。
-- task title/slug 成对可选，缺目标 Trellis/task.py 不阻止建 Git 目录。确认后依次建立 Git worktree、
-  登记原有机器映射，再独立准备本地状态、Flower 和可选任务。全部完成为 `created`；普通准备
-  未完成为 `created-needs-prepare`，两者退出 0，消费者必须检查 setup.status。准备失败保留目录、分支和
-  已创建任务；真实错误发生在 Git 建立后时附带 `worktreeCreated=true`、targetRoot、branch。
-- 任务只调用目标脚本，确认前不执行分支脚本；优先使用 `--no-start/--base-branch`，旧接口按帮助
-  探测并通过 set-branch/set-base-branch 补齐。子进程使用当前解释器、UTF-8 和禁字节码参数，清除
-  来源 session/conversation/transcript/thread 环境及 TRELLIS_CONTEXT_ID/OPENCODE_RUN_ID；旧接口有
-  Cursor ticket 或缺必要命令时保留 task pending，不修改脚本、不调用 start。
-- 任务只在本次 create 中尝试一次；部分创建成功时返回真实路径和未成功的目标命令，由目标新会话
-  补齐。非零退出、超时和启动异常统一为 `task-command-failed`；即使 create 超时，唯一已落盘任务
-  仍写入 `task`、`handoff.task` 和 registry，`nextActions` 只交接未完成的设置命令，不重复 create。
-  prepare 不读取任务请求、不触碰任务文件，也不重跑 create 或修改 PRD。
-- `remove` 要求 registry 精确匹配、Git clean、无活动 session/锁，且绑定 task 不处于 planning 或
-  in_progress；主 worktree 和唯一 worktree 永远不得通过该命令移除。成功只移除 worktree 和
-  registry 条目，保留 branch。Git remove 后若 registry 提交失败，必须用原 branch/HEAD 重建
-  worktree，并恢复删除前快照中的 gitignored Trellis/平台本地状态；补偿不完整时返回独立 reason。
-- hook 和 `untracked_flow.py` 只能向上查找当前 cwd 本地 `.trellis`。Hook 已加载但 cwd 缺本地
-  Trellis 时输出 `worktree-local-trellis-missing` bootstrap 诊断，不读取其它 worktree workflow/runtime。
+- **退场与升级清理**：
+  - `flower-trellis --help` 不再展示 `worktree` 命令；直接调用 `flower-trellis worktree ...` 零磁盘写入打印中文迁移引导至 `stderr` 并退出 `1`，不透传给上游 `trellis`。
+  - `vendor/skill-garden/.trellis/0.6/overrides/removals.json` 登记全部 18 个平台根目录的 `trellis-worktree/SKILL.md` 与 `.trellis/scripts/worktree_setup.py`，旧项目执行 `flower-trellis update` 时在同一 Plugin 事务内自动移除残留并清理空目录。
+  - 历史仓库中遗留的 `.git/trellis/registry-v1.json` 与 `.trellis-worktree.json` 只读忽略，不自动删除。
+- **`.git` 边界防穿透**：
+  - 所有向上查找 `.trellis/` 的脚本（`paths.py`、`active_task.py`、`decision_log.py`、`task_progress.py`、`pre_check_state.py`、`spec_router.py`、`untracked_flow.py`、`inject-workflow-state.py`）先检查当前目录的 `.trellis/`，若不存在且命中 `.git`（文件、目录或软链）则立即停止，不得越过嵌套 worktree（如 `.claude/worktrees/<name>`）或嵌套仓库命中父仓 `.trellis/`。
+  - `pre_check_state._find_repo_root()` 与 `spec_router.main()` 在 `cwd` 命中无本地 `.trellis/` 的 `.git` 边界时不得回退到 `Path(__file__).resolve()` 所在父仓。
+- **Linked Worktree 开发者只读兜底**：
+  - `paths.get_developer(repo_root)` 优先读取当前 `repo_root / ".trellis/.developer"`（普通文件，拒绝软链）。
+  - 当前文件缺失且 `(repo_root / ".git")` 为普通文件（非软链）时，纯文件读取 `gitdir:` 与 `<gitdir>/commondir` 推导主 worktree 根（要求 `common_dir.name == ".git"` 且非自身），只读读取主 worktree 的 `.trellis/.developer`；绝不写盘、不跟随软链、不误把无 `commondir` 的 Git submodule 识别为 linked worktree。
+- **Hook 跨 Worktree 跟随与静默隔离**：
+  - `flower_update_hook.py`、`flower_session_start.py` 及 9 平台 `session-start.py` 均比对 `hook_input["cwd"]` 与 `*_PROJECT_DIR`（或 `script_root`）对应的最近 `.git` 根；当两者属于不同 Git worktree 时优先以 `cwd` 所在 worktree 根为准，同 worktree 子目录保持原有解析行为。
+  - `flower_session_start.py` 调用子进程原生 Hook、`inject-workflow-state.py` 与 `task_lifecycle.py` 时，将环境中已存在的 `*_PROJECT_DIR` 覆写为当前有效根；当切换后的目标 worktree 缺少 `.trellis/` 或对应原生 Hook 时静默退出 `0`。
+  - 9 平台 `session-start.py` 在 `cwd` 位于 Git worktree 且目标缺少 `.trellis/` 时静默退出 `0`，不因缺少 `common` 模块崩溃。
+  - `flower_update_hook.py` 在自动 Hook 模式下切入既无 `.trellis/` 也无 `.flower/` 的其他 worktree 时静默返回，避免无全局 CLI 时误报 `<flower-cli-bootstrap>`。
+  - `inject-workflow-state.py` 在无本地 `.trellis/` 的 worktree 中输出 `<worktree-local-trellis-missing>`，引导按需运行 `flower-trellis init`。
+- **根 `.gitignore` 受管规则**：
+  - `mergeFlowerIgnoreRules(current, { root: true })` 在 `# BEGIN Flower shared records` 受管块末尾纳入 `/.claude/worktrees/`，防止 Claude 原生 worktree 弄脏主仓；保留“无根 `.gitignore` 不新建、行尾风格保留、幂等”契约。
 
 ### 4. Validation & Error Matrix
 
 | 条件 | 行为 |
 |------|------|
-| 目标存在真实 `.trellis`、本地 identity/runtime | `status=ready-local`；零 symlink/manifest 写入 |
-| 目标存在版本化内容但缺 identity/runtime | `status=needs-prepare`；prepare 只补本地状态和安装信息 |
-| 当前分支缺 `.trellis`，其它 worktree 有 Trellis | `status=needs-init`；不得扫描或选择其它 worktree |
-| schema v1 manifest 和 symlink 完整，目标 HEAD 可重建 | dry-run=`migration-ready`；真实迁移后目录本地化并删除 manifest |
-| 链接目标只有 Windows 扩展前缀或相对写法不同 | 按文件身份判定；同一存在目录通过，错误目录、缺失或不可读目标拒绝 |
-| schema v1 来源无法由目标 HEAD 重建 | `reason=migration-source-unavailable`；symlink/manifest 原样保留 |
-| manifest 损坏、target 不符、symlink 漂移或用户路径冲突 | `status=blocked`；任何写操作零部分写入 |
-| registry lock 已存在 | `reason=registry-lock-held`；不得 last-write-wins |
-| registry 中 ID/path/gitDir 漂移、路径碰撞或 task 重复绑定 | `status=blocked` 或稳定冲突 reason；相关写入前停止，保留原字节 |
-| create 首次调用 | 返回只读完整计划与 fingerprint；target/branch/registry 均不变化 |
-| 真实 base commit、目标、任务或有效本地写入变化 | 旧 fingerprint 返回 `create-plan-changed` 与最新计划；零写入 |
-| 同提交基线别名变化 | 请求任务时旧 fingerprint 失效；未请求任务时仍有效 |
-| 只有无关 dirty 或未选子仓分支变化 | fingerprint 保持有效，不复制这些内容 |
-| 来源 route 偏好是 symlink/目录/无合法值，或 create 目标开发者不同 | 不读取或不继承；其它 create 计划事实仍可确认 |
-| 默认 prepare 未显式继承 | 按目标记录准备；不读取其它 worktree，不新增任务 |
-| prepare 显式继承但 source/target 不同仓，或显式继承 route 偏好且开发者不同 | 稳定错误且目标本地状态零部分写入 |
-| prepare 仅继承 Flower 且开发者不同 | 可继承经验证的安装记录，不继承 settings 用户策略 |
-| Trellis 已 ready-local 但 Flower 三份安装记录不全 | `flower.installation=incomplete`、setup 中列出安装问题；默认 prepare 可继续 |
-| 目标安装记录完整有效 | `action=preserved`，保留已有字节和权限，不读取来源安装记录 |
-| 来源安装记录缺失 | `action=unavailable`、`reason=source-installation-missing`；不补出半套记录，纯 Trellis 可继续 |
-| 记录集合不一致、目标已有冲突记录或 JSON 损坏 | `flower-installation-conflict` 或 `flower-record-invalid`；写入前拒绝 |
-| 目标 Trellis 不兼容、本地 Plugin 来源缺失或不同、state 未被既有规则忽略 | `flower-trellis-incompatible`、`flower-local-source-missing`、`flower-local-source-conflict` 或 `flower-ignore-conflict`；不写安装记录 |
-| 受管内容摘要漂移、祖先软链或存在 control 状态 | 拒绝继承并报告路径/原因；不复制插件内容来补平差异 |
-| 源摘要过期、源升级未提交或源/目标版本不同 | 不阻止 Git 创建；目标按自身固定包独立准备，不能准备则只保留相关待办 |
-| 缺失的忽略配置且固定包与现有内容完全匹配 | 同一 Plugin 事务生成配置及本地记录；源文件和目标 tracked 内容不变 |
-| 固定包缺失、需改现有内容或新增授权 | Flower pending；不升级、不联网、不覆盖，保留工作区 |
-| 显式 developer 为空白或包含换行 | `developer-invalid`，在 Git/registry 写入前拒绝 |
-| 未提供且无法推定 developer | 预检提示 developer-required；允许创建，随后 prepare --developer 补齐 |
-| 遗留事务或回滚不完整 | 明确 repair/rollback 错误，保留证据，不报安装完整 |
-| 显式继承预检后有效载荷变化 | 内部 apply 返回 `flower-plan-changed`，不使用旧载荷；源安装变化不影响 create 指纹 |
-| 继承适配器输出丢失或显式严格 prepare 后续失败 | 从项目外回执清理本轮新增且未改动的文件；遇到外部修改保留文件并报告回滚不完整 |
-| create 中 task 或 readiness 失败 | `created-needs-prepare`；保留 Git 和已创建任务，安装用 prepare 重试，任务使用返回的目标命令 |
-| task create 落盘后超时，或设置命令超时/无法启动 | `task-command-failed`；真实任务路径保留在结果和 registry，剩余设置命令可在目标补齐 |
-| remove 遇到 dirty、active task/session/lock 或 registry drift | 失败关闭，worktree 和 branch 保留 |
-| remove 目标是主 worktree 或唯一 worktree | `reason=remove-main-worktree-forbidden`；目标目录保持不变 |
-| Git remove 成功但 registry 写入失败 | 重建 worktree 并恢复 gitignored 本地状态；成功补偿返回 `registry-write-failed`，补偿不完整返回 `worktree-remove-rollback-failed` |
-| remove 成功 | worktree/registry 条目删除，branch 保留 |
-| target 不是 Git worktree | `reason=not-git-worktree` |
-| linked cwd 中 hook 已能运行但无本地 `.trellis` | 输出 bootstrap 诊断，不包含其它 worktree task/untracked 内容 |
-| linked cwd 直接调用 untracked helper 且无本地 `.trellis` | `reason=not-trellis-project` |
+| 调用 `flower-trellis worktree ...` | 打印中文下线迁移引导到 `stderr`，退出码 `1`，零写盘 |
+| 旧项目存在残留 `trellis-worktree/SKILL.md` 或 `worktree_setup.py` 并运行 `update` | `removals.json` 在 Plugin 事务中移除全部 18 平台残留与脚本并清理空目录，重复运行幂等 |
+| 嵌套 `.claude/worktrees/<name>` 无本地 `.trellis/` | 8 处根查找全部在 `.git` 边界停止，不穿透读写主仓 `.trellis/` |
+| linked worktree 有本地 `.trellis/` 但缺 `.developer`，主仓有普通文件 `.developer` | `paths.get_developer()` 只读返回主仓开发者名，不写盘 |
+| linked worktree 有本地 `.developer` | 优先返回本地开发者名 |
+| 主仓 `.developer` 为软链，或目标为无 `commondir` 的 Git submodule | `paths.get_developer()` fail-closed 返回 `None` |
+| `CLAUDE_PROJECT_DIR=<main>` 且 `cwd=<linked>`（含 `.trellis/`） | `flower_update_hook`、`flower_session_start` 与 9 平台 `session-start.py` 切至 `<linked>` 并同步覆写子进程 `*_PROJECT_DIR` |
+| `CLAUDE_PROJECT_DIR=<main>` 且 `cwd=<linked>`（缺 `.trellis/`） | `flower_session_start`、9 平台 `session-start.py` 与 `flower_update_hook` 静默退出 `0`，不泄露主仓内容、不崩溃、不误报 bootstrap |
+| 主仓运行 Flower 元数据更新后在 `.claude/worktrees/` 写入文件 | 真实 `git ls-files --others --exclude-standard` 忽略该目录，且重复更新返回 `unchanged` |
 
 ### 5. Scenarios and Examples
 
-- Good: 两个分支分别提交不同 workflow/spec/skill，两个 worktree 都只读取自己的文件。
-- Good: 新并行任务先运行 `flower-trellis worktree create`，再在 handoff cwd 启动新会话规划。
-- Good: 目标声明和 lock 已提交、state 被忽略时，create 在真实目标按固定包生成独立本地记录；整个 `.flower/` 被忽略时只在显式请求后严格继承。
-- Good: 手动创建的 worktree 已 ready-local，skill 先运行默认 prepare 按目标固定包补配；确需严格继承时显式指定来源。
-- Good: 任务脚本 set-branch 中断后，返回未完成的 set-branch/set-base-branch 命令；prepare 不动任务，PRD 保留。
-- Good: legacy migration 的候选内容只来自目标 `HEAD`，旧 source 分支更新不会进入迁移结果。
-- Bad: 比较 `actual.resolve(strict=False) == expected.resolve(strict=False)`；同一 Windows 目录可能
-  因扩展前缀而不等。应使用 `samefile()` 并捕获 `OSError`，不手动剥离前缀或放宽 manifest 校验。
-- Good: remove 在 registry 故障注入后恢复原 worktree、task 文件和 `.trellis/.runtime` 本地状态。
-- Base: 当前分支未启用 `.claude` 时，缺少 `.claude` 不阻断 ready-local。
-- Base: 纯 Trellis 无安装证据时，默认准备报告 notRequested；严格继承无来源记录为 unavailable。
-- Bad: 遇到来源过期摘要先要求提交升级，或工具准备失败后删掉整个新目录；应保留 Git 并处理局部待办。
-- Bad: 只复制 lock 或直接复制来源 state 后宣称目标已安装，未校验目标内容及完整插件集合。
-- Bad: 把 `.trellis` 或平台目录 symlink 到另一个 worktree；分支切换会跨目录污染运行语义。
-- Bad: 把 tasks/spec/workspace/session 的内容或恢复请求放进 common-dir registry；这里只保存机器映射和锁。
-- Bad: 为了 remove 方便使用 `--force` 绕过 dirty/task/session 检查或顺带删除 branch。
-- Bad: bootstrap 为选择 Python 解释器而读取 legacy `.trellis/workflow.md`；这会再次执行其它分支配置。
+- Normal: 使用 `git worktree add ../feat -b feat/x` 或 Claude `EnterWorktree` 创建并行工作区，分支内已入库的 `.trellis/` 与 `.flower/plugin-lock.json` 直接可用，缺少本地 `.trellis/.developer` 时自动只读复用主 worktree 开发者名。
+- Base/boundary: 在主仓嵌套目录 `.claude/worktrees/plain` 切出未安装 Trellis 的历史分支，主仓 `git status` 保持干净，各脚本与 Hook 停在 `.git` 边界并静默隔离，不读写主仓 `.trellis/`。
+- Incorrect use: 在新 worktree 里手建 `.trellis` / `.claude` 整目录 symlink 指向主 worktree，或绕过 `removals.json` 继续依赖已下线的 `flower-trellis worktree` / `registry-v1.json`。
+- Correct handling: 直接使用原生 `git worktree` 或宿主自带 worktree；若历史分支缺少 `.trellis/` 且需要工作流，在该 worktree 中显式运行 `flower-trellis init`。
 
 ### 6. Tests Required
 
-- `test_worktree_setup.py` 必须覆盖 ready/prepare、双分支本地内容、needs-init、registry/锁、legacy
-  成功迁移/不可重建/漂移、registry 全局碰撞与重复 task、create 只读计划/当前分支默认/detached
-  fallback/submodule/dirty/fingerprint 变化、route 偏好规范化与同开发者继承、prepare 显式继承边界、
-  create/remove、主 worktree 删除保护，以及 registry 写失败后的 worktree/本地状态补偿。
-- 链接身份回归覆盖相对目标、Windows 真实扩展路径、错误目标、双方缺失、readlink/stat 权限失败。
-  扩展路径测试只替代 readlink 返回值，真实执行文件身份比较，无需创建软链；junction 迁移/回滚模拟
-  必须明确替代边界，不能作为原生符号链接迁移已通过的证据。
-- `test_untracked_flow.py` 必须覆盖 linked worktree cwd 无 `.trellis` 时不读取主 runtime，并覆盖
-  嵌套 `.git` 边界不能命中父 Trellis。
-- `test_workflow_state_hook.py` 必须覆盖 linked cwd 只输出 local-missing 诊断及嵌套 `.git` 边界。
-- `worktree-cli.test.js` 必须覆盖 facade parse、确认参数、prepare route 来源注入、无 shell Python
-  命令调用、禁用 legacy 生成证据和真实 CLI status。
-- `worktree-flower-state.test.js` 必须覆盖离线继承、独立文件、幂等、目标记录保留、schema/集合冲突、
-  文件/目录/Patch 摘要、兼容范围、本地来源、软链和跨仓边界，以及回执清理与外部修改保留。
-- `worktree-setup.test.js` 使用真实安装和 linked Git 目录，覆盖来源过期/损坏记录、目标精确固定包
-  生成忽略配置、用户项目配置保留、真实内容冲突、旧包不可用、旧安装标记/部分空记录、tracked
-  忽略文件删除、遗留事务，以及真实 CLI 一次确认完成且来源/目标 tracked 内容不变。
-- `test_worktree_setup.py` 的 Flower 场景必须经真实 facade 覆盖 create 和 ready-local 补配，
-  断言来源记录变化不影响 Git 指纹且不默认继承、目标安装不可重放时保留 Git、适配器非法结果/超时拒绝及显式继承输出丢失补偿。
-- `test_worktree_setup.py` 还须覆盖可选任务、无 Trellis 基线、旧任务参数及会话隔离、prepare 不重跑任务且不覆盖 PRD、无关 dirty/子仓变化不使指纹失效、真实 base 变化拒绝旧计划、registry 仅保存原有机器映射，以及缺身份续行/空白或换行身份零写入拒绝。
-  同提交别名须区分有无任务；create 落盘后超时、设置超时/启动失败须断言结果和 registry 的真实任务路径、剩余命令顺序，并实际执行补齐且保留用户 PRD。
-- 改动 helper 或 fallback 后至少运行相关 Python 单测、`python3 -m py_compile`、`npm run sync`、
-  `npm run patch:targets:check`、`git diff --check`；Patch target 改动还要先刷新 compiled targets。
-
-### 7. Wrong vs Correct
-
-#### Wrong
-
-```bash
-ln -s <main-worktree>/.trellis <linked-worktree>/.trellis
-ln -s <main-worktree>/.codex <linked-worktree>/.codex
-cp -r <main-worktree>/.flower <linked-worktree>/.flower
-```
-
-问题:整目录链接让一个分支执行另一个分支的配置；直接复制 Flower 目录会混入缓存和控制状态，且不能证明目标安装内容一致。
-
-#### Correct
-
-```bash
-flower-trellis worktree create --target <linked-worktree> --branch feature/example \
-  --task-title "Example" --task-slug example
-# 检查返回计划后执行：
-flower-trellis worktree create --target <linked-worktree> --branch feature/example \
-  --task-title "Example" --task-slug example \
-  --yes --plan-fingerprint <returned-sha256>
-# 已有 worktree 或局部准备失败时：
-flower-trellis worktree prepare --target <linked-worktree> --json
-```
-
-原因:先确认来源分支、基线提交、多仓清单和本地状态边界，再由目标分支自己的 Trellis 创建 planning
-task；common-dir 只保存机器映射，后续在 handoff cwd 的新会话继续。
+- `test/python/test_native_worktree_compat.py`：使用真实 `git worktree add` 与嵌套 `.claude/worktrees/` 覆盖 6 处新增 `.git` 边界防穿透、`paths.get_developer()` 只读回退/本地优先/软链拒绝/子模块排除、`flower_update_hook` / `flower_session_start` / patched `session-start.py` 跨 worktree 切换与无 `.trellis/` 静默退出。
+- `test/python/test_workflow_state_hook.py` & `test/python/test_untracked_flow.py`：覆盖 linked worktree 无本地 `.trellis/` 诊断文案与 `.git` 边界停止。
+- `test/js/cli-help.test.js`：覆盖 `--help` 不含 `worktree` 以及 `flower-trellis worktree ...` 零写入退出 `1`。
+- `test/js/flower-project-metadata.test.js` & `test/js/apply-enhancements.test.js`：覆盖根 `.gitignore` 忽略 `.claude/worktrees/` 幂等性，以及 `removals.json` 全部 40 项（含 18 平台 `trellis-worktree` + `worktree_setup.py`）硬删除幂等性。
+- 静态与编译产物门禁：`node scripts/check-patch-conflicts.mjs`、`npm run patch:targets:check`、`node scripts/check-ai-context-budget.mjs`、`node scripts/check-output-templates.mjs`。
 
 ## Update-Check State
 
@@ -858,7 +680,8 @@ task；common-dir 只保存机器映射，后续在 handoff cwd 的新会话继�
 ### 3. Contracts
 
 - 根 `.gitignore` 仅在存在时补 `# BEGIN Flower shared records` / `# END Flower shared records` 块，
-  解除 `/.flower/` 父目录排除，默认忽略内部内容，仅反选 `.gitignore`、`plugins.json`、`plugin-lock.json`。
+  解除 `/.flower/` 父目录排除，默认忽略内部内容，仅反选 `.gitignore`、`plugins.json`、`plugin-lock.json`，
+  并附加 `/.claude/worktrees/` 忽略 Claude 原生嵌套 worktree。
   局部规则也保证共享三文件可见，settings、state、缓存、事务及未知本地文件被忽略；块外字节与换行风格保留。
 - 规则块每次归位到末尾，不能重复追加。不完整/重复标记拒绝写入，不改全局 Git 配置，不自动 add/commit。
 - 元数据目标不进入 Plugin 独占 ownership。实际 Skill-Garden 投影才规划根规则和旧记录迁移，冻结不迁移。

@@ -27,8 +27,6 @@ const HELP_CASES = [
   { args: ["skill", "--help"], expected: /flower-trellis skill/ },
   { args: ["plugin", "--help"], expected: /flower-trellis plugin list/ },
   { args: ["plugin", "add", "--help"], expected: /flower-trellis plugin add/ },
-  { args: ["worktree", "--help"], expected: /worktree <子命令> --help/ },
-  { args: ["worktree", "create", "--help"], expected: /--branch 必须是尚不存在的新分支/ },
   { args: ["uninstall", "--help"], expected: /flower-trellis uninstall/ },
 ];
 
@@ -84,5 +82,32 @@ test("帮助分支位于联网、写盘、交互和子进程入口之前", () =>
     assert.notEqual(helpIndex, -1, `${file} 缺少命令级帮助分支`);
     assert.notEqual(sideEffectIndex, -1, `${file} 缺少预期副作用边界`);
     assert.ok(helpIndex < sideEffectIndex, `${file} 帮助必须先于 ${firstSideEffect}`);
+  }
+});
+
+test("已下线的 flower-trellis worktree 命令输出迁移引导且零写入退出", () => {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "flower-cli-worktree-retired-"));
+  try {
+    const target = path.join(sandbox, "missing-target");
+    const env = {
+      ...process.env,
+      HOME: path.join(sandbox, "home"),
+      XDG_CONFIG_HOME: path.join(sandbox, "config"),
+      APPDATA: path.join(sandbox, "appdata"),
+      PATH: path.join(sandbox, "empty-path"),
+    };
+    const help = spawnSync(process.execPath, [CLI, "--help"], { cwd: ROOT, env, encoding: "utf8" });
+    assert.equal(help.status, 0);
+    assert.doesNotMatch(help.stdout, /flower-trellis worktree/);
+
+    for (const args of [["worktree"], ["worktree", "--help"], ["worktree", "status", "--target", target]]) {
+      const result = spawnSync(process.execPath, [CLI, ...args], { cwd: ROOT, env, encoding: "utf8" });
+      assert.equal(result.status, 1, args.join(" "));
+      assert.match(result.stderr, /flower-trellis worktree 已下线/);
+      assert.match(result.stderr, /git worktree/);
+      assert.deepEqual(fs.readdirSync(sandbox), [], `${args.join(" ")} 不应写入目标或用户配置`);
+    }
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true });
   }
 });

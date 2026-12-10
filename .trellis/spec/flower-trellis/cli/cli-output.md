@@ -72,7 +72,7 @@
 ```text
 flower-trellis --help
 flower-trellis <command> [-h|--help]
-flower-trellis worktree <status|prepare|migrate|create|remove> --help
+flower-trellis worktree [...]   # 已下线：零写入输出迁移引导并退出 1
 hasHelpFlag(args: string[]) -> boolean
 ```
 
@@ -84,8 +84,8 @@ hasHelpFlag(args: string[]) -> boolean
   版本联网检查、用户级或项目级写盘、Inquirer prompt、PTY 和其它子进程。
 - 公共层只保存帮助标记判断，不复制各命令参数知识。帮助正文至少包含用途、用法、关键选项和
   容易失败场景的下一步引导。
-- `worktree create --help` 必须明确 `--branch` 只创建新分支；已有分支引导到
-  `git worktree add`，随后运行 `worktree status`，必要时再运行 `worktree prepare`。
+- 已下线的 `flower-trellis worktree` 入口不出现在根帮助中；任意调用（含 `--help`）均在零写入下
+  打印迁移至原生 `git worktree` / 宿主内置 worktree 的提示至 stderr 并退出 `1`。
 
 ### 4. Validation & Error Matrix
 
@@ -94,13 +94,13 @@ hasHelpFlag(args: string[]) -> boolean
 | 根级 `--help` / `-h` | 根帮助，退出 `0` |
 | 自有命令帮助 + 不存在的 `--target` | 命令帮助，退出 `0`，不校验或创建目标 |
 | 帮助路径遇到不可用网络、用户配置或 Python/PTY 命令 | 不访问对应依赖，仍退出 `0` |
-| `worktree create --help` | 同时展示新分支限制与已有分支操作路径 |
+| `flower-trellis worktree [...]` | 输出已下线迁移提示至 stderr，退出 `1`，零写盘 |
 | 非帮助请求的未知参数 | 保持命令既有 usage error，不静默忽略 |
 
 ### 5. Good / Base / Bad Cases
 
 - Good: `flower-trellis update --help --target <missing>` 不联网、不写盘并输出 update 用法。
-- Base: `plugin`、`trellis`、`skill`、`worktree` 已有帮助解析继续由原命令所有者维护。
+- Base: `plugin`、`trellis`、`skill` 已有帮助解析继续由原命令所有者维护。
 - Bad: 先运行 `checkForUpdate()`、目标校验或 PTY，再因为发现 `--help` 才返回。
 
 ### 6. Tests Required

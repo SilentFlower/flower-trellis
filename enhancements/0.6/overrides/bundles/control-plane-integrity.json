@@ -9,6 +9,7 @@
     "scripts/task-reference-resolution",
     "scripts/runtime-state-integrity",
     "scripts/session-context-update-boundary",
-    "hooks/session-start/update-boundary"
+    "hooks/session-start/update-boundary",
+    "hooks/session-start/worktree-cwd"
   ]
 }

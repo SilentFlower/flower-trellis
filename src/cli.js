@@ -86,8 +86,6 @@ function printHelp() {
   flower-trellis disable                                项目级关闭 Trellis
   flower-trellis enable                                 项目级恢复 Trellis
   flower-trellis plugin                                 交互管理 Plugin、来源与 GitLab 授权
-  flower-trellis worktree <status|prepare|migrate|create|remove>
-                                                        管理分支本地化 Git worktree
   flower-trellis uninstall [-y | --dry-run]              卸载 + 清理强化残留
   flower-trellis <其它命令> [...]                        透传给 trellis(面向未来)
   flower-trellis <命令> --help                           查看命令级用法与下一步引导
@@ -109,15 +107,6 @@ flower 自有 flag:
   update-check set --policy <off|notify|ask|auto> [--interval-hours <n>]
   update-check snooze [--hours <n>|--days <n>]  延后当前更新提示(默认 7 天)
   update-check skip|reset           跳过当前提示或清空提示节流状态
-
-Worktree:
-  worktree --help                     查看子命令、推荐流程和已有分支引导
-  worktree create --target <dir> --branch <name> --task-title <title> --task-slug <slug>
-                                      只读预检；默认 base 为当前来源分支
-  worktree create ... --yes --plan-fingerprint <sha256>
-                                      按已确认且未变化的计划创建
-  worktree prepare --target <dir> [--developer <name>] [--inherit-route-prefs]
-                                      可显式继承同仓同开发者的个人 route 偏好
 
 命令别名:flower-trellis 可简写为 ftl 或 ft(三者完全等价)。
 项目级开关:status / disable / enable 支持 [--dry-run] [--force] [--target <dir>] [--json];
@@ -198,9 +187,11 @@ async function main() {
       const code = await plugin(ctx);
       if (code !== 0) process.exitCode = code;
     } else if (cmd === "worktree") {
-      const { worktree } = await import("./commands/worktree.js");
-      const code = await worktree(ctx);
-      if (code !== 0) process.exitCode = code;
+      // 上游 trellis 0.6 无 worktree 命令；拦截旧调用并给出明确迁移引导，不写盘也不透传报未知命令。
+      console.error(
+        "flower-trellis worktree 已下线：请直接使用原生 git worktree 或 Claude/Codex 宿主内置 worktree。",
+      );
+      process.exitCode = 1;
     } else if (cmd === "uninstall") {
       const { uninstall } = await import("./commands/uninstall.js");
       await uninstall(ctx);

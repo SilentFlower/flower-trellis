@@ -564,7 +564,8 @@ class WorkflowStateHookTest(unittest.TestCase):
         output = json.loads(result.stdout)
         breadcrumb = output["hookSpecificOutput"]["additionalContext"]
         self.assertIn("<worktree-local-trellis-missing>", breadcrumb)
-        self.assertIn("flower-trellis worktree status", breadcrumb)
+        self.assertIn("flower-trellis init", breadcrumb)
+        self.assertNotIn("flower-trellis worktree status", breadcrumb)
         self.assertNotIn("work-linked", breadcrumb)
         self.assertNotIn("linked worktree", breadcrumb)
 

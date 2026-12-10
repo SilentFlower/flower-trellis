@@ -1951,6 +1951,59 @@
       },
       "owner": "workflow-state-untracked",
       "reason": "无任务检查通过的状态提示必须跟随同一 Post-Check owner，不能额外要求直接 Git 或后续继续。"
+    },
+    {
+      "id": "paths-required-worktree-boundary-and-developer",
+      "severity": "error",
+      "target": ".trellis/scripts/common/paths.py",
+      "whenOperations": [
+        "paths-worktree-root-and-developer"
+      ],
+      "assertion": {
+        "type": "required-literal",
+        "values": [
+          "# BEGIN skill-garden patch paths-worktree-root-and-developer v0.6",
+          "def _linked_worktree_main_root(",
+          "if (current / \".git\").exists() or (current / \".git\").is_symlink():"
+        ]
+      },
+      "owner": "native-worktree-compat",
+      "reason": "paths 根目录解析必须停在 .git 边界，并在 linked worktree 缺本地 .developer 时只读回退主 worktree。"
+    },
+    {
+      "id": "active-task-required-repo-root-boundary",
+      "severity": "error",
+      "target": ".trellis/scripts/common/active_task.py",
+      "whenOperations": [
+        "active-task-repo-root-boundary"
+      ],
+      "assertion": {
+        "type": "required-literal",
+        "values": [
+          "# BEGIN skill-garden patch active-task-repo-root-boundary v0.6",
+          "if (current / \".git\").exists() or (current / \".git\").is_symlink():"
+        ]
+      },
+      "owner": "native-worktree-compat",
+      "reason": "active_task 的 cwd 根目录解析不得跨越无本地 .trellis 的嵌套 worktree 边界。"
+    },
+    {
+      "id": "session-start-required-worktree-cwd",
+      "severity": "error",
+      "target": ".claude/hooks/session-start.py",
+      "whenOperations": [
+        "session-start-worktree-cwd-resolution"
+      ],
+      "assertion": {
+        "type": "required-literal",
+        "values": [
+          "# BEGIN skill-garden patch session-start-worktree-cwd-resolution v0.6",
+          "def _nearest_git_root(",
+          "_nearest_git_root(env_project_dir) != cwd_git_root"
+        ]
+      },
+      "owner": "native-worktree-compat",
+      "reason": "SessionStart Hook 在宿主切入其他 Git worktree 时必须优先跟随 hook cwd 所在 worktree 根。"
     }
   ]
 }

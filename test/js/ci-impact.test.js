@@ -69,7 +69,7 @@ test("普通文档和任务记录不跑测试，混合代码仍按实际影响�
 test("Python 运行脚本只启动 Python 矩阵，已知更新模块只启动更新矩阵", () => {
   assert.deepEqual(classifyCiChanges([
     "src/assets/flower_session_start.py",
-    "vendor/skill-garden/.trellis/0.6/scripts/worktree_setup.py",
+    "vendor/skill-garden/.trellis/0.6/scripts/task_progress.py",
     "test/python/test_untracked_flow.py",
     "test/python/test_flower_session_start.py",
   ]), { full: false, contracts: true, python: true, update: false });

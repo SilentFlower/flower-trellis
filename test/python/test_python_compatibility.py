@@ -79,15 +79,22 @@ class PythonCompatibilityTest(unittest.TestCase):
 
     def test_utf8_adapter_ignores_host_codepage(self):
         """受控 CP936 条件下 UTF-8 JSON 仍往返完整，不能依赖宿主默认代码页。"""
-        module = _load("compat_worktree", SOURCES / "scripts/worktree_setup.py")
+        module = _load("compat_session_start", ROOT / "src/assets/flower_session_start.py")
         with tempfile.TemporaryDirectory(prefix="flower-adapter-") as directory:
-            receiver = Path(directory) / "adapter.py"
-            receiver.write_text("import json, sys\nvalue = json.loads(sys.stdin.buffer.read().decode('utf-8'))\nvalue['installation'] = 'complete'\nsys.stdout.buffer.write(json.dumps({'ok': True, 'result': value}, ensure_ascii=False).encode('utf-8'))\n", encoding="utf-8")
-            with patch.dict(os.environ, {"FLOWER_WORKTREE_NODE": sys.executable, "FLOWER_WORKTREE_HELPER": str(receiver)}), \
-                 patch.object(locale, "getpreferredencoding", return_value="cp936"), \
+            root = Path(directory)
+            hook_rel = ".claude/hooks/session-start.py"
+            receiver = root / hook_rel
+            receiver.parent.mkdir(parents=True, exist_ok=True)
+            receiver.write_text(
+                "import json, sys\n"
+                "value = json.loads(sys.stdin.buffer.read().decode('utf-8'))\n"
+                "sys.stdout.buffer.write(json.dumps({'ok': True, 'cwd': value['cwd']}, ensure_ascii=False).encode('utf-8'))\n",
+                encoding="utf-8",
+            )
+            with patch.object(locale, "getpreferredencoding", return_value="cp936"), \
                  patch.object(subprocess, "_text_encoding", return_value="cp936", create=True):
-                result = module._flower_call("status", source="中文😀目录")
-            self.assertEqual(result, {"operation": "status", "source": "中文😀目录", "installation": "complete"})
+                result = module._run_native_hook(root, hook_rel, {"cwd": "中文😀目录"})
+            self.assertEqual(result, {"ok": True, "cwd": "中文😀目录"})
 
 
 if __name__ == "__main__":

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 2,
+  "id": "session-start-worktree-cwd",
+  "purpose": "control_plane_integrity",
+  "operations": [
+    {
+      "id": "session-start-worktree-cwd-resolution",
+      "operation": "replace",
+      "targetPolicy": "each-existing",
+      "targets": [
+        { "kind": "hook", "path": ".claude/hooks/session-start.py", "missing": "skip", "markerStyle": "hash" },
+        { "kind": "hook", "path": ".codebuddy/hooks/session-start.py", "missing": "skip", "markerStyle": "hash" },
+        { "kind": "hook", "path": ".cursor/hooks/session-start.py", "missing": "skip", "markerStyle": "hash" },
+        { "kind": "hook", "path": ".factory/hooks/session-start.py", "missing": "skip", "markerStyle": "hash" },
+        { "kind": "hook", "path": ".gemini/hooks/session-start.py", "missing": "skip", "markerStyle": "hash" },
+        { "kind": "hook", "path": ".kiro/hooks/session-start.py", "missing": "skip", "markerStyle": "hash" },
+        { "kind": "hook", "path": ".qoder/hooks/session-start.py", "missing": "skip", "markerStyle": "hash" },
+        { "kind": "hook", "path": ".trae/hooks/session-start.py", "missing": "skip", "markerStyle": "hash" },
+        { "kind": "hook", "path": ".zcode/hooks/session-start.py", "missing": "skip", "markerStyle": "hash" }
+      ],
+      "selector": { "type": "literal", "source": "project-dir-selector.py" },
+      "content": { "source": "project-dir-content.py" }
+    }
+  ]
+}

@@ -430,7 +430,7 @@ test("Trellis workflow skill 菜单显示中文短说明", (t) => {
   const descriptions = Object.fromEntries(
     catalog.enhancementSkills.map((item) => [item.name, item.description]),
   );
-  assert.equal(descriptions["trellis-worktree"], "管理分支本地化 Trellis worktree");
+  assert.equal("trellis-worktree" in descriptions, false);
   assert.equal(descriptions["trellis-flower-update"], "手动追平已安装 Flower 强化包");
 });
 

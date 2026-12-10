@@ -21,6 +21,25 @@
     ".reasonix/skills/trellis-finish-work/SKILL.md",
     ".snow/skills/trellis-finish-work/SKILL.md",
     ".trae/commands/trellis-finish-work.md",
-    ".zcode/commands/trellis/finish-work.md"
+    ".zcode/commands/trellis/finish-work.md",
+    ".agent/skills/trellis-worktree/SKILL.md",
+    ".agents/skills/trellis-worktree/SKILL.md",
+    ".claude/skills/trellis-worktree/SKILL.md",
+    ".codebuddy/skills/trellis-worktree/SKILL.md",
+    ".cursor/skills/trellis-worktree/SKILL.md",
+    ".devin/skills/trellis-worktree/SKILL.md",
+    ".factory/skills/trellis-worktree/SKILL.md",
+    ".github/skills/trellis-worktree/SKILL.md",
+    ".grok/skills/trellis-worktree/SKILL.md",
+    ".kilocode/skills/trellis-worktree/SKILL.md",
+    ".kiro/skills/trellis-worktree/SKILL.md",
+    ".omp/skills/trellis-worktree/SKILL.md",
+    ".opencode/skills/trellis-worktree/SKILL.md",
+    ".qoder/skills/trellis-worktree/SKILL.md",
+    ".reasonix/skills/trellis-worktree/SKILL.md",
+    ".snow/skills/trellis-worktree/SKILL.md",
+    ".trae/skills/trellis-worktree/SKILL.md",
+    ".zcode/skills/trellis-worktree/SKILL.md",
+    ".trellis/scripts/worktree_setup.py"
   ]
 }

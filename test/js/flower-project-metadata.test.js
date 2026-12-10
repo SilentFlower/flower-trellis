@@ -185,3 +185,32 @@ test("上游 update 补偿覆盖计划新增根规则和迁移删除", (t) => {
   assert.ok(fs.existsSync(path.join(root, ".trellis/.flower-manifest.json")));
   assert.equal(fs.existsSync(path.join(root, ".flower")), false);
 });
+
+test("根 gitignore 受管块自动忽略 .claude/worktrees/ 嵌套工作树", (t) => {
+  const root = fixture(t);
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  fs.mkdirSync(path.join(root, ".flower"));
+  const writer = new TransactionWriter(root, { store: new ProjectStore(root) });
+  writer.apply(inputFor(root));
+
+  fs.mkdirSync(path.join(root, ".claude/worktrees/demo"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".claude/worktrees/demo/work.txt"), "nested\n");
+  fs.writeFileSync(path.join(root, ".claude/settings.json"), "{}\n");
+
+  const visible = visibleFiles(root);
+  assert.equal(visible.some((file) => file.startsWith(".claude/worktrees/")), false);
+  assert.equal(visible.includes(".claude/settings.json"), true);
+  assert.equal(writer.apply(inputFor(root)).status, "unchanged");
+});
+
+test("0.6 升级自动通过 removals.json 清理已下线的 trellis-worktree 与 worktree_setup.py", () => {
+  const removals = JSON.parse(
+    fs.readFileSync(path.resolve("enhancements/0.6/overrides/removals.json"), "utf8"),
+  );
+  assert.equal(removals.paths.includes(".claude/skills/trellis-worktree/SKILL.md"), true);
+  assert.equal(removals.paths.includes(".agents/skills/trellis-worktree/SKILL.md"), true);
+  assert.equal(removals.paths.includes(".trellis/scripts/worktree_setup.py"), true);
+  assert.equal(fs.existsSync(path.resolve("enhancements/0.6/.claude/skills/trellis-worktree")), false);
+  assert.equal(fs.existsSync(path.resolve("enhancements/0.6/.agents/skills/trellis-worktree")), false);
+  assert.equal(fs.existsSync(path.resolve("enhancements/0.6/scripts/worktree_setup.py")), false);
+});

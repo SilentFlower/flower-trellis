@@ -62,6 +62,30 @@
       }],
       "selector": { "type": "literal", "source": "active-task-set-selector.py" },
       "content": { "source": "active-task-set-content.py" }
+    },
+    {
+      "id": "active-task-repo-root-boundary",
+      "operation": "replace",
+      "targets": [{
+        "kind": "file",
+        "path": ".trellis/scripts/common/active_task.py",
+        "missing": "error",
+        "markerStyle": "hash"
+      }],
+      "selector": { "type": "literal", "source": "active-task-root-selector.py" },
+      "content": { "source": "active-task-root-content.py" }
+    },
+    {
+      "id": "paths-worktree-root-and-developer",
+      "operation": "replace",
+      "targets": [{
+        "kind": "file",
+        "path": ".trellis/scripts/common/paths.py",
+        "missing": "error",
+        "markerStyle": "hash"
+      }],
+      "selector": { "type": "literal", "source": "paths-worktree-selector.py" },
+      "content": { "source": "paths-worktree-content.py" }
     }
   ]
 }

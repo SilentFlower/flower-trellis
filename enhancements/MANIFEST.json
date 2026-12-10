@@ -1,7 +1,7 @@
 {
-  "syncedAt": "2026-12-10T01:00:04.290Z",
+  "syncedAt": "2026-12-10T03:38:56.390Z",
   "syncedFrom": "vendor/skill-garden",
-  "sourceCommit": "949e545d7c488556575f2c17770e2bf92138391e",
+  "sourceCommit": "1e64f63999bf401952852654a928eb103bfc8d09",
   "common": {
     "codexSkills": [
       "aliyun-ops",
@@ -126,8 +126,7 @@
         "trellis-run-full-chain",
         "trellis-task-brief",
         "trellis-verify-task",
-        "trellis-visualize",
-        "trellis-worktree"
+        "trellis-visualize"
       ],
       "agentsSkills": [
         "trellis-auto-loop",
@@ -144,8 +143,7 @@
         "trellis-run-full-chain",
         "trellis-task-brief",
         "trellis-verify-task",
-        "trellis-visualize",
-        "trellis-worktree"
+        "trellis-visualize"
       ],
       "commands": [],
       "overrides": [],
@@ -228,6 +226,9 @@
         "hooks/session-start/update-boundary/notice-output-selector.py",
         "hooks/session-start/update-boundary/patch.json",
         "hooks/session-start/update-boundary/update-resolver-selector.py",
+        "hooks/session-start/worktree-cwd/patch.json",
+        "hooks/session-start/worktree-cwd/project-dir-content.py",
+        "hooks/session-start/worktree-cwd/project-dir-selector.py",
         "scripts/context-output-cleanup/patch.json",
         "scripts/context-output-cleanup/phase-index-content.py",
         "scripts/context-output-cleanup/phase-index-selector.py",
@@ -237,11 +238,15 @@
         "scripts/runtime-state-integrity/active-task-fallback-selector.py",
         "scripts/runtime-state-integrity/active-task-resolution-content.py",
         "scripts/runtime-state-integrity/active-task-resolution-selector.py",
+        "scripts/runtime-state-integrity/active-task-root-content.py",
+        "scripts/runtime-state-integrity/active-task-root-selector.py",
         "scripts/runtime-state-integrity/active-task-runtime-io-content.py",
         "scripts/runtime-state-integrity/active-task-runtime-io-selector.py",
         "scripts/runtime-state-integrity/active-task-set-content.py",
         "scripts/runtime-state-integrity/active-task-set-selector.py",
         "scripts/runtime-state-integrity/patch.json",
+        "scripts/runtime-state-integrity/paths-worktree-content.py",
+        "scripts/runtime-state-integrity/paths-worktree-selector.py",
         "scripts/session-context-update-boundary/constants-selector.py",
         "scripts/session-context-update-boundary/docstring-selector.py",
         "scripts/session-context-update-boundary/helpers-selector.py",
@@ -645,8 +650,7 @@
         "task_intent.py",
         "task_lifecycle.py",
         "task_progress.py",
-        "untracked_flow.py",
-        "worktree_setup.py"
+        "untracked_flow.py"
       ]
     }
   }
