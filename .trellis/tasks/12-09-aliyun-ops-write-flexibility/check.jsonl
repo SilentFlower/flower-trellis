@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/flower-trellis/cli/aliyun-ops.md", "reason": "校验 ACK/DMS 变更、无硬编码敏感数据与双端一致性"}
+{"file": ".trellis/spec/flower-trellis/cli/confirmation-runtime.md", "reason": "校验确认 Hook 内外超时预算与安装兼容契约"}

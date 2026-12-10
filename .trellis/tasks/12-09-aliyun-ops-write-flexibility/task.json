@@ -1,0 +1,44 @@
+{
+  "id": "aliyun-ops-write-flexibility",
+  "name": "aliyun-ops-write-flexibility",
+  "title": "改造 aliyun-ops 的 ACK 受控写入口与 DMS 变更路由",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-09",
+  "completedAt": "2026-12-10",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-10T01:00:51Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-10T01:00:40Z",
+    "completedSteps": [
+      "实现 ACK 三级受控写入口与 --direct 直连写入",
+      "实现 DMS 前置管控模式探测与 NONE_CONTROL 自由操作直写",
+      "修复确认 Hook 内外超时预算并同步本仓 dogfood",
+      "完成 Check-All 全部 6 项修复重检与 Spec 同步",
+      "同步双平台作者源与 enhancements 快照并推送业务变更"
+    ],
+    "partialStep": null,
+    "nextStep": "真实云环境端到端验收与本机全局副本刷新",
+    "notes": ""
+  }
+}

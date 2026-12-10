@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/flower-trellis/cli/aliyun-ops.md", "reason": "aliyun-ops 公共 Skill 安全边界、ACK/DMS 契约与分发链规范"}
+{"file": ".trellis/spec/flower-trellis/cli/confirmation-runtime.md", "reason": "确认运行时与 Hook 超时注册规范"}
