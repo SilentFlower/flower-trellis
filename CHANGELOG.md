@@ -4,6 +4,19 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [0.6.14](https://github.com/SilentFlower/flower-trellis/compare/v0.6.13...v0.6.14) (2026-12-10)
+
+
+### ✨ 新功能 Features
+
+* **aliyun-ops:** 同步 ACK/DMS 受控写升级并修复确认 Hook 超时 ([067b41d](https://github.com/SilentFlower/flower-trellis/commit/067b41d3d52f5d8cbe88da21f9f5948a39dc33f1))
+* **worktree:** 下线 flower-trellis worktree 编排并补齐原生 worktree 兼容 ([dafc54f](https://github.com/SilentFlower/flower-trellis/commit/dafc54f03a6497975d8594e329ff17ddcd2e1cae))
+
+
+### 🧰 维护 Maintenance
+
+* **trellis:** 同步 Flower 至 0.6.13 ([aaf4446](https://github.com/SilentFlower/flower-trellis/commit/aaf44465ca3810191970019b44f6c629646b20df))
+
 ## [0.6.13](https://github.com/SilentFlower/flower-trellis/compare/v0.6.12...v0.6.13) (2026-11-30)
 
 
