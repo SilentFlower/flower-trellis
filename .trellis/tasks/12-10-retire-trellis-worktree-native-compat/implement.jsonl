@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/flower-trellis/cli/config-and-state.md", "reason": "现有 Branch-Local Trellis Worktree 契约、.gitignore 共享记录规则与本机状态边界"}
+{"file": ".trellis/spec/flower-trellis/cli/enhancements-model.md", "reason": "Skill-Garden 应用流水线、removals.json 清理与 snapshots 同步规则"}
+{"file": ".trellis/spec/flower-trellis/cli/trellis-patch-engine.md", "reason": "0.6 Patch/Bundle 编排、conflicts.json 与 compiled-targets 刷新契约"}
+{"file": ".trellis/spec/flower-trellis/cli/ai-context-budget.md", "reason": "SessionStart 分段注入与提示词体积门禁约束"}
+{"file": ".trellis/spec/flower-trellis/cli/cli-output.md", "reason": "CLI 帮助与废弃退出码/输出风格规范"}

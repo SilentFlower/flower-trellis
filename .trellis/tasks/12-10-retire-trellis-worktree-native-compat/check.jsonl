@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/flower-trellis/cli/config-and-state.md", "reason": "核对 worktree 退场与原生兼容后的配置状态边界"}
+{"file": ".trellis/spec/flower-trellis/cli/trellis-patch-engine.md", "reason": "核对新增 Patch、Bundle、conflicts 与 compiled-targets 一致性"}
+{"file": ".trellis/spec/flower-trellis/cli/quality-guidelines.md", "reason": "核对测试覆盖、安全边界、跨平台兼容与检查门禁"}
+{"file": ".trellis/spec/flower-trellis/cli/enhancements-model.md", "reason": "核对双源一致、快照同步与升级残留清理"}

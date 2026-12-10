@@ -1,0 +1,43 @@
+{
+  "id": "retire-trellis-worktree-native-compat",
+  "name": "retire-trellis-worktree-native-compat",
+  "title": "下线 trellis-worktree 重编排并补齐原生 Git worktree 底层兼容",
+  "description": "移除 trellis-worktree Skill、worktree_setup.py 与 flower-trellis worktree 编排层，补齐根目录 .git 边界、linked worktree 开发者只读回退、Hook cwd 跟随与 .claude/worktrees/ 忽略规则",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-10",
+  "completedAt": "2026-12-10",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-10T03:40:04Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "下线 Skill-Garden trellis-worktree Skill 与 worktree_setup.py，并在 removals.json 登记 18 平台升级清理",
+      "下线 flower-trellis worktree 编排层，保留只读迁移废弃提示并清理文档与目录项",
+      "补齐 6 处根目录 .git 边界防穿透、linked worktree 开发者只读回退、Hook 跨 worktree 跟随与 /.claude/worktrees/ 忽略规则",
+      "完成编译目标刷新、快照同步、dogfood 更新、全量 JS/Python 与 4 项静态门禁验收及 Spec 同步"
+    ],
+    "partialStep": null,
+    "nextStep": "推送后关注 GitHub Actions 跨平台 CI 与真实宿主 EnterWorktree/Codex worktree 交互实测",
+    "notes": "",
+    "updatedAt": "2026-12-10T03:40:04Z"
+  }
+}
