@@ -472,8 +472,8 @@ test("init/update 成功事件位于完成路径且 update dry-run 明确跳过"
     "utf8",
   );
 
-  assert.ok(initSource.indexOf('reportTelemetry(target, "init_completed"') > initSource.indexOf("await plugin("));
+  assert.ok(initSource.indexOf('reportTelemetry(target, "init_completed"') > initSource.indexOf("runV1InitCommand("));
   assert.ok(initSource.indexOf('reportTelemetry(target, "init_completed"') < initSource.indexOf('showCommandCompletion("init"'));
-  assert.match(updateSource, /dryRun\s*\?\s*null\s*:\s*reportTelemetry\(target, "update_completed", \{ force: true \}\)/);
-  assert.ok(updateSource.indexOf('reportTelemetry(target, "update_completed"') > updateSource.indexOf("const backupResult = pruneUpdateBackups("));
+  assert.ok(updateSource.indexOf('reportTelemetry(target, "update_completed"') > updateSource.indexOf("if (!isDryRun)"));
+  assert.ok(updateSource.indexOf('reportTelemetry(target, "update_completed"') < updateSource.indexOf('showCommandCompletion("update"'));
 });

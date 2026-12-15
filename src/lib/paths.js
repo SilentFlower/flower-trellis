@@ -12,5 +12,11 @@ const here = path.dirname(fileURLToPath(import.meta.url)); // .../src/lib
 /** flower-trellis 包根目录。 */
 export const PKG_ROOT = path.resolve(here, "..", "..");
 
-/** 随包发布的强化包快照根目录(由 scripts/sync-enhancements.mjs 生成)。 */
-export const ENHANCEMENTS_ROOT = path.join(PKG_ROOT, "enhancements");
+/** 1.0 单一真相源模板目录。 */
+export const TEMPLATES_ROOT = path.join(PKG_ROOT, "templates");
+
+/** 1.0 内置可选插件目录（common-skills / java-maven / flower-plugin-author）。 */
+export const BUILTIN_PLUGINS_ROOT = path.join(PKG_ROOT, "src", "builtin-plugins");
+
+/** 原 6 个 common 垂直工具迁入主仓后的规范目录。 */
+export const COMMON_SKILLS_ROOT = path.join(BUILTIN_PLUGINS_ROOT, "common-skills");

@@ -1,1 +1,0 @@
-        "close": cmd_close,

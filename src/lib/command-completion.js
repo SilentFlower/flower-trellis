@@ -1,5 +1,4 @@
 import { select } from "@inquirer/prompts";
-import { scheduleWindowsTerminalExit } from "./terminal-state.js";
 
 const SUCCESS_LABELS = {
   init: "安装成功",
@@ -36,10 +35,9 @@ export async function showCommandCompletion(command, target, options = {}) {
   if (!interactive) return;
 
   const selectPrompt = options.selectPrompt || select;
-  const action = await selectPrompt({
+  await selectPrompt({
     message: "操作已完成",
     choices: [{ name: "退出", value: "exit" }],
     loop: false,
   });
-  if (action === "exit") scheduleWindowsTerminalExit(options.terminalExit);
 }

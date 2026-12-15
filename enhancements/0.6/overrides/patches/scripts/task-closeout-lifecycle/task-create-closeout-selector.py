@@ -1,2 +1,0 @@
-        "completedAt": None,
-        "branch": None,

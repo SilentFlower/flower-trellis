@@ -25,6 +25,7 @@ import {
   restoreConfigPreserveSnapshot,
   V1_PRESERVED_TOP_LEVEL_KEYS,
 } from "../../src/lib/config-preserver.js";
+import { flowerVersion } from "../../src/lib/versions.js";
 import { ProjectStore } from "../../src/plugin/state/project-store.js";
 import {
   loadLegacy0614ScenarioManifest,
@@ -157,7 +158,7 @@ test("M1 全量 0.6.14 → 1.0 迁移（含 --force 强传）保魔改、清旧�
   const report = updateProject(target, { force: true, templatesRoot: tplRoot, baseline: fixtureBaseline });
   assert.equal(report.status, "updated");
   assert.equal(report.migratedFrom, "0.6.14");
-  assert.equal(fs.readFileSync(path.join(target, ".trellis/.version"), "utf8").trim(), "1.0.0");
+  assert.equal(fs.readFileSync(path.join(target, ".trellis/.version"), "utf8").trim(), flowerVersion());
 
   for (const [rel, expectedBuf] of untouchedBefore) {
     assert.deepEqual(fs.readFileSync(path.join(target, rel)), expectedBuf, `神圣白名单被改动: ${rel}`);

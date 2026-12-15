@@ -1,2 +1,0 @@
-#   after_archive:
-#     - "echo 'Task archived'"

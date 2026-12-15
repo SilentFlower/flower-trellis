@@ -532,16 +532,23 @@ export async function buildSelfCheck(target, options = {}) {
   const store = new ProjectStore(absoluteTarget);
   const pluginLock = store.readLock();
   const pluginState = store.readState();
-  const projectEvidence = manifest || pluginLock;
   const updateCheck = readUpdateCheck(absoluteTarget);
   const currentFlower = flowerVersion();
   const currentTrellis = trellisVersion();
   const projectTrellis = readProjectTrellisVersion(absoluteTarget);
+  const isV1Trellis = Boolean(projectTrellis && Number.parseInt(projectTrellis.split(".")[0], 10) >= 1);
+  const projectEvidence = manifest || pluginLock || (isV1Trellis ? { version: projectTrellis } : null);
   const skillGardenLock = pluginLock?.plugins.find(({ id }) => id === SKILL_GARDEN_PLUGIN_ID);
   const projectFlower = skillGardenLock?.version || (
     typeof manifest?.flowerVersion === "string" && manifest.flowerVersion.trim() ? manifest.flowerVersion : null
-  );
-  const flowerVersionSource = skillGardenLock?.version ? "plugin-lock" : projectFlower ? "legacy-manifest" : null;
+  ) || (isV1Trellis ? projectTrellis : null);
+  const flowerVersionSource = skillGardenLock?.version
+    ? "plugin-lock"
+    : manifest?.flowerVersion
+      ? "legacy-manifest"
+      : isV1Trellis
+        ? "trellis-version"
+        : null;
   const projectOutOfSyncReasons = [];
   if (projectFlower && projectFlower !== currentFlower) {
     projectOutOfSyncReasons.push("flower_version_mismatch");

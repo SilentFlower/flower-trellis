@@ -29,6 +29,7 @@ import {
   extendUpdateSnapshot,
   restoreUpdateSnapshot,
 } from "../../lib/update-transaction.js";
+import { flowerVersion } from "../../lib/versions.js";
 import {
   validatePluginLock,
   validatePluginsFile,
@@ -54,10 +55,15 @@ import {
 } from "./managed-scopes.js";
 import { renderV1Templates } from "./templates.js";
 
-const V1_TARGET_VERSION = "1.0.0";
 const LEGACY_PRESERVED_ROOT = ".trellis/.legacy-preserved";
 const V1_CONTROL_STATE_REL = ".flower/ft-control.json";
 const LEGACY_CONTROL_STATE_REL = ".flower/trellis-control.json";
+
+function targetV1Version() {
+  const ver = flowerVersion();
+  const major = Number.parseInt(String(ver).split(".")[0], 10);
+  return Number.isFinite(major) && major >= 1 ? ver : "1.0.0";
+}
 
 function assertNotDisabled(realRoot, actionLabel) {
   if (fs.existsSync(resolveSafeProjectPath(realRoot, V1_CONTROL_STATE_REL, { expectKind: "file" }))) {
@@ -540,7 +546,7 @@ export function initProject(projectRoot, options = {}) {
       }
       writeTemplateHashes(realRoot, nextHashes);
       const versionAbs = resolveSafeProjectPath(realRoot, ".trellis/.version", { ensureParents: true, expectKind: "file" });
-      atomicWriteFile(versionAbs, `${V1_TARGET_VERSION}\n`, 0o644);
+      atomicWriteFile(versionAbs, `${targetV1Version()}\n`, 0o644);
       disposeUpdateSnapshot(snapshot);
     } catch (error) {
       rollbackSnapshotOrThrow(snapshot, "1.0 初始化", error);
@@ -549,7 +555,7 @@ export function initProject(projectRoot, options = {}) {
 
   return {
     status: dryRun ? "dry-run" : "initialized",
-    version: V1_TARGET_VERSION,
+    version: targetV1Version(),
     platforms: rendered.platforms,
     addedOrUpdated: addedOrUpdated.sort((a, b) => a.localeCompare(b)),
     deleted: [],
@@ -808,9 +814,10 @@ export function updateProject(projectRoot, options = {}) {
   }
 
   // 计算结果对象（--dry-run 与真实执行统一口径）。
+  const nextVersion = targetV1Version();
   const buildReport = (status) => ({
     status,
-    version: V1_TARGET_VERSION,
+    version: nextVersion,
     migratedFrom: migration.isLegacy ? migration.fromVersion : null,
     platforms: rendered.platforms,
     addedOrUpdated: [...new Set(addedOrUpdated)].sort((a, b) => a.localeCompare(b)),
@@ -932,11 +939,11 @@ export function updateProject(projectRoot, options = {}) {
       if (retirementPlan.nextState) store.writeState(retirementPlan.nextState);
     }
 
-    // Step 4d: 落盘新基线哈希与 1.0.0 版本号。
-    onStep?.("before-finalize", { version: V1_TARGET_VERSION });
+    // Step 4d: 落盘新基线哈希与 1.0 版本号。
+    onStep?.("before-finalize", { version: nextVersion });
     writeTemplateHashes(realRoot, nextHashes);
     const versionAbs = resolveSafeProjectPath(realRoot, ".trellis/.version", { ensureParents: true, expectKind: "file" });
-    atomicWriteFile(versionAbs, `${V1_TARGET_VERSION}\n`, 0o644);
+    atomicWriteFile(versionAbs, `${nextVersion}\n`, 0o644);
 
     disposeUpdateSnapshot(snapshot);
   } catch (error) {

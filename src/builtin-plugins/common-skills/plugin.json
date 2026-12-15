@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "id": "common-skills",
+  "name": "Flower 内置垂直工具 Skill 集合",
+  "version": "1.0.0",
+  "compatibility": {
+    "flower": ">=0.5.0-0 <1.0.0 || >=1.0.0-0 <2.0.0"
+  },
+  "dependencies": {},
+  "capabilities": {
+    "profile": "standard",
+    "required": [
+      "content.skills"
+    ]
+  },
+  "content": {
+    "skills": [
+      {
+        "name": "aliyun-ops",
+        "path": "skills/aliyun-ops",
+        "version": "1.0.0",
+        "description": "统一查询并受控变更阿里云 DMS、SLS、MSE 与 ACK 运维资源"
+      },
+      {
+        "name": "craft-rpa",
+        "path": "skills/craft-rpa",
+        "version": "1.0.0",
+        "description": "录制浏览器流程并生成 RPA 改造参考"
+      },
+      {
+        "name": "craft-slides",
+        "path": "skills/craft-slides",
+        "version": "1.0.0",
+        "description": "用 Slidev 制作并导出演示文稿"
+      },
+      {
+        "name": "humanize-writing",
+        "path": "skills/humanize-writing",
+        "version": "1.0.0",
+        "description": "润色中文文本，去掉 AI 腔"
+      },
+      {
+        "name": "open-idea",
+        "path": "skills/open-idea",
+        "version": "1.0.0",
+        "description": "跨平台打开 IDEA 项目"
+      },
+      {
+        "name": "torrent-analyze",
+        "path": "skills/torrent-analyze",
+        "version": "1.0.0",
+        "description": "解析磁链或种子 hash 并整理信息"
+      }
+    ]
+  }
+}

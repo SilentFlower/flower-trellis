@@ -231,6 +231,7 @@ async function executeSelfUpdate(ctx) {
   completeTelemetryOperation(ctx, "self_update");
   const dirty = gitDirtySummary(ctx.target);
   console.log(`\n🌸 flower-trellis self-update 完成 → ${ctx.target}`);
+  console.log("  · 提示: 如曾通过 0.6.x 全局安装过旧上游包，可按需手动清理: npm uninstall -g @mindfoldhq/trellis");
   printFlowerUpdateResult({
     status: "completed",
     target: ctx.target,
@@ -242,6 +243,6 @@ async function executeSelfUpdate(ctx) {
     post_action: "run_trellis_push_confirmation",
     release_notes: check.releaseNotes || null,
     ai_instruction:
-      "必须先加载并遵循 `trellis-push`,不得用自行 Git 检查或手写计划替代;以本次升级变动为默认候选,展示文件列表和 commit message 后等待确认。",
+      "必须先加载并遵循 `ft-push`（兼容 `trellis-push`）,不得用自行 Git 检查或手写计划替代;以本次升级变动为默认候选,展示文件列表和 commit message 后等待确认。",
   });
 }

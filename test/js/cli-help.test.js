@@ -28,6 +28,12 @@ const HELP_CASES = [
   { args: ["plugin", "--help"], expected: /flower-trellis plugin list/ },
   { args: ["plugin", "add", "--help"], expected: /flower-trellis plugin add/ },
   { args: ["uninstall", "--help"], expected: /flower-trellis uninstall/ },
+  { args: ["hook", "--help"], expected: /flower-trellis hook/ },
+  { args: ["task", "--help"], expected: /flower-trellis task/ },
+  { args: ["spec", "--help"], expected: /flower-trellis spec/ },
+  { args: ["channel", "--help"], expected: /flower-trellis channel/ },
+  { args: ["red-team", "--help"], expected: /flower-trellis red-team/ },
+  { args: ["mem", "--help"], expected: /flower-trellis mem/ },
 ];
 
 test("Flower 一级命令和独立子命令帮助在无效目标上零写入退出", () => {
@@ -65,13 +71,13 @@ test("Flower 一级命令和独立子命令帮助在无效目标上零写入退�
 test("帮助分支位于联网、写盘、交互和子进程入口之前", () => {
   const cases = [
     ["src/commands/init.js", "export async function init", "fs.existsSync(target)"],
-    ["src/commands/update.js", "export async function update", "runWithTrellisIntegrationEnabled("],
+    ["src/commands/update.js", "export async function update", "runV1UpdateCommand("],
     ["src/commands/self-check.js", "export async function selfCheck", "buildSelfCheck("],
     ["src/commands/self-update.js", "export async function selfUpdate", "buildSelfCheck("],
     ["src/commands/update-all.js", "export async function updateAll", "discoverFlowerProjects("],
     ["src/commands/update-check.js", "export async function updateCheck", "assertTrellisProject("],
     ["src/commands/telemetry.js", "export async function telemetry", "printStatus(process.env)"],
-    ["src/commands/uninstall.js", "export async function uninstall", "planSkillGardenUninstall("],
+    ["src/commands/uninstall.js", "export async function uninstall", "runV1UninstallCommand("],
   ];
 
   for (const [file, signature, firstSideEffect] of cases) {

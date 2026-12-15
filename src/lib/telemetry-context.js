@@ -198,6 +198,9 @@ export function readProjectVersions(target) {
   } catch {
     projectTrellis = null;
   }
+  if (!projectFlower && projectTrellis && Number.parseInt(projectTrellis.split(".")[0], 10) >= 1) {
+    projectFlower = projectTrellis;
+  }
   return {
     flower: VERSION_PATTERN.test(String(projectFlower || "")) ? projectFlower : null,
     trellis: VERSION_PATTERN.test(String(projectTrellis || "")) ? projectTrellis : null,

@@ -1,33 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
 import chalk from "chalk";
-import { flowerVersion, trellisVersion } from "./lib/versions.js";
-import { selectVariant } from "./lib/variant.js";
-import { readManifest } from "./lib/manifest.js";
-import { ProjectStore } from "./plugin/state/project-store.js";
-import { runTrellis } from "./lib/trellis-runner.js";
+import { DEFAULT_UPDATE_BACKUP_RETENTION, LEGACY_SKILL_GARDEN_PLUGIN_ID } from "./constants.js";
 import { parseCliArgs } from "./lib/cli-args.js";
-import { installWindowsTerminalInputRecovery, scheduleWindowsTerminalExit } from "./lib/terminal-state.js";
-import { DEFAULT_UPDATE_BACKUP_RETENTION } from "./constants.js";
+import { readManifest } from "./lib/manifest.js";
+import { flowerVersion, trellisVersion } from "./lib/versions.js";
+import { ProjectStore } from "./plugin/state/project-store.js";
 
 /**
- * flower-trellis CLI 主入口。
- *
- * 手动解析 argv(不引入 commander):分离子命令、flower 自有 flag、透传参数。
- * - init / update / uninstall → 走增强逻辑;
- * - 其它子命令 → 兜底透传给 trellis(覆盖现有及未来命令)。
+ * flower-trellis 1.0 CLI 主入口（100% MIT 净室、零上游依赖、零 node-pty）。
  */
 
-/** 项目级 Trellis 开关的顶层命令名;`trellis <子命令>` 保留为兼容别名。 */
-const TRELLIS_CONTROL_COMMANDS = new Set(["status", "enable", "disable"]);
+const CONTROL_COMMANDS = new Set(["status", "enable", "disable"]);
 
-/**
- * 格式化版本行。
- * @param {string} label 版本标签
- * @param {string} version 版本号
- * @param {{indent?: boolean, muted?: boolean}} options 显示选项
- * @returns {string}
- */
 function versionLine(label, version, options = {}) {
   const prefix = options.indent ? "  " : "";
   const labelWidth = options.indent ? 14 : 16;
@@ -36,24 +21,23 @@ function versionLine(label, version, options = {}) {
   return `${prefix}${styledLabel}${version}`;
 }
 
-/** 打印版本:flower-trellis 自身 + 项目版本 + 捆绑的 Trellis。 */
 function printVersion(cwd) {
   console.log(versionLine("flower-trellis", flowerVersion()));
 
   const projectRows = [];
   try {
-    if (fs.existsSync(path.join(cwd, ".trellis", ".version"))) {
-      const { version } = selectVariant(cwd);
-      if (version) projectRows.push([".trellis", version]);
-    }
-    // 新项目优先读取 Plugin lock；旧 manifest 只作为兼容证据。
+    const versionFile = path.join(cwd, ".trellis", ".version");
+    const projectTrellis = fs.existsSync(versionFile) ? fs.readFileSync(versionFile, "utf8").trim() : null;
+    if (projectTrellis) projectRows.push([".trellis", projectTrellis]);
     const lockedSkillGarden = new ProjectStore(cwd).readLock()?.plugins
-      .find(({ id }) => id === "flower/skill-garden");
+      .find(({ id }) => id === LEGACY_SKILL_GARDEN_PLUGIN_ID);
     const mf = readManifest(cwd);
-    const projectFlower = lockedSkillGarden?.version || mf?.flowerVersion;
+    const projectFlower = lockedSkillGarden?.version
+      || mf?.flowerVersion
+      || (projectTrellis && Number.parseInt(projectTrellis.split(".")[0], 10) >= 1 ? projectTrellis : null);
     if (projectFlower) projectRows.unshift(["flower", projectFlower]);
   } catch {
-    // 忽略:版本读取失败不应影响 -v 输出
+    // 版本读取失败不影响 -v 输出。
   }
 
   if (projectRows.length) {
@@ -65,73 +49,42 @@ function printVersion(cwd) {
   }
 
   console.log("");
-  console.log(chalk.gray("bundled"));
+  console.log(chalk.gray("core"));
   console.log(versionLine("trellis", trellisVersion(), { indent: true, muted: true }));
 }
 
 function printHelp() {
-  console.log(`flower-trellis — 一键装/升级 Trellis 并融合 skill-garden 强化包
+  console.log(`flower-trellis (ft) — 轻量高杠杆、100% MIT 净室 AI 工程协作框架
 
 用法:
-  flower-trellis [init] [trellis flags] [flower flags]   安装 + 叠加强化包(默认命令)
-  flower-trellis update [trellis flags] [flower flags]   升级 + 按新版本重新叠加
-  flower-trellis self-check --json [--manual] [--target <dir>]
-                                                        输出启动更新检查 JSON
-  flower-trellis self-update --target <dir> --yes        自更新 + 项目重叠加
-  flower-trellis update-all --root <dir> --target <dir>   批量发现并更新多个项目
-  flower-trellis update-check <get|set|disable|enable|snooze|skip|reset>
-                                                        管理启动更新策略
-  flower-trellis telemetry <status|enable|disable>       管理匿名安装遥测
-  flower-trellis hook <session-start|telemetry>         无 Python 宿主 Hook 运行时
-  flower-trellis task <new|list|current|complete>       极简任务目录与状态管理
-  flower-trellis spec lint                              Spec 活规范确定性健康体检
-  flower-trellis status                                 检查项目级 Trellis 开关状态
-  flower-trellis disable                                项目级关闭 Trellis
-  flower-trellis enable                                 项目级恢复 Trellis
-  flower-trellis plugin                                 交互管理 Plugin、来源与 GitLab 授权
-  flower-trellis uninstall [-y | --dry-run]              卸载 + 清理强化残留
-  flower-trellis <其它命令> [...]                        透传给 trellis(面向未来)
-  flower-trellis <命令> --help                           查看命令级用法与下一步引导
-  flower-trellis -v                                      打印版本
+  ft [init] [--claude] [--codex] [--target <dir>]       初始化 1.0 精简工程框架
+  ft update [--dry-run] [--force] [--target <dir>]      升级项目（自动执行 0.6→1.0 事务迁移）
+  ft uninstall [--dry-run] [--target <dir>]             干净卸载受管资产
+  ft status | enable | disable [--target <dir>]         项目级极简开关
+  ft hook <session-start|telemetry>                     无 Python 宿主 Hook 运行时
+  ft task <new|list|current|complete>                   极简任务目录与状态管理
+  ft spec lint [--json] [--strict]                      Spec 活规范确定性健康体检
+  ft channel <create|spawn|send|wait|status|watch|...>  多 Agent 纯 Node 协作通道
+  ft red-team [--mode design|diff]                      物理只读跨端技术红队审查
+  ft mem <search|recent|note>                           跨会话记忆检索与决策记录
+  ft plugin [add|update|remove|list|verify|...]         可选内置与外部 Plugin 管理
+  ft skill [--target <dir>]                             交互管理内置可选垂直工具技能
+  ft self-check --json [--manual] [--target <dir>]      输出启动更新检查 JSON
+  ft self-update --target <dir> --yes                   自更新 CLI + 同步项目
+  ft update-all --root <dir> --target <dir>             批量发现并更新多个项目
+  ft update-check <get|set|disable|enable|...>          管理启动更新策略
+  ft telemetry <status|enable|disable>                  管理匿名安装遥测
 
-flower 自有 flag:
-  --no-enhance             只跑 trellis,不叠加强化包
-  --enhance-only           跳过 trellis,只叠加(用于已有项目)
-  --skills <a,b,...>       只装指定技能(支持去 trellis- 前缀匹配)
-  --variant <old|0.5|0.6>  强制强化包变体(默认按 .trellis/.version 自动选)
-  --target <dir>           目标目录(默认当前目录)
-  --root <dir>             update-all 扫描目录(可重复)
-  --no-update-check        本次跳过 flower-trellis 新版本检测(等价 FLOWER_NO_UPDATE_CHECK=1)
-  --backup-retention <n>   update 成功后保留最近 n 份升级备份(默认 ${DEFAULT_UPDATE_BACKUP_RETENTION},0=不清理)
-
-启动更新检查:
-  self-check --json [--manual]      稳定输出检查 JSON；manual 只绕过提示节流
-  self-update --yes [--dry-run]     执行或预览全局更新与项目 update
-  update-check set --policy <off|notify|ask|auto> [--interval-hours <n>]
-  update-check snooze [--hours <n>|--days <n>]  延后当前更新提示(默认 7 天)
-  update-check skip|reset           跳过当前提示或清空提示节流状态
-
-命令别名:flower-trellis 可简写为 ftl 或 ft(三者完全等价)。
-项目级开关:status / disable / enable 支持 [--dry-run] [--force] [--target <dir>] [--json];
-旧写法 flower-trellis trellis <status|enable|disable> 继续等价保留。
-init / update 启动时会顺带检测 flower-trellis 自身是否有新版(联网、带超时,失败静默)。
-通用技能管理已整合到 Plugin 管理器的 Flower 内置 Skill Garden 入口；
-原 flower-trellis skill 命令继续保留为高级兼容入口。
-
-平台选择:未指定平台时,交互模式会弹出多选菜单(默认勾 Claude Code + Codex);
-也可直接传 --claude / --codex / --cursor / --devin / --zcode / --trae /
---omp / --grok / --kimi / --snow 等指定,
-或用 -y 跳过菜单(默认 codex + claude)。--windsurf 仍作为 Devin 的旧别名透传。
-其余 flag 原样透传给 trellis(如 -u <name> -f --registry --template 等)。`);
+通用选项:
+  --target <dir>              指定目标项目目录（默认当前目录）
+  --backup-retention <n>      保留最近 n 份升级备份(默认 ${DEFAULT_UPDATE_BACKUP_RETENTION},0=不清理)
+  --no-update-check           跳过版本检查
+  -v, --version               显示版本号
+  -h, --help                  显示帮助`);
 }
 
 async function main() {
-  // 新进程先修复旧版或异常退出遗留的 ConPTY 输入模式，退出时再兜底恢复一次。
-  installWindowsTerminalInputRecovery();
-
   const argv = process.argv.slice(2);
-
-  // 顶层 -v / -h 仅在作为首个参数时拦截；Flower 子命令各自处理帮助，其它命令透传 Trellis。
   if (argv[0] === "-v" || argv[0] === "--version") {
     printVersion(process.cwd());
     return;
@@ -141,11 +94,27 @@ async function main() {
     return;
   }
 
+  // 1.0 原生子命令直接消费原始 argv.slice(1)，避免 --force/--target 等被旧 parseCliArgs 干扰。
+  if (argv[0] === "channel") {
+    const { channel } = await import("./commands/channel.js");
+    await channel(argv.slice(1));
+    return;
+  }
+  if (argv[0] === "red-team") {
+    const { redTeam } = await import("./commands/red-team.js");
+    await redTeam(argv.slice(1));
+    return;
+  }
+  if (argv[0] === "mem") {
+    const { mem } = await import("./commands/mem.js");
+    await mem(argv.slice(1));
+    return;
+  }
+
   const { command, ctx } = parseCliArgs(argv);
-  const cmd = command || "init"; // 裸跑等同 init
+  const cmd = command || "init";
   process.on("SIGINT", () => process.exit(130));
 
-  // 互斥校验
   if (ctx.enhanceOnly && !ctx.enhance) {
     console.error("❌ --enhance-only 与 --no-enhance 互斥");
     process.exit(2);
@@ -158,6 +127,28 @@ async function main() {
     } else if (cmd === "update") {
       const { update } = await import("./commands/update.js");
       await update(ctx);
+    } else if (cmd === "uninstall") {
+      const { uninstall } = await import("./commands/uninstall.js");
+      await uninstall(ctx);
+    } else if (cmd === "trellis" || CONTROL_COMMANDS.has(cmd)) {
+      const { trellis } = await import("./commands/trellis.js");
+      const controlCtx = cmd === "trellis"
+        ? ctx
+        : { ...ctx, passthrough: [cmd, ...ctx.passthrough] };
+      const code = await trellis(controlCtx);
+      if (code !== 0) process.exitCode = code;
+    } else if (cmd === "hook") {
+      const { hook } = await import("./commands/hook.js");
+      const code = await hook(ctx);
+      if (code !== 0) process.exitCode = code;
+    } else if (cmd === "task") {
+      const { task } = await import("./commands/task.js");
+      const code = await task(ctx);
+      if (code !== 0) process.exitCode = code;
+    } else if (cmd === "spec") {
+      const { spec } = await import("./commands/spec.js");
+      const code = await spec(ctx);
+      if (code !== 0) process.exitCode = code;
     } else if (cmd === "self-check") {
       const { selfCheck } = await import("./commands/self-check.js");
       await selfCheck(ctx);
@@ -174,26 +165,6 @@ async function main() {
     } else if (cmd === "telemetry") {
       const { telemetry } = await import("./commands/telemetry.js");
       await telemetry(ctx);
-    } else if (cmd === "hook") {
-      const { hook } = await import("./commands/hook.js");
-      const code = await hook(ctx);
-      if (code !== 0) process.exitCode = code;
-    } else if (cmd === "task") {
-      const { task } = await import("./commands/task.js");
-      const code = await task(ctx);
-      if (code !== 0) process.exitCode = code;
-    } else if (cmd === "spec") {
-      const { spec } = await import("./commands/spec.js");
-      const code = await spec(ctx);
-      if (code !== 0) process.exitCode = code;
-    } else if (cmd === "trellis" || TRELLIS_CONTROL_COMMANDS.has(cmd)) {
-      const { trellis } = await import("./commands/trellis.js");
-      // 顶层 status/enable/disable 与 `trellis <子命令>` 等价:把子命令补回透传参数首位。
-      const controlCtx = cmd === "trellis"
-        ? ctx
-        : { ...ctx, passthrough: [cmd, ...ctx.passthrough] };
-      const code = await trellis(controlCtx);
-      if (code !== 0) process.exitCode = code;
     } else if (cmd === "skill") {
       const { skill } = await import("./commands/skill.js");
       await skill(ctx);
@@ -202,24 +173,11 @@ async function main() {
       const code = await plugin(ctx);
       if (code !== 0) process.exitCode = code;
     } else if (cmd === "worktree") {
-      // 上游 trellis 0.6 无 worktree 命令；拦截旧调用并给出明确迁移引导，不写盘也不透传报未知命令。
-      console.error(
-        "flower-trellis worktree 已下线：请直接使用原生 git worktree 或 Claude/Codex 宿主内置 worktree。",
-      );
+      console.error("flower-trellis worktree 已下线：请直接使用原生 git worktree 或 Claude/Codex 宿主内置 worktree。");
       process.exitCode = 1;
-    } else if (cmd === "uninstall") {
-      const { uninstall } = await import("./commands/uninstall.js");
-      await uninstall(ctx);
     } else {
-      // 兜底透传:flower-trellis <其它命令> → trellis <其它命令>
-      const code = await runTrellis([cmd, ...ctx.passthrough], ctx.target);
-      process.exit(code);
-    }
-    // 非交互完成不会经过退出菜单；必须等编排、计时和遥测收尾后再释放 Windows CLI。
-    if (process.platform === "win32" && (cmd === "init" || cmd === "update")) {
-      // Windows 管道写入是异步的，显式退出前等两个输出流排空，避免截断完成行和计时。
-      await Promise.all([process.stdout, process.stderr].map((stream) => new Promise((resolve) => stream.write("", resolve))));
-      scheduleWindowsTerminalExit({ exitCode: process.exitCode ?? 0 });
+      console.error(`❌ 未知命令:${cmd}（运行 ft --help 查看可用命令）`);
+      process.exitCode = 1;
     }
   } catch (err) {
     console.error(`❌ ${err.message}`);

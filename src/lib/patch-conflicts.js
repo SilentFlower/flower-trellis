@@ -1,7 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolvePatchCatalogPolicy } from "./patch-engine.js";
-import { materializeTrellisPythonText } from "./trellis-python-command.js";
+
+function materializePythonText(value, command) {
+  if (!command || command === "python3" || typeof value !== "string") return value;
+  return value.replace(/\bpython3\b/g, command);
+}
 
 const SEVERITIES = new Set(["error", "warning", "info"]);
 const ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -165,12 +169,12 @@ function materializeConflictAssertions(conflicts, command) {
       assertion: rule.assertion.type === "max-occurrences"
         ? {
           ...rule.assertion,
-          value: materializeTrellisPythonText(rule.assertion.value, command),
+          value: materializePythonText(rule.assertion.value, command),
         }
         : {
           ...rule.assertion,
           values: rule.assertion.values.map((value) =>
-            materializeTrellisPythonText(value, command)
+            materializePythonText(value, command)
           ),
         },
     })),

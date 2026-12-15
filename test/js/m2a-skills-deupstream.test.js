@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { renderV1Templates } from "../../src/core/sync/templates.js";
+import {
+  installCommonSkills,
+  listSkillCatalog,
+  removeCommonSkills,
+  syncInstalledCommonSkills,
+} from "../../src/lib/skill-catalog.js";
+import { flowerVersion } from "../../src/lib/versions.js";
+import { materializeLegacy0614Fixture } from "../helpers/migration-0614-fixture.js";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const CLI = path.join(ROOT, "bin", "flower-trellis.js");
+
+function makeTempDir(t, prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function runCli(args, options = {}) {
+  return spawnSync(process.execPath, [CLI, ...args], {
+    cwd: options.cwd || ROOT,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      FLOWER_NO_TELEMETRY: "1",
+      FLOWER_NO_UPDATE_CHECK: "1",
+      ...(options.env || {}),
+    },
+    timeout: 30_000,
+  });
+}
+
+test("M2a 14 个核心 ft-* Skill 预算、触发词与零 .trellis/scripts/ 渲染验证", () => {
+  const rendered = renderV1Templates({ platforms: ["claude", "codex"] });
+  assert.equal(
+    [...rendered.files.keys()].some((p) => p.startsWith(".trellis/scripts/")),
+    false,
+    "1.0 绝不能渲染任何 .trellis/scripts/ 文件",
+  );
+  assert.ok(rendered.files.has(".claude/skills/ft-red-team/SKILL.md"));
+  assert.ok(rendered.files.has(".agents/skills/ft-red-team/SKILL.md"));
+  assert.ok(rendered.files.has(".claude/skills/ft-visualize/templates/template.html"));
+  assert.ok(rendered.files.has(".agents/skills/ft-visualize/templates/template.html"));
+
+  const ftPush = rendered.files.get(".claude/skills/ft-push/SKILL.md").toString("utf8");
+  assert.match(ftPush, /trellis-push/, "ft-push 必须保留 trellis-push 触发词承接 0.6.14 首次升级");
+
+  const ftRedTeam = rendered.files.get(".claude/skills/ft-red-team/SKILL.md").toString("utf8");
+  assert.match(ftRedTeam, /2 轮/, "ft-red-team 必须声明最多 2 轮硬停损分诊");
+  assert.match(ftRedTeam, /--context/, "ft-red-team 必须指导第 2 轮透传驳回摘要");
+  assert.match(ftRedTeam, /P2 \[BLOAT\]/, "ft-red-team 必须包含对冗余膨胀的优先删简分诊");
+
+  const redTeamAgent = rendered.files.get(".trellis/agents/red-team.md").toString("utf8");
+  assert.match(redTeamAgent, /Proportionality & anti-bloat/, "red-team.md 必须包含反过度防御与反膨胀支柱");
+  assert.match(redTeamAgent, /Simplification:/, "red-team.md 必须定义冗余/膨胀发现的 Bloat/Simplification 输出格式");
+});
+
+test("M2a 6 个 common 垂直工具经主仓内置目录安装、迁移（aliyun-dms-query → aliyun-ops）与 BuiltinSourceProvider 发现", (t) => {
+  const target = makeTempDir(t, "flower-m2a-common-");
+  fs.mkdirSync(path.join(target, ".claude", "skills", "aliyun-dms-query"), { recursive: true });
+  fs.writeFileSync(path.join(target, ".claude", "skills", "aliyun-dms-query", "SKILL.md"), "# Old DMS\n", "utf8");
+  fs.mkdirSync(path.join(target, ".agents", "skills", "aliyun-sls-query"), { recursive: true });
+  fs.writeFileSync(path.join(target, ".agents", "skills", "aliyun-sls-query", "SKILL.md"), "# Old SLS\n", "utf8");
+
+  // 1. skill-catalog 直接读取 src/builtin-plugins/common-skills/skill-migrations.json 完成旧名迁移
+  const synced = syncInstalledCommonSkills(target);
+  assert.ok(synced.refreshed.includes("aliyun-ops"));
+  assert.ok(fs.existsSync(path.join(target, ".claude/skills/aliyun-ops/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(target, ".agents/skills/aliyun-ops/SKILL.md")));
+  assert.equal(fs.existsSync(path.join(target, ".claude/skills/aliyun-dms-query")), false);
+  assert.equal(fs.existsSync(path.join(target, ".agents/skills/aliyun-sls-query")), false);
+
+  // 2. install / list / remove 闭环
+  const installed = installCommonSkills(target, ["humanize-writing"]);
+  assert.deepEqual(installed.installed, ["humanize-writing"]);
+  const catalog = listSkillCatalog(target);
+  assert.equal(catalog.commonSkills.length, 6);
+  assert.equal(catalog.commonSkills.find((s) => s.name === "humanize-writing")?.installed, true);
+  const removed = removeCommonSkills(target, null, ["humanize-writing"]);
+  assert.ok(removed.removed.length >= 2);
+
+  // 3. BuiltinSourceProvider 真实 CLI 安装 flower/common-skills 与 flower/java-maven
+  const pluginProj = makeTempDir(t, "flower-m2a-builtin-plugin-");
+  const initRes = runCli(["init", "--target", pluginProj, "-y", "--json"]);
+  assert.equal(initRes.status, 0, initRes.stderr);
+
+  const addCommon = runCli(["plugin", "add", "flower/common-skills", "--target", pluginProj, "--platform", "claude", "--json"]);
+  assert.equal(addCommon.status, 0, `${addCommon.stdout}\n${addCommon.stderr}`);
+  assert.ok(fs.existsSync(path.join(pluginProj, ".claude/skills/aliyun-ops/SKILL.md")));
+
+  const addMaven = runCli(["plugin", "add", "flower/java-maven", "--target", pluginProj, "--platform", "claude", "--json"]);
+  assert.equal(addMaven.status, 0, `${addMaven.stdout}\n${addMaven.stderr}`);
+  assert.ok(fs.existsSync(path.join(pluginProj, ".claude/skills/java-maven/SKILL.md")));
+});
+
+test("M2a 默认无开关 CLI 端到端：init、--enhance-only 零核心写入、0.6.14→1.0 迁移与纯 Node CI 双门禁", (t) => {
+  // 1. 全新项目 init（无 FLOWER_V1_SYNC 环境变量）+ self-check 识别为 known + up_to_date
+  const fresh = makeTempDir(t, "flower-m2a-fresh-");
+  const initRes = runCli(["init", "--target", fresh, "-y", "--json"]);
+  assert.equal(initRes.status, 0, initRes.stderr);
+  const initJson = JSON.parse(initRes.stdout);
+  assert.equal(initJson.version, flowerVersion());
+  assert.ok(fs.existsSync(path.join(fresh, ".claude/skills/ft-spec/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(fresh, ".agents/skills/ft-red-team/SKILL.md")));
+  assert.equal(fs.existsSync(path.join(fresh, ".trellis/scripts")), false);
+
+  const sc = runCli(["self-check", "--json", "--target", fresh], { env: { FLOWER_NO_NETWORK: "1" } });
+  assert.equal(sc.status, 0, sc.stderr);
+  const scJson = JSON.parse(sc.stdout);
+  assert.equal(scJson.project.flowerVersion, flowerVersion());
+  assert.equal(scJson.project.flowerVersionStatus, "known");
+
+  // 2. 0.6.14 项目仅含 flower/skill-garden 锁项时，`--enhance-only --dry-run` 返回 0 且绝不触发核心迁移
+  const legacyEnhanceOnly = makeTempDir(t, "flower-m2a-enhance-only-");
+  materializeLegacy0614Fixture(legacyEnhanceOnly);
+  // 移除离线 fixture 中的虚拟 github 插件，保留已退役的 flower/skill-garden 锁项验证跳过不报错。
+  for (const rel of [".flower/plugins.json", ".flower/plugin-lock.json", ".flower/state.json"]) {
+    const abs = path.join(legacyEnhanceOnly, rel);
+    const data = JSON.parse(fs.readFileSync(abs, "utf8"));
+    if (Array.isArray(data.plugins)) data.plugins = data.plugins.filter((p) => p.id === "flower/skill-garden");
+    if (Array.isArray(data.roots)) data.roots = data.roots.filter((id) => id === "flower/skill-garden");
+    fs.writeFileSync(abs, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+  }
+  const enhOnlyRes = runCli(["update", "--target", legacyEnhanceOnly, "--enhance-only", "--dry-run"]);
+  assert.equal(enhOnlyRes.status, 0, enhOnlyRes.stderr);
+  assert.equal(
+    fs.readFileSync(path.join(legacyEnhanceOnly, ".trellis/.version"), "utf8").trim(),
+    "0.6.14",
+    "--enhance-only 绝不能触发核心迁移改写版本号",
+  );
+
+  // 2b. `ft update` 绝不覆盖用户改过的内置垂直工具 aliyun-ops，且会无损迁移旧名 aliyun-dms-query
+  const customAliyun = "# User Customized aliyun-ops\n";
+  fs.writeFileSync(path.join(legacyEnhanceOnly, ".claude/skills/aliyun-ops/SKILL.md"), customAliyun, "utf8");
+  fs.rmSync(path.join(legacyEnhanceOnly, ".agents/skills/aliyun-ops"), { recursive: true, force: true });
+  fs.mkdirSync(path.join(legacyEnhanceOnly, ".agents/skills/aliyun-dms-query"), { recursive: true });
+  fs.writeFileSync(path.join(legacyEnhanceOnly, ".agents/skills/aliyun-dms-query/SKILL.md"), "# Old DMS\n", "utf8");
+  const upRes = runCli(["update", "--target", legacyEnhanceOnly, "--force", "--json"]);
+  assert.equal(upRes.status, 0, upRes.stderr);
+  assert.equal(
+    fs.readFileSync(path.join(legacyEnhanceOnly, ".claude/skills/aliyun-ops/SKILL.md"), "utf8"),
+    customAliyun,
+    "升级绝不能覆盖用户修改过的 aliyun-ops/SKILL.md",
+  );
+  assert.ok(fs.existsSync(path.join(legacyEnhanceOnly, ".agents/skills/aliyun-ops/SKILL.md")), "旧名 aliyun-dms-query 应无损迁移为 aliyun-ops");
+  assert.equal(fs.existsSync(path.join(legacyEnhanceOnly, ".agents/skills/aliyun-dms-query")), false);
+
+  // 3. 1.0 纯 Node CI 双门禁（零 AGPL/零上游 + 体积预算）
+  const lic = spawnSync(process.execPath, [path.join(ROOT, "scripts", "check-v1-licenses.mjs")], { encoding: "utf8" });
+  assert.equal(lic.status, 0, lic.stderr || lic.stdout);
+  const bud = spawnSync(process.execPath, [path.join(ROOT, "scripts", "check-v1-budget.mjs")], { encoding: "utf8" });
+  assert.equal(bud.status, 0, bud.stderr || bud.stdout);
+});

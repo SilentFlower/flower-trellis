@@ -3,14 +3,13 @@ import path from "node:path";
 import readline from "node:readline";
 import chalk from "chalk";
 import semver from "semver";
-import {
-  SKILL_GARDEN_PLUGIN_ID,
-  SkillGardenBuiltinProvider,
-} from "../builtin-plugins/skill-garden/provider.js";
+import { LEGACY_SKILL_GARDEN_PLUGIN_ID as SKILL_GARDEN_PLUGIN_ID } from "../constants.js";
+import { BUILTIN_PLUGINS_ROOT } from "../lib/paths.js";
 import { readLegacyManifestStatus } from "../lib/manifest.js";
 import { summarizeSkillDescription } from "../lib/skill-catalog.js";
 import { flowerVersion } from "../lib/versions.js";
 import { createCredentialStore } from "../plugin/auth/keyring-credential-store.js";
+import { BuiltinSourceProvider } from "../plugin/sources/builtin-provider.js";
 import {
   detectPluginPlatforms,
   listPluginPlatforms,
@@ -856,17 +855,19 @@ function invalidateDiscovery(state) {
  * @returns {object[]} 内置 entry
  */
 function buildBuiltinDiscoverEntries(context) {
-  if (!fs.existsSync(path.join(context.ctx.target, ".trellis"))) {
-    return [{ kind: "builtin", id: SKILL_GARDEN_PLUGIN_ID, version: flowerVersion() }];
+  const builtinIds = ["flower/common-skills", "flower/java-maven", "flower/flower-plugin-author"];
+  const entries = [];
+  for (const id of builtinIds) {
+    try {
+      const candidate = context.skillGardenProvider?.listCandidates?.(id)?.[0];
+      if (candidate) {
+        entries.push({ kind: "builtin", id: candidate.id, version: candidate.version });
+      }
+    } catch (error) {
+      recordIssue(context.state, `内置 Plugin ${id} 加载失败`, error);
+    }
   }
-  try {
-    const candidate = context.skillGardenProvider.listCandidates(SKILL_GARDEN_PLUGIN_ID)[0];
-    if (!candidate) return [];
-    return [{ kind: "builtin", id: candidate.id, version: candidate.version }];
-  } catch (error) {
-    recordIssue(context.state, "Skill Garden 内置入口加载失败", error);
-    return [];
-  }
+  return entries;
 }
 
 /**
@@ -1949,10 +1950,9 @@ export async function runPluginInteractive(ctx, options) {
   if (typeof prompts.manager !== "function") throw new TypeError("Plugin 交互管理器缺少 manager prompt");
   const store = options.store || new ProjectStore(ctx.target);
   const sourceStore = options.sourceStore || new UserSourceStore(options.sourceStoreOptions);
-  const skillGardenProvider = options.skillGardenProvider || new SkillGardenBuiltinProvider({
-    projectRoot: ctx.target,
-    previousState: store.readState(),
-    lockedPlugin: store.readLock()?.plugins.find(({ id }) => id === SKILL_GARDEN_PLUGIN_ID) || null,
+  const skillGardenProvider = options.skillGardenProvider || new BuiltinSourceProvider({
+    id: "flower",
+    root: BUILTIN_PLUGINS_ROOT,
   });
   const credentialBundle = options.credentialBundle || await createCredentialStore(options.credentialStoreOptions);
   const remoteRuntime = options.remoteRuntime || await import("./plugin-remote.js");

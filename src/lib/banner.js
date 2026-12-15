@@ -19,7 +19,7 @@ export function printBanner(developer) {
   }
   console.log("\n" + chalk.hex("#ff6fb5")(art));
   console.log(
-    chalk.gray("  一键装 Trellis 工程框架,并融合 skill-garden 强化包\n"),
+    chalk.gray("  轻量高杠杆、100% MIT 净室 AI 工程协作框架\n"),
   );
   if (developer) {
     console.log(

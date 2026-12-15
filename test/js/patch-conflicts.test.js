@@ -1,4 +1,3 @@
-import { execPythonSync } from "../../scripts/python-runtime.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -13,10 +12,6 @@ import {
   loadPatchPolicies,
   loadPatchPolicy,
 } from "../../src/lib/patch-conflicts.js";
-import {
-  disposePinnedPatchFixture,
-  preparePinnedPatchFixture,
-} from "../../src/lib/patch-fixture.js";
 
 const compatibility = {
   schemaVersion: 1,
@@ -331,89 +326,6 @@ test("多 catalog policy 可复用 rule/operation 本地 ID 并以 qualified ide
   assert.equal(report.summary.info, 1);
 });
 
-test("Phase 正向断言不能被其它段落中的裸 Skill 指针误满足", () => {
-  const root = path.resolve("vendor/skill-garden/.trellis/0.6/overrides");
-  const { conflicts } = loadPatchPolicy(root);
-  const rules = conflicts.rules.filter((rule) =>
-    ["workflow-required-route-pointer", "workflow-required-finish-pointers"].includes(rule.id)
-  );
-  const operations = [
-    "workflow-phase-2-implement",
-    "workflow-phase-2-check",
-    "workflow-phase-3-update-spec",
-    "workflow-phase-3-commit",
-  ];
-  const result = evaluatePatchConflicts({
-    files: [{
-      target: ".trellis/workflow.md",
-      next: [
-        "`trellis-route(target=implement)`",
-        "`trellis-route(target=check)`",
-        "`trellis-update-spec`",
-        "`trellis-push`",
-      ].join("\n"),
-      operations,
-    }],
-    results: [],
-    catalogOperations: operations.map((id) => ({
-      id,
-      targets: [".trellis/workflow.md"],
-    })),
-  }, { schemaVersion: 1, rules });
-
-  assert.deepEqual(
-    result.diagnostics.map((item) => item.id),
-    ["workflow-required-route-pointer", "workflow-required-finish-pointers"],
-  );
-});
-
-test("Flower 冲突策略会阻断 Codex 配置与 Hook 的路由语义回归", () => {
-  const fixture = preparePinnedPatchFixture();
-  try {
-    const replacements = new Map([
-      [
-        ".trellis/config.yaml",
-        [
-          "codex:\n  dispatch_mode: auto",
-          "codex:\n  dispatch_mode: sub-agent",
-        ],
-      ],
-      [
-        ".codex/hooks/inject-workflow-state.py",
-        ["It is not a route decision.", "It is the route decision."],
-      ],
-    ]);
-    const changedTargets = new Set();
-    const plan = {
-      ...fixture.plan,
-      files: fixture.plan.files.map((file) => {
-        const replacement = replacements.get(file.target);
-        if (!replacement) return file;
-        const [expected, drifted] = replacement;
-        assert.match(file.next, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-        changedTargets.add(file.target);
-        return { ...file, next: file.next.replace(expected, drifted) };
-      }),
-    };
-    assert.deepEqual([...changedTargets].sort(), [...replacements.keys()].sort());
-
-    const report = buildPatchConflictReport({
-      version: fixture.version,
-      plan,
-      policies: fixture.policies,
-    });
-    const errors = report.diagnostics
-      .filter((item) => item.severity === "error")
-      .map((item) => item.qualifiedId);
-    assert.deepEqual(errors, [
-      "flower/codex-config-required-route-capability-semantics",
-      "flower/codex-hook-required-route-capability-semantics",
-    ]);
-  } finally {
-    disposePinnedPatchFixture(fixture.target);
-  }
-});
-
 test("diagnostic formatter 输出规则、目标、原因和证据", () => {
   assert.equal(
     formatPatchDiagnostic({
@@ -425,20 +337,4 @@ test("diagnostic formatter 输出规则、目标、原因和证据", () => {
     }),
     "Patch 警告:untested-upstream@.trellis/.version(未登记;证据:0.6.6)",
   );
-});
-
-test("JS/Python 对共享 fixture 返回完全相同的结构化报告", () => {
-  const fixturePath = path.resolve("test/fixtures/patch-conflicts/parity.json");
-  const fixture = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
-  const jsReport = buildPatchConflictReport({
-    version: fixture.version,
-    plan: fixture.plan,
-    policy: fixture.policy,
-  });
-  const pythonReport = JSON.parse(execPythonSync(["test/python/patch_conflict_report_helper.py", fixturePath],
-    { encoding: "utf8" },
-  ));
-
-  assert.deepEqual(pythonReport, jsReport);
-  assert.deepEqual(jsReport.summary, { errors: 1, warnings: 2, info: 1 });
 });

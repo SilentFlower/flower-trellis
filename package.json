@@ -1,7 +1,7 @@
 {
   "name": "flower-trellis",
-  "version": "0.6.14",
-  "description": "一键安装/升级 Trellis 并自动融合 skill-garden 强化包(默认 Claude + agents)",
+  "version": "1.0.0-alpha.1",
+  "description": "100% MIT 净室 AI 工程协作框架（零上游、零原生编译、核心零 Python）",
   "type": "module",
   "bin": {
     "flower-trellis": "./bin/flower-trellis.js",
@@ -14,11 +14,9 @@
   "dependencies": {
     "@inquirer/core": "^11.2.1",
     "@inquirer/prompts": "^8.5.2",
-    "@mindfoldhq/trellis": "0.6.14",
     "ajv": "^8.20.0",
     "chalk": "^5.6.2",
     "figlet": "^1.11.0",
-    "node-pty": "^1.1.0",
     "semver": "^7.8.5",
     "smol-toml": "1.9.1",
     "tar": "^7.5.22"
@@ -28,23 +26,17 @@
     "src",
     "!src/**/__pycache__",
     "!src/**/*.pyc",
-    "!src/lib/patch-fixture.js",
-    "enhancements",
-    "!enhancements/**/__pycache__",
-    "!enhancements/**/*.pyc",
-    "scripts/sync-global-trellis.mjs",
+    "templates",
     "README.md"
   ],
   "scripts": {
-    "test": "node scripts/run-js-tests.mjs && node scripts/run-python-tests.mjs && node scripts/check-patch-conflicts.mjs && npm run patch:targets:check && node scripts/check-ai-context-budget.mjs && node scripts/check-output-templates.mjs",
-    "sync": "node scripts/sync-enhancements.mjs",
-    "patch:targets": "node scripts/run-skill-garden-compiled-targets.mjs",
-    "patch:targets:check": "node scripts/run-skill-garden-compiled-targets.mjs --check",
-    "postinstall": "node scripts/sync-global-trellis.mjs",
-    "prepublishOnly": "node scripts/sync-enhancements.mjs",
-    "release": "node scripts/check-snapshot.mjs && commit-and-tag-version",
+    "test": "node scripts/run-js-tests.mjs && node scripts/check-v1-licenses.mjs && node scripts/check-v1-budget.mjs",
+    "check:licenses": "node scripts/check-v1-licenses.mjs",
+    "check:budget": "node scripts/check-v1-budget.mjs",
+    "prepublishOnly": "npm run check:licenses && npm run check:budget",
+    "release": "npm run check:licenses && npm run check:budget && commit-and-tag-version",
     "release:dry": "commit-and-tag-version --dry-run",
-    "release:stable": "node scripts/check-snapshot.mjs && commit-and-tag-version --config .versionrc.stable.cjs",
+    "release:stable": "npm run check:licenses && npm run check:budget && commit-and-tag-version --config .versionrc.stable.cjs",
     "release:stable:dry": "commit-and-tag-version --config .versionrc.stable.cjs --dry-run"
   },
   "commit-and-tag-version": {

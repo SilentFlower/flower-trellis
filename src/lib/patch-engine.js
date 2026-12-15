@@ -2,9 +2,17 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { preserveFirstBackup } from "./backup.js";
-import { shouldInstallName } from "./skill-filter.js";
-import { materializeTrellisPythonText } from "./trellis-python-command.js";
 import { isVolatileTreeArtifact } from "../plugin/integrity/canonical-tree.js";
+
+function shouldInstallName(name, skills, aliases = []) {
+  if (!Array.isArray(skills) || skills.length === 0) return true;
+  return skills.includes(name) || aliases.some((alias) => skills.includes(alias));
+}
+
+function materializePythonText(value, command) {
+  if (!command || command === "python3" || typeof value !== "string") return value;
+  return value.replace(/\bpython3\b/g, command);
+}
 
 const PATCH_SCHEMA_VERSION = 2;
 const BUNDLE_SCHEMA_VERSION = 1;
@@ -880,7 +888,7 @@ function resolveCatalogPythonCommand(catalog) {
 function materializeOperationPythonCommand(operation, command) {
   if (!command) return operation;
   const selectorText = typeof operation.selectorText === "string"
-    ? materializeTrellisPythonText(operation.selectorText, command)
+    ? materializePythonText(operation.selectorText, command)
     : operation.selectorText;
   return {
     ...operation,
@@ -890,10 +898,10 @@ function materializeOperationPythonCommand(operation, command) {
     },
     selectorText,
     content: typeof operation.content === "string"
-      ? materializeTrellisPythonText(operation.content, command)
+      ? materializePythonText(operation.content, command)
       : operation.content,
     baselines: operation.baselines.map((baseline) =>
-      materializeTrellisPythonText(baseline, command)
+      materializePythonText(baseline, command)
     ),
   };
 }

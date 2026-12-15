@@ -42,6 +42,7 @@ function createTarget(t) {
 
 test("项目版本缺失时返回 unknown，远端同版不能作为项目安装证明", async (t) => {
   const target = createTarget(t);
+  fs.unlinkSync(path.join(target, ".trellis/.version"));
   fs.unlinkSync(path.join(target, ".trellis/.flower-manifest.json"));
   const result = await buildSelfCheck(target, {
     writeCache: false, forceRemote: true,
@@ -60,6 +61,7 @@ test("项目版本缺失时返回 unknown，远端同版不能作为项目安装
 test("版本缺失不吞掉远端更新或离线状态，缓存仍重算本地证据", async (t) => {
   const target = createTarget(t);
   writeUpdateCheck(target, { lastCheckedAt: new Date().toISOString(), lastRemote: { latest: flowerVersion(), beta: null }, lastStatus: "up_to_date" });
+  fs.unlinkSync(path.join(target, ".trellis/.version"));
   fs.unlinkSync(path.join(target, ".trellis/.flower-manifest.json"));
   const cached = await buildSelfCheck(target, { writeCache: false, fetchMetadata: async () => assert.fail("不应联网") });
   assert.equal(cached.status, "project_unknown");

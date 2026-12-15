@@ -1,21 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { copyPath, ensureDir, listDirs, rmrf } from "./fs-utils.js";
-import {
-  isEnhancementSkillInstalled,
-  listEnhancementSkillNames,
-  resolveEnhancementSnapshot,
-} from "./enhancement-catalog.js";
-import { ENHANCEMENTS_ROOT } from "./paths.js";
+import { COMMON_SKILLS_ROOT, TEMPLATES_ROOT } from "./paths.js";
 
 const COMMON_SKILL_DIRS = [
   {
-    source: ".common/.codex/skills",
     target: ".agents/skills",
     platformDirs: [".codex", ".agents"],
   },
   {
-    source: ".common/.claude/skills",
     target: ".claude/skills",
     platformDirs: [".claude"],
   },
@@ -23,7 +16,6 @@ const COMMON_SKILL_DIRS = [
 
 const LEGACY_COMMON_SKILL_DIRS = [
   {
-    source: ".common/.codex/skills",
     target: ".codex/skills",
     canonicalTarget: ".agents/skills",
   },
@@ -162,49 +154,38 @@ function readSkillMetadata(file, fallbackName) {
   }
 }
 
-/**
- * 判断通用技能快照是否存在。
- *
- * @returns {boolean} 是否存在随包 common 快照
- */
-function hasCommonSnapshot() {
-  return fs.existsSync(path.join(ENHANCEMENTS_ROOT, "common", ".common"));
+function commonSkillSourceDir(name) {
+  return path.join(COMMON_SKILLS_ROOT, "skills", name);
 }
 
 /**
- * 列出当前通用技能快照里的 skill 名称。
+ * 判断通用技能目录是否存在。
+ *
+ * @returns {boolean} 是否存在内置通用技能目录
+ */
+function hasCommonSnapshot() {
+  return fs.existsSync(path.join(COMMON_SKILLS_ROOT, "skills"));
+}
+
+/**
+ * 列出内置通用技能名称。
  *
  * @returns {string[]} 通用技能名称
  */
 function listCommonSnapshotNames() {
   if (!hasCommonSnapshot()) return [];
-  const names = new Set();
-  for (const dir of COMMON_SKILL_DIRS) {
-    for (const name of listDirs(path.join(ENHANCEMENTS_ROOT, "common", dir.source))) {
-      names.add(name);
-    }
-  }
-  return [...names].sort((a, b) => a.localeCompare(b));
+  return listDirs(path.join(COMMON_SKILLS_ROOT, "skills")).sort((a, b) => a.localeCompare(b));
 }
 
 /**
  * 汇总 common skill 的 canonical 与历史目标映射。
  *
- * 历史 `.codex/skills` 仍用于识别和卸载；安装与更新统一迁往
- * `.agents/skills`，避免同一技能留下双副本。
- *
- * @returns {Array<{source:string,target:string,canonicalTarget?:string}>} common skill 目标映射
+ * @returns {Array<{target:string,canonicalTarget?:string}>} common skill 目标映射
  */
 function allCommonSkillDirs() {
   return [...COMMON_SKILL_DIRS, ...LEGACY_COMMON_SKILL_DIRS];
 }
 
-/**
- * 判断 manifest 中的 skill 名称能否安全拼接到固定目标目录。
- *
- * @param {unknown} name 待校验名称
- * @returns {name is string} 是否为单一路径段
- */
 function isSafeSkillName(name) {
   return typeof name === "string" &&
     name.length > 0 &&
@@ -214,43 +195,21 @@ function isSafeSkillName(name) {
     !name.includes("\\");
 }
 
-/**
- * 读取随包 manifest 中累计的已移除 common skill 名称。
- *
- * manifest 属于发布快照元数据，读取失败时按空列表降级，不能阻断其它强化更新。
- *
- * @returns {string[]} 排序去重后的 tombstone 名称
- */
 function listRemovedCommonSkillNames() {
-  try {
-    const manifest = JSON.parse(
-      fs.readFileSync(path.join(ENHANCEMENTS_ROOT, "MANIFEST.json"), "utf8"),
-    );
-    const names = Array.isArray(manifest?.common?.removedSkills)
-      ? manifest.common.removedSkills
-      : [];
-    return [...new Set(names.filter(isSafeSkillName))].sort((a, b) =>
-      a.localeCompare(b)
-    );
-  } catch {
-    return [];
-  }
+  return [];
 }
 
 /**
- * 读取并校验随包 manifest 中的 common skill 迁移状态。
- *
- * 未声明迁移的旧 manifest 视为合法空映射；只要显式声明存在但
- * 校验失败，就返回 ``valid=false``，让 tombstone 清理 fail closed。
+ * 直接读取主仓 `src/builtin-plugins/common-skills/skill-migrations.json` 的 `skills` 数组并做防环校验。
  *
  * @returns {{valid:boolean,migrations:Array<{from:string,to:string}>}} 迁移校验状态
  */
 function readCommonSkillMigrationState() {
+  const migrationFile = path.join(COMMON_SKILLS_ROOT, "skill-migrations.json");
+  if (!fs.existsSync(migrationFile)) return { valid: true, migrations: [] };
   try {
-    const manifest = JSON.parse(
-      fs.readFileSync(path.join(ENHANCEMENTS_ROOT, "MANIFEST.json"), "utf8"),
-    );
-    const declared = manifest?.common?.skillMigrations;
+    const raw = JSON.parse(fs.readFileSync(migrationFile, "utf8"));
+    const declared = raw?.skills;
     if (declared === undefined) return { valid: true, migrations: [] };
     if (!Array.isArray(declared)) return { valid: false, migrations: [] };
 
@@ -294,7 +253,7 @@ function readCommonSkillMigrationState() {
  * 描述当前项目中已启用 common skill 的无写入同步输入。
  *
  * @param {string} target 目标项目根目录
- * @returns {{refreshes:Array<{source:string,target:string,name:string}>,removedTargets:string[]}} 快照来源与迁移或 tombstone 删除目标
+ * @returns {{refreshes:Array<{source:string,target:string,name:string}>,removedTargets:string[]}} 来源与迁移删除目标
  */
 export function describeInstalledCommonSkillSync(target) {
   const refreshesByTarget = new Map();
@@ -305,9 +264,8 @@ export function describeInstalledCommonSkillSync(target) {
     for (const dir of allCommonSkillDirs()) {
       const targetPath = `${dir.target}/${name}`;
       if (!fs.existsSync(path.join(target, ...targetPath.split("/")))) continue;
-      const source = path.join(ENHANCEMENTS_ROOT, "common", dir.source, name);
+      const source = commonSkillSourceDir(name);
       if (!fs.existsSync(path.join(source, "SKILL.md"))) continue;
-      // 显式迁移声明损坏时只原地刷新，不能绕过删除保护去迁移目录。
       const newTarget = migrationState.valid
         ? `${dir.canonicalTarget || dir.target}/${name}`
         : targetPath;
@@ -321,7 +279,7 @@ export function describeInstalledCommonSkillSync(target) {
     for (const dir of allCommonSkillDirs()) {
       const oldTarget = `${dir.target}/${from}`;
       if (!fs.existsSync(path.join(target, ...oldTarget.split("/")))) continue;
-      const source = path.join(ENHANCEMENTS_ROOT, "common", dir.source, to);
+      const source = commonSkillSourceDir(to);
       if (!fs.existsSync(path.join(source, "SKILL.md"))) continue;
       const newTarget = `${dir.canonicalTarget || dir.target}/${to}`;
       refreshesByTarget.set(newTarget, { source, target: newTarget, name: to });
@@ -345,24 +303,9 @@ export function describeInstalledCommonSkillSync(target) {
   };
 }
 
-/**
- * 查找通用技能的源 SKILL.md。
- *
- * @param {string} name skill 名称
- * @returns {string|null} SKILL.md 路径
- */
 function findCommonSkillMetadataFile(name) {
-  for (const dir of COMMON_SKILL_DIRS) {
-    const file = path.join(
-      ENHANCEMENTS_ROOT,
-      "common",
-      dir.source,
-      name,
-      "SKILL.md",
-    );
-    if (fs.existsSync(file)) return file;
-  }
-  return null;
+  const file = path.join(commonSkillSourceDir(name), "SKILL.md");
+  return fs.existsSync(file) ? file : null;
 }
 
 /**
@@ -483,56 +426,61 @@ function listCommonSkills(target) {
 }
 
 /**
- * 读取当前变体的 skill-garden 工作流强化 skill 元数据。
- *
- * 这些条目随 `init` / `update` 自动维护,只在菜单中只读展示,不允许勾选停用。
+ * 读取 1.0 核心 `ft-*` 工作流 skill 元数据（随 `init` / `update` 自动维护，菜单中只读展示）。
  *
  * @param {string} target 目标项目根目录
- * @param {string} variantDir 增强包变体目录
- * @returns {{name: string, description: string, installed: boolean}[]} 强化 skill 清单
+ * @returns {{name: string, description: string, installed: boolean}[]} 核心 skill 清单
  */
-function listWorkflowEnhancementSkills(target, variantDir) {
-  const commonNames = new Set(listCommonSnapshotNames());
-  return listEnhancementSkillNames(variantDir)
-    .filter((name) => !commonNames.has(name))
+function listCoreWorkflowSkills(target) {
+  const skillsDir = path.join(TEMPLATES_ROOT, "skills");
+  if (!fs.existsSync(skillsDir)) return [];
+  return listDirs(skillsDir)
     .map((name) => {
-      const file = findEnhancementSkillMetadataFile(variantDir, name);
-      const meta = readSkillMetadata(file || "", name);
+      const file = path.join(skillsDir, name, "SKILL.md");
+      const meta = readSkillMetadata(file, name);
+      const installed = COMMON_SKILL_DIRS.some((dir) =>
+        fs.existsSync(path.join(target, ...dir.target.split("/"), name)),
+      );
       return {
         name,
         description: preferredSkillDescription(name, meta.description),
-        installed: isEnhancementSkillInstalled(target, name),
+        installed,
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**
- * 汇总 `flower-trellis skill` 菜单所需的通用技能。
+ * 汇总 `flower-trellis skill` 菜单所需的通用技能与 1.0 核心技能。
  *
  * @param {string} target 目标项目根目录
- * @param {string|null|undefined} variantOverride 用户指定的增强包变体
+ * @param {string|null|undefined} _variantOverride 兼容保留参数（1.0 已废弃变体）
  * @returns {{variant: string, version: string, commonSkills: object[], enhancementSkills: object[]}} 菜单清单
  */
-export function listSkillCatalog(target, variantOverride) {
+export function listSkillCatalog(target, _variantOverride) {
   if (!hasTrellisProject(target)) {
     return {
-      variant: variantOverride || "common",
+      variant: "1.0",
       version: "",
       commonSkills: listCommonSkills(target),
       enhancementSkills: [],
     };
   }
 
-  const { variant, version, variantDir } = resolveEnhancementSnapshot(
-    target,
-    variantOverride,
-  );
+  let version = "";
+  const versionFile = path.join(target, ".trellis", ".version");
+  if (fs.existsSync(versionFile)) {
+    try {
+      version = fs.readFileSync(versionFile, "utf8").trim();
+    } catch {
+      version = "";
+    }
+  }
   return {
-    variant,
+    variant: "1.0",
     version,
     commonSkills: listCommonSkills(target),
-    enhancementSkills: listWorkflowEnhancementSkills(target, variantDir),
+    enhancementSkills: listCoreWorkflowSkills(target),
   };
 }
 
@@ -579,7 +527,7 @@ export function installCommonSkills(target, names) {
 
     let installedOne = false;
     for (const dir of targets) {
-      const src = path.join(ENHANCEMENTS_ROOT, "common", dir.source, name);
+      const src = commonSkillSourceDir(name);
       if (!fs.existsSync(path.join(src, "SKILL.md"))) continue;
 
       const dst = path.join(target, ...dir.target.split("/"), name);
@@ -652,8 +600,7 @@ export function syncInstalledCommonSkills(target) {
  * @param {string[]} names 要停用的通用技能名称
  * @returns {{removed: string[], skipped: string[]}} 已删除与未发现的路径
  */
-export function removeCommonSkills(target, variantOverride, names) {
-  if (hasTrellisProject(target)) resolveEnhancementSnapshot(target, variantOverride);
+export function removeCommonSkills(target, _variantOverride, names) {
   const available = new Set(listCommonSnapshotNames());
   const removed = [];
   const skipped = [];

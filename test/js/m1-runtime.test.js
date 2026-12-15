@@ -18,6 +18,7 @@ import {
   getCurrentTask,
   listTasks,
 } from "../../src/core/runtime/task.js";
+import { flowerVersion } from "../../src/lib/versions.js";
 import { materializeLegacy0614Fixture } from "../helpers/migration-0614-fixture.js";
 
 const ROOT = path.resolve(".");
@@ -288,10 +289,10 @@ test("M1 ft spec lint 覆盖死链、死路径、预算、腐烂味、applies_to
   assert.ok(repoReport.findings.some((f) => f.file.endsWith("directory-structure.md") && f.rule === "ascii-tree"));
 });
 
-test("M1 FLOWER_V1_SYNC=1 真实 CLI 进程端到端跑通 update --dry-run / update --force / status / disable / enable / uninstall", (t) => {
+test("M1 默认 1.0 CLI 真实进程端到端跑通 update --dry-run / update --force / status / disable / enable / uninstall", (t) => {
   const target = makeTempDir(t, "flower-m1-cli-e2e-");
   materializeLegacy0614Fixture(target);
-  const env = { FLOWER_V1_SYNC: "1" };
+  const env = {};
 
   const preview = runCli(["update", "--target", target, "--dry-run", "--force"], { env });
   assert.equal(preview.status, 0, preview.stderr);
@@ -301,7 +302,7 @@ test("M1 FLOWER_V1_SYNC=1 真实 CLI 进程端到端跑通 update --dry-run / up
 
   const migrated = runCli(["update", "--target", target, "--force", "--json"], { env });
   assert.equal(migrated.status, 0, migrated.stderr);
-  assert.equal(JSON.parse(migrated.stdout).version, "1.0.0");
+  assert.equal(JSON.parse(migrated.stdout).version, flowerVersion());
 
   const st1 = runCli(["status", "--target", target, "--json"], { env });
   assert.equal(st1.status, 0, st1.stderr);

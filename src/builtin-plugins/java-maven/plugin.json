@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "java-maven",
+  "name": "Flower Java Maven 验证辅助插件",
+  "version": "1.0.0",
+  "compatibility": {
+    "flower": ">=0.5.0-0 <1.0.0 || >=1.0.0-0 <2.0.0"
+  },
+  "dependencies": {},
+  "capabilities": {
+    "profile": "standard",
+    "required": [
+      "content.skills",
+      "content.scripts"
+    ]
+  },
+  "content": {
+    "skills": [
+      {
+        "name": "java-maven",
+        "path": "skills/java-maven",
+        "version": "1.0.0",
+        "description": "裁剪 Maven 生命周期并复用验证证据"
+      }
+    ],
+    "scripts": [
+      "scripts/maven_verify.py"
+    ]
+  }
+}

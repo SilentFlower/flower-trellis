@@ -5,12 +5,23 @@ import path from "node:path";
 const SKIP_DIRECTORIES = new Set([".git", ".trellis", ".flower", "node_modules"]);
 const INACTIVE_TASK_STATUSES = new Set(["planning", "completed", "done"]);
 
-/** 判断目录是否已有 Flower 安装记录。 */
+/** 判断目录是否已有 Flower 安装记录（含 1.0 纯 `.trellis/.version >= 1` 项目与旧版锁/manifest 项目）。 */
 function isFlowerProject(directory) {
   const trellis = path.join(directory, ".trellis");
   const hasLock = fs.existsSync(path.join(directory, ".flower", "plugin-lock.json"));
   const hasManifest = fs.existsSync(path.join(trellis, ".flower-manifest.json"));
-  if (!hasLock && !hasManifest) return false;
+  let hasV1Version = false;
+  const versionPath = path.join(trellis, ".version");
+  if (!hasLock && !hasManifest && fs.existsSync(versionPath)) {
+    try {
+      const raw = fs.readFileSync(versionPath, "utf8").trim();
+      const major = Number.parseInt(raw.split(".")[0], 10);
+      hasV1Version = Number.isFinite(major) && major >= 1;
+    } catch {
+      hasV1Version = false;
+    }
+  }
+  if (!hasLock && !hasManifest && !hasV1Version) return false;
   try {
     const stat = fs.lstatSync(trellis);
     if (stat.isSymbolicLink()) throw new Error(".trellis 是软链接");

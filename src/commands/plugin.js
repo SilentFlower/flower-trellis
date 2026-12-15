@@ -1,7 +1,14 @@
 import { observeTelemetryOperation, beginTelemetryOperation, noteTelemetryError } from "../lib/telemetry-operation.js";
 import fs from "node:fs";
 import path from "node:path";
-import { RETIRED_CONFIRMATION_SCRIPT } from "../lib/legacy-confirmation-config.js";
+import { BUILTIN_PLUGINS_ROOT } from "../lib/paths.js";
+import {
+  createUpdateSnapshot,
+  disposeUpdateSnapshot,
+  extendUpdateSnapshot,
+  restoreUpdateSnapshot,
+} from "../lib/update-transaction.js";
+import { inspectV1Control } from "../core/sync/control.js";
 import { PLUGIN_ERROR_CODES, PluginError } from "../plugin/errors.js";
 import { PluginApplicationService } from "../plugin/application-service.js";
 import { stringifyCanonicalJson } from "../plugin/integrity/canonical-json.js";
@@ -12,13 +19,10 @@ import {
 } from "../plugin/runtime-errors.js";
 import { isSemVerRange, parseCanonicalPluginId } from "../plugin/schemas/shared.js";
 import { ProjectStore } from "../plugin/state/project-store.js";
+import { BuiltinSourceProvider } from "../plugin/sources/builtin-provider.js";
 import { LocalSourceProvider } from "../plugin/sources/local-provider.js";
 import { SourceRegistry } from "../plugin/sources/source-registry.js";
 import { compareUtf8 } from "../plugin/stable-order.js";
-import {
-  SKILL_GARDEN_PLUGIN_ID,
-  SkillGardenBuiltinProvider,
-} from "../builtin-plugins/skill-garden/provider.js";
 import { contentSelectionFromSkillNames } from "../plugin/content-selection.js";
 
 const REMOTE_PLUGIN_ENTRY = new URL("./plugin-remote.js", import.meta.url);
@@ -713,10 +717,6 @@ function printResult(result, json, output, options = {}) {
     output.log(`${pluginEntry.id}@${pluginEntry.version} [${pluginEntry.source.type}:${pluginEntry.source.id}]`);
     if (dependencies.length > 0) output.log(`  依赖:${dependencies.join(", ")}`);
   }
-  if (options.compact && result.transaction.changed.includes(RETIRED_CONFIRMATION_SCRIPT) &&
-      result.changes.some(({ target, operation }) => target === RETIRED_CONFIRMATION_SCRIPT && operation === "remove")) {
-    output.log(`  旧确认脚本 ${RETIRED_CONFIRMATION_SCRIPT}`);
-  }
   if (!options.compact) {
     // 生命周期命令会重新投影整图，未受影响的 Plugin 会产生大量前后字节一致的幂等写入。
     // 判定依据取事务层的 changed 清单而不是 before/after hash 比较：ensure-directory 的
@@ -802,23 +802,33 @@ export async function plugin(ctx, options = {}) {
       !parsed.dryRun &&
       !trellisAlreadyMaterialized
     ) {
-      // trellis-control 会连带加载 @mindfoldhq/trellis 的配置器(约 240ms)，
-      // 只有真正需要物化 Trellis 的写入路径才付这份加载成本。
-      const { runWithTrellisIntegrationEnabled } = await import("../lib/trellis-control.js");
-      return await runWithTrellisIntegrationEnabled(ctx.target, ({ extendSnapshot }) => plugin(
-        { ...ctx, trellisControlMode: "materialized" },
-        {
-          ...options,
-          trellisControlMode: "materialized",
-          onPreflight: (result) => {
-            extendSnapshot([
-              ...result.plan.contentMutations.map(({ target }) => target),
-              ...result.plan.patchMutations.map(({ target }) => target),
-            ]);
-            options.onPreflight?.(result);
+      const controlState = inspectV1Control(ctx.target);
+      if (controlState.status === "disabled" || controlState.status === "drifted") {
+        throw new Error(`项目当前处于 ${controlState.status} 状态，请先执行 ft enable 恢复后再变更 Plugin`);
+      }
+      const snapshot = createUpdateSnapshot(ctx.target);
+      try {
+        const code = await plugin(
+          { ...ctx, trellisControlMode: "materialized" },
+          {
+            ...options,
+            trellisControlMode: "materialized",
+            onPreflight: (result) => {
+              extendUpdateSnapshot(snapshot, [
+                ...result.plan.contentMutations.map(({ target }) => target),
+                ...result.plan.patchMutations.map(({ target }) => target),
+              ]);
+              options.onPreflight?.(result);
+            },
           },
-        },
-      ));
+        );
+        disposeUpdateSnapshot(snapshot);
+        return code;
+      } catch (error) {
+        const recovery = restoreUpdateSnapshot(snapshot);
+        if (recovery.ok) disposeUpdateSnapshot(snapshot);
+        throw error;
+      }
     }
     await loadOptionalPatchRuntime();
     const store = new ProjectStore(ctx.target);
@@ -826,18 +836,16 @@ export async function plugin(ctx, options = {}) {
     const lock = store.readLock();
     const state = store.readState();
     const registry = new SourceRegistry(options.providers || []);
-    const needsSkillGardenProvider = (
+    const needsBuiltinProvider = (
       parsed.pluginId?.startsWith("flower/") ||
       parsed.source === "flower" ||
       pluginsFile.plugins.some(({ id }) => id.startsWith("flower/")) ||
       lock?.plugins.some(({ id }) => id.startsWith("flower/"))
     );
-    if (needsSkillGardenProvider && !registry.has("flower")) {
-      registry.register(new SkillGardenBuiltinProvider({
-        projectRoot: ctx.target,
-        previousState: state,
-        lockedPlugin: lock?.plugins.find(({ id }) => id === SKILL_GARDEN_PLUGIN_ID) || null,
-        ...(options.skillGarden || {}),
+    if (needsBuiltinProvider && !registry.has("flower")) {
+      registry.register(new BuiltinSourceProvider({
+        id: "flower",
+        root: BUILTIN_PLUGINS_ROOT,
       }));
     }
     const localReferences = localReferencesFromLock(lock);
@@ -944,10 +952,7 @@ export async function plugin(ctx, options = {}) {
     } else if (parsed.command === "update") {
       const updateOptions = {
         id: canonicalId,
-        // 内置 skill-garden 的版本跟随 flower 本体，不接受调用方的 range。
-        ...(canonicalId === SKILL_GARDEN_PLUGIN_ID
-          ? { version: registry.get("flower").manifest.version }
-          : parsed.version ? { version: parsed.version } : {}),
+        ...(parsed.version ? { version: parsed.version } : {}),
         ...(Object.keys(parsed.widen || {}).length > 0 ? { widen: parsed.widen } : {}),
         platforms: parsed.platforms,
         ...(parsed.contentSelection ? { contentSelection: parsed.contentSelection } : {}),
