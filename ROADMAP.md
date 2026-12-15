@@ -74,7 +74,7 @@
 
 | 分组 | 1.0 Skill 名称 | 来源与瘦身目标 | 职责一句话 |
 | --- | --- | --- | --- |
-| **规范** | `ft-spec` | 合 `before-dev` + `update-spec` + `spec-bootstrap`（~10 KB） | 读取、初始化与沉淀 `.trellis/spec/` 活规范 |
+| **规范** | `ft-spec` | 合 `before-dev` + `update-spec` + `spec-bootstrap`（~10 KB） | 读取、初始化、精炼更新（先下沉程序/再覆盖/禁追加）与 `prune` 瘦身清理 `.trellis/spec/`（配合 `ft spec lint` 扫死路径/超预算/目录树味，把可机械检查的规则下沉进项目自身测试或 Linter 并删掉文档段落） |
 | **需求与规划** | `ft-plan` | **3 合 1**：`plan-version` + `extract-prd` + `verify-task`（64.3K → ~12 KB） | 统一需求侧真源：① 拆包与逐字保真提取 PRD；② 对照原文双向核对与批量修正（大版本可借 `ft channel` 交叉扫，与红队职责完全正交） |
 | **技术设计** | `ft-design` | 替 `brainstorm`（~8 KB） | 复杂/高风险单任务方案设计、最简方案对比与写前砍复杂度 |
 | **只读红队** | `ft-red-team` | 1.0 核心新增（~8 KB） | 纯粹技术工程红队：写前砍过度设计/新表，写后查全路径/跨层/并发/测试真实性；直连 `ft red-team` |
@@ -92,11 +92,12 @@
 - **坚决砍掉（彻底退出历史舞台）**：
   - `trellis-meta`（128 KB）、`trellis-route`（62 KB）、`trellis-task-brief`（13.8 KB）、`trellis-create-command`（12.9 KB）、`trellis-release`（11 KB，名实不符的手工上线单）、`trellis-check-all` 重型躯壳（56 KB）、旧 4 个 Subagent（`.claude/agents/trellis-*.md` / `.codex/agents/trellis-*.toml`）以及全套倒计时确认与状态面包屑 Hook。
 
-#### Core 3：无 Python 轻运行时 `ft hook` 与 `ft task`（`src/core/runtime/`）
-- 用纯 Node.js CLI 命令取代目标仓里全部 `.trellis/scripts/*.py` 和多段 Python Hook：
+#### Core 3：无 Python 轻运行时 `ft hook`、`ft task` 与 `ft spec lint`（`src/core/runtime/`）
+- 用纯 Node.js CLI 命令取代目标仓里全部 `.trellis/scripts/*.py` 和多段 Python Hook，同时提供通用的 Spec 健康体检能力：
   - `ft hook session-start`：合并原连跑 3 遍的 `flower_session_start.py` + `flower_update_hook.py`（轻量输出工作区状态、活跃任务与异步更新提示）；
   - `ft hook telemetry`（按需异步，极低开销）；
-  - `ft task <new|list|current|complete>`：极简任务目录与状态管理，不拷 `task.py` / `task_lifecycle.py` 到业务仓。
+  - `ft task <new|list|current|complete>`：极简任务目录与状态管理，不拷 `task.py` / `task_lifecycle.py` 到业务仓；
+  - `ft spec lint [--json]`（~150~200 行纯 Node.js，零外部依赖）：确定性巡检 `.trellis/spec/**/*.md` 的四大腐烂信号——① **死路径/断链**（反引号代码路径与相对 Markdown 链接指向不存在文件）、② **体积预算**（单文件提醒线 **200 行 / 10 KB**、红线 **400 行 / 20 KB**）、③ **高腐烂特征味**（静态 ASCII 目录树 `├──`/`└──`、硬编码行号 `:123-145` 等可实时查代码或程序化的内容）、④ **作用域漂移**（可选 frontmatter `applies_to` 对应代码目录已删或长期失同步）；不硬编码特定语言业务 Lint，具体业务规则由 `ft-spec` 下沉至项目自身单测/Linter 后删除对应文档段落。
 - `.claude/settings.json` 与 `.codex/hooks.json` 只需挂 1~2 条 `ft hook ...` 命令，**业务项目 `.trellis/scripts/` 直接归零（0 KB）**，彻底消除 Windows `python3 -X utf8` 兼容坑，且全局升级 `ft` 即刻生效无需脏化业务仓 git diff。
 
 #### Core 4：净室自研 `ft channel` 与一等公民 `ft red-team`（`src/core/channel/`）
@@ -169,7 +170,7 @@
 | `flower-trellis` / `ftl` / `ft` | 全部等价保留（**不在 `bin` 中抢占 `trellis`**） |
 | `ft init` / `ft update` / `ft uninstall` / `ft status` / `ft enable` / `ft disable` | 全部保留，底层切换为自有同步引擎 |
 | `ft self-check` / `ft self-update` / `ft update-all` / `ft plugin` / `ft telemetry` | 全部保留，JSON 输出契约向后兼容 |
-| `ft channel` / `ft red-team` / `ft loop` / `ft mem` / `ft hook` / `ft task` | 全部由 1.0 纯 Node.js 净室自研核心直接提供 |
+| `ft channel` / `ft red-team` / `ft loop` / `ft mem` / `ft hook` / `ft task` / `ft spec` | 全部由 1.0 纯 Node.js 净室自研核心直接提供 |
 | `--force`（含 `0.6.14` `self-update` 自动透传） | 非交互静默应用，**仍严格执行哈希核对并将魔改文件移入 `.legacy-preserved/`**，绝不静默删用户修改 |
 | `--variant <old\|0.5\|0.6>` / `--no-enhance` / `--enhance-only` | 保留参数解析不报错，输出清晰弃用提示并按安全语义处理（`--enhance-only` 等价仅重放外部插件） |
 
@@ -184,11 +185,11 @@
   3. 明确 `src/` 内保留模块、待解耦上游 import 模块与待删除模块三张清单。
 - **验收门禁**：fixture 可离线复现 `0.6.14` 完整项目态；零破坏现有 `0.6.14` 测试套件。
 
-### M1（内部底座里程碑，不发半残公开版）：解耦上游 import + `src/core/sync/` + `ft hook`/`ft task` + 5 步迁移器
+### M1（内部底座里程碑，不发半残公开版）：解耦上游 import + `src/core/sync/` + `ft hook`/`ft task`/`ft spec lint` + 5 步迁移器
 - **交付物**：
-  1. 剥离 `update-transaction.js`、`versions.js`、`trellis-control.js` 对 `@mindfoldhq/trellis/dist/` 的全部直接 import；
+  1. 剥离 `update-transaction.js`、`versions.js`、`trellis-control.js` 对 `@mindfoldhq/trellis/dist/` 的全部直接 import，并扩展 `config-preserver.js` 保留键；
   2. 实现 `src/core/sync/` 自有模板渲染与三方哈希同步引擎，接管 `init` / `update` / `uninstall` / `status` / `enable` / `disable`；
-  3. 实现 `src/core/runtime/`（`ft hook session-start` / `ft hook telemetry` / `ft task`），验证 Claude Code / Codex 双端 Hook 零 Python 跑通；
+  3. 实现 `src/core/runtime/`（`ft hook session-start` / `ft hook telemetry` / `ft task` / `ft spec lint`），验证 Claude Code / Codex 双端 Hook 零 Python 跑通及 Spec 死路径/超预算/腐烂味/漂移扫描；
   4. 实现 `0.5.x` / `0.6.x` → `1.0.0` 的 5 步事务迁移器、`--dry-run` 三栏预览、`--force` 魔改安全归档（`.legacy-preserved/`）、旧 Agent/Hook 精准清理与注错原子回滚。
 - **验收门禁**：全量 `0.6.14 → 1.0` 迁移、幂等重跑、魔改归档、注错回滚、卸载干净回归测试离线全绿。
 
@@ -245,4 +246,5 @@
 | --- | --- |
 | **净室自研混入 AGPL 代码** | `channel` / `mem` / `sync` 严格基于公开 CLI 行为契约净室编写，禁止复制 `node_modules/@mindfoldhq/trellis` 源码；CI 增加依赖协议检查确保零 AGPL。 |
 | **老项目升级误删用户魔改文件** | 严格遵循“不在旧冻结清单 = 零触碰；在清单且哈希未变 = 自动清理；在清单但哈希已变 = 移入 `.legacy-preserved/` 绝不删除”，叠加事务快照回滚与 `--dry-run` 预览。 |
+| **`.trellis/spec/` 滚雪球腐烂膨胀** | 确立“能查代码不写、能下沉单测/Lint 不写、只留不变量与禁区”准入原则；CLI 内置 `ft spec lint` 守卫死路径、静态目录树/行号味、作用域漂移与单文件预算（提醒 200 行/10 KB，红线 400 行/20 KB）；`ft-spec` 更新默认“先下沉、再覆盖、禁追加”并提供 `prune` 瘦身清理模式。 |
 | **1.0 再次膨胀回重型流程机** | 立硬预算：核心 Skill 严控在 14 个 `ft-*`（总计 ≤ 140 KB，全按需懒加载）、业务仓 `.trellis/scripts/` 保持 `0 KB`、`workflow.md` ≤ 6 KB（红线 10 KB）；永不复辟每轮强制状态面包屑、强制路由与倒计时确认；语言专属或重型工具一律走 Plugin；1.0 自身重构每个关键里程碑动代码前必须过一次写前红队。 |

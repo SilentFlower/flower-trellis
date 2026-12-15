@@ -15,6 +15,7 @@ import {
   TRELLIS_CONTROL_ERROR_CODES,
   TrellisControlError,
 } from "../lib/trellis-control-errors.js";
+import { isV1SyncEnabled, runV1ControlCommand } from "../core/sync/cli-adapter.js";
 
 const CONFLICT_CODES = new Set([
   TRELLIS_CONTROL_ERROR_CODES.CONFLICT,
@@ -168,6 +169,9 @@ export async function trellis(ctx, options = {}) {
     if (parsed.help) {
       printHelp(output);
       return 0;
+    }
+    if (isV1SyncEnabled()) {
+      return runV1ControlCommand(ctx, parsed, output);
     }
     if (parsed.command === "status") {
       const result = inspectTrellisControl(ctx.target);

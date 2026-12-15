@@ -1,0 +1,644 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { parse as parseToml } from "smol-toml";
+import {
+  disableV1Project,
+  enableV1Project,
+  inspectV1Control,
+} from "../../src/core/sync/control.js";
+import {
+  initProject,
+  uninstallProject,
+  updateProject,
+} from "../../src/core/sync/engine.js";
+import { computeNormalizedSha256 } from "../../src/core/sync/hash.js";
+import {
+  loadLegacyBaseline,
+  shouldExcludeFromBackup,
+} from "../../src/core/sync/managed-scopes.js";
+import {
+  captureConfigPreserveSnapshot,
+  restoreConfigPreserveSnapshot,
+  V1_PRESERVED_TOP_LEVEL_KEYS,
+} from "../../src/lib/config-preserver.js";
+import { ProjectStore } from "../../src/plugin/state/project-store.js";
+import {
+  loadLegacy0614ScenarioManifest,
+  loadLegacy0614Snapshot,
+  materializeLegacy0614Fixture,
+} from "../helpers/migration-0614-fixture.js";
+
+function makeTempDir(t, prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function snapshotDirectoryFingerprint(root) {
+  const out = {};
+  const walk = (absCur, relCur = "") => {
+    for (const entry of fs.readdirSync(absCur, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const rel = relCur ? `${relCur}/${entry.name}` : entry.name;
+      const abs = path.join(absCur, entry.name);
+      if (entry.isDirectory()) {
+        out[`${rel}/`] = "dir";
+        walk(abs, rel);
+      } else if (entry.isFile()) {
+        out[rel] = crypto.createHash("sha256").update(fs.readFileSync(abs)).digest("hex");
+      }
+    }
+  };
+  walk(root);
+  return out;
+}
+
+/**
+ * 为 100% MIT 合成 fixture 构造测试用基线视图：把 fixture 内未修改的 MIT stub 哈希合并进
+ * 冻结基线副本（绝不包含 3 处用户魔改样本），以在离线环境验证全量 286 文件迁移同时保持生产代码零后门。
+ *
+ * @returns {object} 测试用基线对象
+ */
+function buildFixtureBaseline() {
+  const base = structuredClone(loadLegacyBaseline());
+  const snapshot = loadLegacy0614Snapshot();
+  const scenario = loadLegacy0614ScenarioManifest();
+  const modifiedSet = new Set(scenario.expectations.mustArchiveToLegacyPreservedEvenWithForce);
+
+  for (const [rel, content] of Object.entries(snapshot.files)) {
+    if (modifiedSet.has(rel)) continue;
+    if (!content.includes("MIT synthetic fixture stub")) continue;
+    const h = computeNormalizedSha256(content);
+    if (Object.prototype.hasOwnProperty.call(base.files, rel)) {
+      if (!base.files[rel].hashes.includes(h)) base.files[rel].hashes.push(h);
+      continue;
+    }
+    for (const rootSpec of base.canonicalSkillRoots) {
+      const prefix = `${rootSpec.root}/`;
+      if (rel.startsWith(prefix)) {
+        const sub = rel.slice(prefix.length);
+        const bucket = base.skills[rootSpec.source];
+        if (bucket?.[sub] && !bucket[sub].hashes.includes(h)) {
+          bucket[sub].hashes.push(h);
+        }
+      }
+    }
+  }
+  return base;
+}
+
+function makeTemplatesFixture(t) {
+  const tplRoot = makeTempDir(t, "flower-m1-tpl-");
+  fs.cpSync(path.resolve("templates"), tplRoot, { recursive: true });
+  for (const skillName of ["ft-spec", "ft-push"]) {
+    const skillDir = path.join(tplRoot, "skills", skillName);
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      `---\nname: ${skillName}\ndescription: ${skillName} skill\n---\n\n# ${skillName}\n`,
+      "utf8",
+    );
+  }
+  return tplRoot;
+}
+
+test("M1 迁移 --dry-run 零写盘且输出完整三栏预览", (t) => {
+  const target = makeTempDir(t, "flower-m1-dryrun-");
+  materializeLegacy0614Fixture(target);
+  const before = snapshotDirectoryFingerprint(target);
+
+  const preview = updateProject(target, { dryRun: true, force: true, baseline: buildFixtureBaseline() });
+  assert.equal(preview.status, "dry-run");
+  assert.equal(preview.migratedFrom, "0.6.14");
+  assert.ok(preview.addedOrUpdated.includes(".trellis/workflow.md"));
+  assert.ok(preview.addedOrUpdated.includes(".trellis/agents/red-team.md"));
+  assert.ok(preview.deleted.includes(".trellis/scripts/auto_loop.py"));
+  assert.ok(preview.deleted.includes(".claude/agents/trellis-implement.md"));
+  assert.ok(preview.deleted.includes(".codex/agents/trellis-implement.toml"));
+  assert.deepEqual(
+    preview.preservedOrArchived.archived.map((item) => item.from).sort(),
+    [
+      ".claude/skills/trellis-push/SKILL.md",
+      ".trellis/scripts/task.py",
+      ".trellis/workflow.md",
+    ],
+  );
+  assert.deepEqual(preview.retiredPlugins, ["flower/skill-garden"]);
+  assert.deepEqual(preview.keptExternalPlugins, ["acme/custom-plugin"]);
+  assert.deepEqual(preview.transferredCommonSkills, ["aliyun-ops"]);
+  assert.deepEqual(preview.pluginHints, ["flower/java-maven"]);
+
+  assert.deepEqual(snapshotDirectoryFingerprint(target), before, "--dry-run 绝不能改写磁盘任何字节");
+});
+
+test("M1 全量 0.6.14 → 1.0 迁移（含 --force 强传）保魔改、清旧物、零 scripts、退旧锁、幂等重跑", (t) => {
+  const target = makeTempDir(t, "flower-m1-migrate-");
+  const scenario = loadLegacy0614ScenarioManifest();
+  const tplRoot = makeTemplatesFixture(t);
+  const fixtureBaseline = buildFixtureBaseline();
+  materializeLegacy0614Fixture(target);
+
+  const untouchedBefore = new Map(
+    scenario.expectations.mustPreserveUntouched.map((rel) => [
+      rel,
+      fs.readFileSync(path.join(target, rel)),
+    ]),
+  );
+  const modifiedBefore = new Map(
+    scenario.expectations.mustArchiveToLegacyPreservedEvenWithForce.map((rel) => [
+      rel,
+      fs.readFileSync(path.join(target, rel)),
+    ]),
+  );
+
+  const report = updateProject(target, { force: true, templatesRoot: tplRoot, baseline: fixtureBaseline });
+  assert.equal(report.status, "updated");
+  assert.equal(report.migratedFrom, "0.6.14");
+  assert.equal(fs.readFileSync(path.join(target, ".trellis/.version"), "utf8").trim(), "1.0.0");
+
+  for (const [rel, expectedBuf] of untouchedBefore) {
+    assert.deepEqual(fs.readFileSync(path.join(target, rel)), expectedBuf, `神圣白名单被改动: ${rel}`);
+  }
+  for (const [rel, expectedBuf] of modifiedBefore) {
+    const archivedPath = path.join(target, ".trellis", ".legacy-preserved", ...rel.split("/"));
+    assert.ok(fs.existsSync(archivedPath), `魔改文件未归档: ${rel}`);
+    assert.deepEqual(fs.readFileSync(archivedPath), expectedBuf, `归档文件内容损坏: ${rel}`);
+  }
+
+  const newWorkflow = fs.readFileSync(path.join(target, ".trellis/workflow.md"), "utf8");
+  assert.ok(Buffer.byteLength(newWorkflow, "utf8") <= 6 * 1024, "1.0 workflow.md 必须 <= 6 KB");
+  assert.equal(fs.existsSync(path.join(target, ".claude/skills/trellis-push/SKILL.md")), false);
+  assert.equal(fs.existsSync(path.join(target, ".trellis/scripts/task.py")), false);
+
+  for (const rel of scenario.expectations.mustDeleteUnmodifiedSamples) {
+    assert.equal(fs.existsSync(path.join(target, rel)), false, `旧托管文件未删除: ${rel}`);
+  }
+  assert.equal(fs.existsSync(path.join(target, ".trellis/scripts")), false, ".trellis/scripts 必须归零");
+  assert.ok(fs.existsSync(path.join(target, ".trellis/agents/red-team.md")));
+  assert.ok(fs.existsSync(path.join(target, ".claude/skills/ft-spec/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(target, ".agents/skills/ft-spec/SKILL.md")));
+
+  for (const [hostRel, snippets] of Object.entries(scenario.expectations.mustSurgicallyPreserveHostEntries)) {
+    const text = fs.readFileSync(path.join(target, hostRel), "utf8");
+    for (const snippet of snippets) {
+      assert.ok(text.includes(snippet), `宿主文件 ${hostRel} 丢失用户自定义配置: ${snippet}`);
+    }
+  }
+  const claudeSettings = JSON.parse(fs.readFileSync(path.join(target, ".claude/settings.json"), "utf8"));
+  assert.equal(claudeSettings.statusLine, undefined);
+  assert.doesNotMatch(JSON.stringify(claudeSettings), /flower_session_start\.py|inject-subagent-context\.py|flower_confirmation_hook\.py/);
+  assert.match(JSON.stringify(claudeSettings.hooks.SessionStart), /ft hook session-start --platform claude/);
+  assert.match(JSON.stringify(claudeSettings.hooks.SessionStart), /ft hook telemetry --platform claude/);
+
+  const codexHooks = JSON.parse(fs.readFileSync(path.join(target, ".codex/hooks.json"), "utf8"));
+  assert.equal(codexHooks.hooks.SubagentStart, undefined);
+  assert.equal(codexHooks.hooks.Interrupt, undefined);
+  assert.match(JSON.stringify(codexHooks.hooks.SessionStart), /ft hook session-start --platform codex/);
+
+  const mcpJson = JSON.parse(fs.readFileSync(path.join(target, ".mcp.json"), "utf8"));
+  assert.equal(mcpJson.mcpServers.flower_confirmation_deadbeef, undefined);
+  assert.ok(mcpJson.mcpServers.flower_confirmation_12345678);
+  assert.ok(mcpJson.mcpServers.my_team_db);
+
+  const store = new ProjectStore(target);
+  assert.deepEqual(store.readPlugins().plugins.map((p) => p.id), ["acme/custom-plugin"]);
+  assert.deepEqual(store.readLock().roots, ["acme/custom-plugin"]);
+  assert.deepEqual(store.readLock().plugins.map((p) => p.id), ["acme/custom-plugin"]);
+  assert.deepEqual(store.readState().plugins.map((p) => p.id), ["acme/custom-plugin"]);
+
+  assert.ok(fs.existsSync(path.join(target, ".claude/skills/aliyun-ops/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(target, ".agents/skills/aliyun-ops/SKILL.md")));
+
+  // 幂等重跑
+  const afterFirst = snapshotDirectoryFingerprint(target);
+  const second = updateProject(target, { templatesRoot: tplRoot });
+  assert.equal(second.migratedFrom, null);
+  assert.equal(second.changed, 0);
+  assert.deepEqual(snapshotDirectoryFingerprint(target), afterFirst);
+});
+
+test("M1 P0 防线：旧 .template-hashes.json 误录用户自建文件与 state.patches.resultHash 均绝不误删", (t) => {
+  const target = makeTempDir(t, "flower-m1-p0-guards-");
+  materializeLegacy0614Fixture(target);
+
+  // 1. 模拟 0.6.14 template-hash 误将用户自建 .trellis/scripts/custom.py 录入 .template-hashes.json。
+  const customContent = "# user custom script\nprint('keep me')\n";
+  fs.writeFileSync(path.join(target, ".trellis/scripts/custom.py"), customContent, "utf8");
+  const thPath = path.join(target, ".trellis/.template-hashes.json");
+  const th = JSON.parse(fs.readFileSync(thPath, "utf8"));
+  th.hashes[".trellis/scripts/custom.py"] = crypto.createHash("sha256").update(customContent).digest("hex");
+  fs.writeFileSync(thPath, `${JSON.stringify(th, null, 2)}\n`, "utf8");
+
+  // 2. 模拟用户改完 workflow.md 后被 0.6 补丁写入 state.patches[].resultHash。
+  const wfText = fs.readFileSync(path.join(target, ".trellis/workflow.md"), "utf8");
+  const userPatchedHash = computeNormalizedSha256(wfText);
+  const statePath = path.join(target, ".flower/state.json");
+  const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  for (const patch of state.plugins.find((p) => p.id === "flower/skill-garden").patches) {
+    if (patch.target === ".trellis/workflow.md") patch.resultHash = userPatchedHash;
+  }
+  fs.writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+
+  // 使用生产默认真实冻结基线（不注入 fixture override）。
+  const report = updateProject(target, { force: true });
+  assert.equal(fs.readFileSync(path.join(target, ".trellis/scripts/custom.py"), "utf8"), customContent, "用户自建脚本绝不能被删除");
+  assert.equal(report.deleted.includes(".trellis/scripts/custom.py"), false);
+  assert.ok(
+    report.preservedOrArchived.archived.some((item) => item.from === ".trellis/workflow.md"),
+    "state.patches.resultHash 命中但偏离冻结基线的文件必须归档",
+  );
+  const archivedWf = fs.readFileSync(path.join(target, ".trellis/.legacy-preserved/.trellis/workflow.md"), "utf8");
+  assert.match(archivedWf, /Team Custom Workflow Rule/);
+});
+
+test("M1 迁移真边界：绝不拿旧 .template-hashes.json 覆盖用户自建 red-team.md，且不覆盖外部插件目录", (t) => {
+  const tplRoot = makeTemplatesFixture(t);
+  const customRedTeam = "# My Team Custom Red Team Checklist\n- Always verify billing invariants.\n";
+  const extSkillContent = "# External Plugin Owned ft-spec\n";
+
+  // 1. 无 --force：用户自建 .trellis/agents/red-team.md（即便被 0.6.14 录入 .template-hashes.json）也原样保留。
+  const targetKeep = makeTempDir(t, "flower-m1-redteam-keep-");
+  materializeLegacy0614Fixture(targetKeep);
+  fs.writeFileSync(path.join(targetKeep, ".trellis/agents/red-team.md"), customRedTeam, "utf8");
+  const thKeepPath = path.join(targetKeep, ".trellis/.template-hashes.json");
+  const thKeep = JSON.parse(fs.readFileSync(thKeepPath, "utf8"));
+  thKeep.hashes[".trellis/agents/red-team.md"] = crypto.createHash("sha256").update(customRedTeam).digest("hex");
+  fs.writeFileSync(thKeepPath, `${JSON.stringify(thKeep, null, 2)}\n`, "utf8");
+
+  const keepReport = updateProject(targetKeep, { force: false, templatesRoot: tplRoot, baseline: buildFixtureBaseline() });
+  assert.equal(
+    fs.readFileSync(path.join(targetKeep, ".trellis/agents/red-team.md"), "utf8"),
+    customRedTeam,
+    "无 --force 迁移时绝不能拿旧哈希覆盖用户自建 red-team.md",
+  );
+  assert.ok(keepReport.preservedOrArchived.kept.includes(".trellis/agents/red-team.md"));
+
+  // 2. 有 --force：用户自建 red-team.md 必须先归档至 .legacy-preserved/ 再写 1.0 新模板；
+  //    第三方外部插件 kind:directory 独占的 .claude/skills/ft-spec 即便传 --force 也绝不覆盖。
+  const targetForce = makeTempDir(t, "flower-m1-redteam-force-");
+  materializeLegacy0614Fixture(targetForce);
+  fs.writeFileSync(path.join(targetForce, ".trellis/agents/red-team.md"), customRedTeam, "utf8");
+  const thForcePath = path.join(targetForce, ".trellis/.template-hashes.json");
+  const thForce = JSON.parse(fs.readFileSync(thForcePath, "utf8"));
+  thForce.hashes[".trellis/agents/red-team.md"] = crypto.createHash("sha256").update(customRedTeam).digest("hex");
+  fs.writeFileSync(thForcePath, `${JSON.stringify(thForce, null, 2)}\n`, "utf8");
+
+  fs.mkdirSync(path.join(targetForce, ".claude/skills/ft-spec"), { recursive: true });
+  fs.writeFileSync(path.join(targetForce, ".claude/skills/ft-spec/SKILL.md"), extSkillContent, "utf8");
+  const statePath = path.join(targetForce, ".flower/state.json");
+  const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  state.plugins.find((p) => p.id === "acme/custom-plugin").paths.push({
+    path: ".claude/skills/ft-spec",
+    kind: "directory",
+    ownership: "exclusive",
+    hash: "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+  });
+  fs.writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+
+  const forceReport = updateProject(targetForce, { force: true, templatesRoot: tplRoot, baseline: buildFixtureBaseline() });
+  assert.equal(
+    fs.readFileSync(path.join(targetForce, ".trellis/.legacy-preserved/.trellis/agents/red-team.md"), "utf8"),
+    customRedTeam,
+    "--force 迁移时必须先归档用户自建 red-team.md",
+  );
+  assert.match(fs.readFileSync(path.join(targetForce, ".trellis/agents/red-team.md"), "utf8"), /Technical Red-Team Role/);
+  assert.equal(
+    fs.readFileSync(path.join(targetForce, ".claude/skills/ft-spec/SKILL.md"), "utf8"),
+    extSkillContent,
+    "第三方外部插件独占目录绝不可被 1.0 模板覆盖",
+  );
+  assert.ok(forceReport.preservedOrArchived.kept.includes(".claude/skills/ft-spec/SKILL.md"));
+});
+
+test("M1 保护边界：外部插件目录所有权、引号 YAML 键、严格配置恢复、平台 worktrees 排除与 Cursor/组合 Hook", (t) => {
+  // 1. 平台 worktrees 排除
+  assert.equal(shouldExcludeFromBackup(".claude/worktrees/wt-1/a.js"), true);
+  assert.equal(shouldExcludeFromBackup(".cursor/worktrees/wt-2/b.js"), true);
+  assert.equal(shouldExcludeFromBackup(".trellis/worktrees/wt-3"), true);
+
+  // 2. 引号顶层 YAML 键保留 + strict 模式不吞异常
+  const cfgTarget = makeTempDir(t, "flower-m1-yaml-quoted-");
+  fs.mkdirSync(path.join(cfgTarget, ".trellis"), { recursive: true });
+  fs.writeFileSync(
+    path.join(cfgTarget, ".trellis/config.yaml"),
+    '"packages":\n  api:\n    path: packages/api\n\'red_team\':\n  max_rounds: 3\n',
+    "utf8",
+  );
+  const snap = captureConfigPreserveSnapshot(cfgTarget, { keys: V1_PRESERVED_TOP_LEVEL_KEYS });
+  assert.deepEqual(snap.entries.map((e) => e.key), ["packages", "red_team"]);
+  fs.writeFileSync(path.join(cfgTarget, ".trellis/config.yaml"), "session_auto_commit: false\n", "utf8");
+  const restored = restoreConfigPreserveSnapshot(cfgTarget, snap, { keys: V1_PRESERVED_TOP_LEVEL_KEYS, strict: true });
+  assert.deepEqual(restored.keys, ["packages", "red_team"]);
+
+  // 3. 外部插件目录所有权 + Cursor 扁平 Hook + 组合 ft hook 不误删
+  const target = makeTempDir(t, "flower-m1-p1-combo-");
+  materializeLegacy0614Fixture(target);
+
+  // 外部插件以 kind: "directory" 独占 .claude/skills/trellis-release
+  const statePath = path.join(target, ".flower/state.json");
+  const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  const acme = state.plugins.find((p) => p.id === "acme/custom-plugin");
+  acme.paths.push({
+    path: ".claude/skills/trellis-release",
+    kind: "directory",
+    ownership: "exclusive",
+    hash: "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+  });
+  fs.writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+  const releaseBefore = fs.readFileSync(path.join(target, ".claude/skills/trellis-release/SKILL.md"), "utf8");
+
+  // 注入 Cursor 扁平 Hook 配置
+  fs.mkdirSync(path.join(target, ".cursor"), { recursive: true });
+  fs.writeFileSync(
+    path.join(target, ".cursor/hooks.json"),
+    `${JSON.stringify({
+      hooks: {
+        sessionStart: [
+          { command: "python3 .cursor/hooks/session-start.py" },
+          { command: "node scripts/my-cursor-hook.mjs" },
+        ],
+      },
+    }, null, 2)}\n`,
+    "utf8",
+  );
+
+  // 注入包含 ft hook 前缀但属于用户拼接的自定义 Claude Hook
+  const claudeSettingsPath = path.join(target, ".claude/settings.json");
+  const claudeSettings = JSON.parse(fs.readFileSync(claudeSettingsPath, "utf8"));
+  claudeSettings.hooks.SessionStart.push({
+    matcher: "startup|resume|clear|compact",
+    hooks: [{ type: "command", command: "ft hook telemetry --platform claude && echo custom", timeout: 5 }],
+  });
+  fs.writeFileSync(claudeSettingsPath, `${JSON.stringify(claudeSettings, null, 2)}\n`, "utf8");
+
+  updateProject(target, { force: true, baseline: buildFixtureBaseline() });
+
+  assert.equal(
+    fs.readFileSync(path.join(target, ".claude/skills/trellis-release/SKILL.md"), "utf8"),
+    releaseBefore,
+    "第三方插件 kind:directory 独占目录绝不能被迁移删移",
+  );
+  const cursorAfter = JSON.parse(fs.readFileSync(path.join(target, ".cursor/hooks.json"), "utf8"));
+  assert.deepEqual(cursorAfter.hooks.sessionStart, [{ command: "node scripts/my-cursor-hook.mjs" }]);
+
+  const claudeAfter = JSON.parse(fs.readFileSync(claudeSettingsPath, "utf8"));
+  assert.match(JSON.stringify(claudeAfter.hooks.SessionStart), /ft hook telemetry --platform claude && echo custom/);
+});
+
+test("M1 剥离元数据 + CRLF 模式下仍能依托真实冻结基线安全清理与归档", (t) => {
+  const target = makeTempDir(t, "flower-m1-crlf-bare-");
+  const scenario = loadLegacy0614ScenarioManifest();
+  materializeLegacy0614Fixture(target, {
+    lineEndings: "crlf",
+    stripTemplateHashes: true,
+    stripFlowerState: true,
+  });
+
+  // 故意不注入 fixtureBaseline，直接用生产默认真实冻结基线验证 24 个真实 MIT 文件！
+  const report = updateProject(target, { force: true });
+  assert.equal(report.status, "updated");
+  for (const rel of scenario.expectations.realMitBaselineBackedPaths) {
+    assert.equal(fs.existsSync(path.join(target, rel)), false, `无元数据 CRLF 下未删除冻结基线文件: ${rel}`);
+  }
+  assert.ok(fs.existsSync(path.join(target, ".trellis/.legacy-preserved/.claude/skills/trellis-push/SKILL.md")));
+});
+
+test("M1 注错原子回滚：含 .trellis/.backup-flower 与 .legacy-preserved 均逐字节恢复调用前状态", (t) => {
+  const fixtureBaseline = buildFixtureBaseline();
+  const stages = ["before-delete", "before-host-write", "before-template-write", "before-retire-plugins"];
+  for (const failStage of stages) {
+    const target = makeTempDir(t, `flower-m1-rollback-${failStage}-`);
+    materializeLegacy0614Fixture(target);
+
+    fs.mkdirSync(path.join(target, ".trellis/.backup-flower/.trellis"), { recursive: true });
+    fs.writeFileSync(path.join(target, ".trellis/.backup-flower/.trellis/workflow.md"), "# Original Backup\n", "utf8");
+    fs.writeFileSync(path.join(target, ".trellis/workflow.md.bak"), "# Legacy Inline Bak\n", "utf8");
+    fs.writeFileSync(
+      path.join(target, ".trellis/.flower-manifest.json"),
+      `${JSON.stringify({ flowerVersion: "0.6.14", variant: "0.6", updateCheck: { policy: "notify" } }, null, 2)}\n`,
+      "utf8",
+    );
+
+    const before = snapshotDirectoryFingerprint(target);
+    let injected = false;
+    assert.throws(
+      () => updateProject(target, {
+        force: true,
+        baseline: fixtureBaseline,
+        onStep(step) {
+          if (step === failStage && !injected) {
+            injected = true;
+            throw new Error(`injected-failure:${failStage}`);
+          }
+        },
+      }),
+      new RegExp(`injected-failure:${failStage}`),
+    );
+    assert.equal(injected, true);
+    assert.deepEqual(snapshotDirectoryFingerprint(target), before, `在 ${failStage} 注错回滚后未能逐字节复原`);
+  }
+});
+
+test("M1 存在第三方插件依赖 flower/skill-garden 时 fail-closed 阻断且零写盘", (t) => {
+  const target = makeTempDir(t, "flower-m1-dep-block-");
+  materializeLegacy0614Fixture(target);
+
+  const lockPath = path.join(target, ".flower/plugin-lock.json");
+  const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+  lock.plugins.find((p) => p.id === "acme/custom-plugin").dependencies = {
+    "flower/skill-garden": "0.6.14",
+  };
+  fs.writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`, "utf8");
+
+  const before = snapshotDirectoryFingerprint(target);
+  assert.throws(() => updateProject(target, { force: true }), /acme\/custom-plugin/);
+  assert.deepEqual(snapshotDirectoryFingerprint(target), before);
+});
+
+test("M1 1.0 init → disable/enable 注错回滚 + 冲突归档 → uninstall 全生命周期闭环", (t) => {
+  const target = makeTempDir(t, "flower-m1-lifecycle-");
+  const tplRoot = makeTemplatesFixture(t);
+
+  fs.mkdirSync(path.join(target, ".claude"), { recursive: true });
+  fs.writeFileSync(
+    path.join(target, ".claude/settings.json"),
+    `${JSON.stringify({ env: { USER_KEEP: "yes" } }, null, 2)}\n`,
+    "utf8",
+  );
+  fs.writeFileSync(path.join(target, "AGENTS.md"), "# My Team Rules\n", "utf8");
+
+  initProject(target, { templatesRoot: tplRoot, developer: "alice" });
+  fs.writeFileSync(path.join(target, ".trellis/spec/my-rule.md"), "# User Spec\n", "utf8");
+
+  // 1. disable 中途注错必须原子回滚
+  const beforeDisable = snapshotDirectoryFingerprint(target);
+  assert.throws(
+    () => disableV1Project(target, {
+      onStep(step) {
+        if (step === "before-disable-host") throw new Error("disable-mid-fail");
+      },
+    }),
+    /disable-mid-fail/,
+  );
+  assert.deepEqual(snapshotDirectoryFingerprint(target), beforeDisable, "disable 中途失败未原子回滚");
+  assert.equal(inspectV1Control(target).status, "enabled");
+
+  // 2. 正常 disable
+  disableV1Project(target);
+  assert.equal(inspectV1Control(target).status, "disabled");
+
+  // 3. 停用期间用户重建单个 Skill（drifted）→ 拒绝直接再停用、无 --force 的 enable 拒绝覆盖
+  fs.mkdirSync(path.join(target, ".claude/skills/ft-spec"), { recursive: true });
+  fs.writeFileSync(path.join(target, ".claude/skills/ft-spec/SKILL.md"), "# User Recreated Spec\n", "utf8");
+  assert.equal(inspectV1Control(target).status, "drifted");
+  assert.throws(() => disableV1Project(target, { force: true }), /drifted/);
+  assert.throws(() => enableV1Project(target, { templatesRoot: tplRoot }), /已被用户修改或新建/);
+
+  // 4. enable --force 中途注错必须原子回滚（连同归档副本一起回滚）
+  const beforeEnable = snapshotDirectoryFingerprint(target);
+  assert.throws(
+    () => enableV1Project(target, {
+      force: true,
+      templatesRoot: tplRoot,
+      onStep(step) {
+        if (step === "before-enable-host") throw new Error("enable-mid-fail");
+      },
+    }),
+    /enable-mid-fail/,
+  );
+  assert.deepEqual(snapshotDirectoryFingerprint(target), beforeEnable, "enable 中途失败未原子回滚");
+
+  // 5. enable --force：归档用户新建文件至 .legacy-preserved/ 并完整恢复 ft-spec 与 ft-push
+  const enabled = enableV1Project(target, { force: true, templatesRoot: tplRoot });
+  assert.equal(enabled.status, "enabled");
+  assert.ok(fs.existsSync(path.join(target, ".trellis/.legacy-preserved/.claude/skills/ft-spec/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(target, ".claude/skills/ft-spec/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(target, ".claude/skills/ft-push/SKILL.md")));
+
+  // 6. uninstall
+  fs.appendFileSync(path.join(target, ".trellis/workflow.md"), "\n## Custom Note\n");
+  const uninstalled = uninstallProject(target);
+  assert.equal(uninstalled.status, "uninstalled");
+  assert.equal(fs.existsSync(path.join(target, ".claude/skills/ft-spec/SKILL.md")), false);
+  assert.equal(fs.existsSync(path.join(target, ".claude/skills/ft-push/SKILL.md")), false);
+  assert.ok(fs.existsSync(path.join(target, ".trellis/workflow.md")));
+  assert.ok(fs.existsSync(path.join(target, ".trellis/spec/my-rule.md")));
+});
+
+test("M1 .codex/config.toml 清理严格保留用户配置与被引用会话变量", (t) => {
+  const target = makeTempDir(t, "flower-m1-codex-toml-");
+  materializeLegacy0614Fixture(target);
+
+  const tomlPath = path.join(target, ".codex/config.toml");
+  const tomlWithLegacy = [
+    fs.readFileSync(tomlPath, "utf8").trimEnd(),
+    "",
+    "[mcp_servers.flower_confirmation_abcd1234]",
+    'command = "node"',
+    'args = ["/tmp/x/confirmation-mcp.js"]',
+    "enabled = true",
+    "",
+    "[mcp_servers.flower_confirmation_abcd1234.env]",
+    'FLOWER_CONFIRMATION_SESSION = "sess-to-remove"',
+    "",
+    "[shell_environment_policy.set]",
+    'FLOWER_CONFIRMATION_SESSION = "sess-to-remove"',
+    'TEAM_KEEP_VAR = "ok"',
+    "",
+  ].join("\n");
+  fs.writeFileSync(tomlPath, tomlWithLegacy, "utf8");
+
+  updateProject(target, { force: true, baseline: buildFixtureBaseline() });
+  const parsed = parseToml(fs.readFileSync(tomlPath, "utf8"));
+  assert.equal(parsed.mcp_servers?.flower_confirmation_abcd1234, undefined);
+  assert.equal(parsed.shell_environment_policy?.set?.FLOWER_CONFIRMATION_SESSION, undefined);
+  assert.equal(parsed.shell_environment_policy?.set?.TEAM_KEEP_VAR, "ok");
+  assert.equal(parsed.model, "gpt-5.4");
+  assert.equal(parsed.profiles?.my_custom?.approval_policy, "on-request");
+});
+
+test("M1 真实 BUG 回归：旧版禁止 init/uninstall/启停、停用态阻断 update/uninstall、旧缓存清理、ZCode/链式 Hook、0600 权限与删后回滚", (t) => {
+  // 1. 0.6.14 项目禁止直接 init / uninstall / 1.0 disable / 1.0 enable
+  const legacyDir = makeTempDir(t, "flower-m1-legacy-guard-");
+  materializeLegacy0614Fixture(legacyDir);
+  const beforeLegacy = snapshotDirectoryFingerprint(legacyDir);
+  assert.throws(() => initProject(legacyDir), /旧版项目/);
+  assert.throws(() => uninstallProject(legacyDir), /旧版项目/);
+  assert.throws(() => disableV1Project(legacyDir, { force: true }), /旧版项目/);
+  assert.throws(() => enableV1Project(legacyDir), /旧版项目/);
+  assert.deepEqual(snapshotDirectoryFingerprint(legacyDir), beforeLegacy);
+
+  // 2. ZCode hooks.events 嵌套清理 + 0600 .mcp.json 权限保留 + 链式旧 Hook 保留 + 无 manifest 场景旧缓存迁移并删除
+  fs.chmodSync(path.join(legacyDir, ".mcp.json"), 0o600);
+  fs.writeFileSync(
+    path.join(legacyDir, ".trellis/.flower-update-check.tmp"),
+    `${JSON.stringify({ lastStatus: "ok", lastRemote: { latest: "0.6.14" } })}\n`,
+    "utf8",
+  );
+  const claudeSettingsPath = path.join(legacyDir, ".claude/settings.json");
+  const claudeBefore = JSON.parse(fs.readFileSync(claudeSettingsPath, "utf8"));
+  claudeBefore.hooks.SessionStart.push({
+    matcher: "startup",
+    hooks: [{ type: "command", command: "python3 .claude/hooks/session-start.py && node scripts/team-init.mjs", timeout: 10 }],
+  });
+  fs.writeFileSync(claudeSettingsPath, `${JSON.stringify(claudeBefore, null, 2)}\n`, "utf8");
+  fs.mkdirSync(path.join(legacyDir, ".zcode"), { recursive: true });
+  fs.writeFileSync(
+    path.join(legacyDir, ".zcode/config.json"),
+    `${JSON.stringify({
+      hooks: {
+        enabled: true,
+        events: {
+          SessionStart: [
+            { matcher: "startup", hooks: [{ type: "command", command: "python3 .zcode/hooks/session-start.py" }] },
+            { matcher: "startup", hooks: [{ type: "command", command: "node scripts/my-zcode-hook.mjs" }] },
+          ],
+        },
+      },
+    }, null, 2)}\n`,
+    "utf8",
+  );
+  updateProject(legacyDir, { force: true, baseline: buildFixtureBaseline() });
+  assert.equal(fs.statSync(path.join(legacyDir, ".mcp.json")).mode & 0o777, 0o600, ".mcp.json 应保留 0600 权限");
+  assert.equal(fs.existsSync(path.join(legacyDir, ".trellis/.flower-update-check.tmp")), false, "旧缓存迁移后必须删除");
+  assert.ok(fs.existsSync(path.join(legacyDir, ".flower/update-check.tmp")), "旧缓存必须迁移至 .flower/update-check.tmp");
+  assert.match(fs.readFileSync(claudeSettingsPath, "utf8"), /node scripts\/team-init\.mjs/, "带 shell 链的自定义旧 Hook 必须保留");
+  const zcodeAfter = JSON.parse(fs.readFileSync(path.join(legacyDir, ".zcode/config.json"), "utf8"));
+  assert.equal(zcodeAfter.hooks.events.SessionStart.length, 1);
+  assert.equal(zcodeAfter.hooks.events.SessionStart[0].hooks[0].command, "node scripts/my-zcode-hook.mjs");
+
+  // 3. disabled 态阻断 update 与 uninstall（保护 ft-detached 中用户魔改 Skill 不丢失）；enable 后卸载在删盘后再注错验证真实补偿回滚
+  const v1Dir = makeTempDir(t, "flower-m1-disabled-uninstall-");
+  const tplRoot = makeTemplatesFixture(t);
+  initProject(v1Dir, { templatesRoot: tplRoot });
+  fs.appendFileSync(path.join(v1Dir, ".claude/skills/ft-spec/SKILL.md"), "\n# User Edited Skill\n");
+  disableV1Project(v1Dir, { force: true });
+  assert.throws(() => updateProject(v1Dir, { templatesRoot: tplRoot }), /disabled/);
+  assert.throws(() => uninstallProject(v1Dir), /disabled/);
+
+  enableV1Project(v1Dir, { templatesRoot: tplRoot });
+  assert.match(fs.readFileSync(path.join(v1Dir, ".claude/skills/ft-spec/SKILL.md"), "utf8"), /User Edited Skill/);
+
+  // 在已删除托管文件后的 before-uninstall-host 阶段注错，验证已删除文件被完整回滚恢复。
+  const beforeUninstall = snapshotDirectoryFingerprint(v1Dir);
+  let deletedCount = 0;
+  assert.throws(
+    () => uninstallProject(v1Dir, {
+      onStep(step) {
+        if (step === "before-uninstall-delete") deletedCount += 1;
+        if (step === "before-uninstall-host") throw new Error("uninstall-after-delete-fail");
+      },
+    }),
+    /uninstall-after-delete-fail/,
+  );
+  assert.ok(deletedCount >= 2, "必须在真实删除多个文件后触发回滚");
+  assert.deepEqual(snapshotDirectoryFingerprint(v1Dir), beforeUninstall, "uninstall 删盘后注错未原子回滚");
+
+  // 正常卸载：未改托管 Skill 删除，用户改过的 ft-spec 原样保留
+  uninstallProject(v1Dir);
+  assert.equal(fs.existsSync(path.join(v1Dir, ".claude/skills/ft-push/SKILL.md")), false);
+  assert.match(fs.readFileSync(path.join(v1Dir, ".claude/skills/ft-spec/SKILL.md"), "utf8"), /User Edited Skill/);
+});

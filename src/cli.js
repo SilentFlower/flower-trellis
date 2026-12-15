@@ -82,6 +82,9 @@ function printHelp() {
   flower-trellis update-check <get|set|disable|enable|snooze|skip|reset>
                                                         管理启动更新策略
   flower-trellis telemetry <status|enable|disable>       管理匿名安装遥测
+  flower-trellis hook <session-start|telemetry>         无 Python 宿主 Hook 运行时
+  flower-trellis task <new|list|current|complete>       极简任务目录与状态管理
+  flower-trellis spec lint                              Spec 活规范确定性健康体检
   flower-trellis status                                 检查项目级 Trellis 开关状态
   flower-trellis disable                                项目级关闭 Trellis
   flower-trellis enable                                 项目级恢复 Trellis
@@ -171,6 +174,18 @@ async function main() {
     } else if (cmd === "telemetry") {
       const { telemetry } = await import("./commands/telemetry.js");
       await telemetry(ctx);
+    } else if (cmd === "hook") {
+      const { hook } = await import("./commands/hook.js");
+      const code = await hook(ctx);
+      if (code !== 0) process.exitCode = code;
+    } else if (cmd === "task") {
+      const { task } = await import("./commands/task.js");
+      const code = await task(ctx);
+      if (code !== 0) process.exitCode = code;
+    } else if (cmd === "spec") {
+      const { spec } = await import("./commands/spec.js");
+      const code = await spec(ctx);
+      if (code !== 0) process.exitCode = code;
     } else if (cmd === "trellis" || TRELLIS_CONTROL_COMMANDS.has(cmd)) {
       const { trellis } = await import("./commands/trellis.js");
       // 顶层 status/enable/disable 与 `trellis <子命令>` 等价:把子命令补回透传参数首位。

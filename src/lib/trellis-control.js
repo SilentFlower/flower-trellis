@@ -2,10 +2,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  collectPlatformTemplates,
+  collectLegacyPlatformControlEntries,
   getConfiguredPlatforms,
-} from "@mindfoldhq/trellis/dist/configurators/index.js";
-import { computeHash } from "@mindfoldhq/trellis/dist/utils/template-hash.js";
+} from "../core/sync/managed-scopes.js";
+import { computeTemplateHash as computeHash } from "../core/sync/hash.js";
 import { flowerVersion, trellisVersion } from "./versions.js";
 import { cancelProjectConfirmations } from "./confirmation-lifecycle.js";
 import {
@@ -308,13 +308,13 @@ function discoverIntegrationTargets(projectRoot) {
   }
 
   for (const platform of configuredPlatforms) {
-    const templates = collectPlatformTemplates(platform) || new Map();
-    for (const [relativePath, content] of templates) {
-      if (shouldExcludeTarget(relativePath)) continue;
-      const target = targetRecord(targets, relativePath);
+    const entries = collectLegacyPlatformControlEntries(platform);
+    for (const entry of entries) {
+      if (shouldExcludeTarget(entry.path)) continue;
+      const target = targetRecord(targets, entry.path);
       target.owners.add(`trellis-platform:${platform}`);
-      target.templateHashes.add(computeHash(content));
-      target.templateContents.push(content);
+      for (const hash of entry.hashes) target.templateHashes.add(hash);
+      if (entry.jsonFragment) target.templateContents.push(entry.jsonFragment);
     }
   }
 
@@ -472,7 +472,7 @@ function objectReferencesTrellis(value, managedPaths) {
       stringReferencesManagedPath(value[key], managedPaths));
 }
 
-function removeManagedJsonNodes(value, managedPaths, root = false) {
+function removeManagedJsonNodes(value, managedPaths, root = false, insideHooksMap = false) {
   if (Array.isArray(value)) {
     const next = [];
     for (const entry of value) {
@@ -486,8 +486,12 @@ function removeManagedJsonNodes(value, managedPaths, root = false) {
     if (!root && objectReferencesTrellis(value, managedPaths)) return REMOVE_NODE;
     const next = {};
     for (const [key, entry] of Object.entries(value)) {
-      const nested = removeManagedJsonNodes(entry, managedPaths);
+      const nested = removeManagedJsonNodes(entry, managedPaths, false, key === "hooks");
       if (nested === REMOVE_NODE) continue;
+      // 仅当 hooks 下的事件数组原本非空且本轮被清理至空时，移除空事件键以便清空空 hooks 对象。
+      if (insideHooksMap && Array.isArray(entry) && entry.length > 0 && Array.isArray(nested) && nested.length === 0) {
+        continue;
+      }
       if ((key === "hooks" || key === "enabledPlugins") && isPlainObject(nested) && Object.keys(nested).length === 0) {
         continue;
       }

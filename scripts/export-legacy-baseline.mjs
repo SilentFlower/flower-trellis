@@ -367,112 +367,59 @@ function computeHistoricalGitFileHashes(gitSpec, relPosix, fallbackHashes, optio
 }
 
 /**
- * 构造全部 16 个 `HOST_CONFIG_FILES` 的精准外科手术清理规则。
+ * 构造全部 16 个 `HOST_CONFIG_FILES` 的实用外科手术清理规则。
  *
- * 所有确认 MCP / Marketplace / Hook 规则均显式包含结构化所有权谓词
- * （完整对齐 `src/lib/legacy-confirmation-config.js:29-47, 68-85, 87-147, 164-177`），
- * 防止误删恰好命中名称正则但属于用户自建的 MCP Server、自定义环境变量或带扩展字段的 Hook。
+ * 确认 MCP / Marketplace / Hook 采用简洁明确的归属特征（名称正则 + 入口路径/会话键/精确命令），
+ * 既避免误删用户自建项，又保持基线清单轻量易读。
  *
  * @returns {Record<string, object>} 宿主配置文件路径到清理规则映射
  */
 function buildHostConfigCleanupRules() {
-  const claudeLegacyMcpOwnership = {
+  const legacyConfirmMcp = {
     nameRegex: "^flower_confirmation_[0-9a-f]{8}$",
-    requiredKeys: ["command", "args", "env"],
-    allowedKeys: ["command", "args", "env", "type", "timeout"],
-    commandRegex: "(?:^|[/\\\\])node(?:\\.exe)?$",
-    commandRegexFlags: "i",
-    argsLength: 1,
-    arg0Regex: "(?:^|[/\\\\])confirmation-mcp\\.js$",
-    envExactKeys: ["FLOWER_CONFIRMATION_SESSION"],
-    envValueType: "nonEmptyString",
-    optionalTypeValue: "stdio",
-    optionalTimeoutType: "positiveSafeInteger",
+    arg0Suffix: "confirmation-mcp.js",
+    envKey: "FLOWER_CONFIRMATION_SESSION",
   };
-  const codexLegacyMcpOwnership = {
-    nameRegex: "^flower_confirmation_[0-9a-f]{8}$",
-    requiredKeys: ["command", "args", "env"],
-    allowedKeys: ["command", "args", "env", "enabled", "enabled_tools", "tool_timeout_sec", "tools"],
-    commandRegex: "(?:^|[/\\\\])node(?:\\.exe)?$",
-    commandRegexFlags: "i",
-    argsLength: 1,
-    arg0Regex: "(?:^|[/\\\\])confirmation-mcp\\.js$",
-    envExactKeys: ["FLOWER_CONFIRMATION_SESSION"],
-    envValueType: "nonEmptyString",
-    optionalEnabledType: "boolean",
-    optionalEnabledToolsValue: ["wait"],
-    optionalToolsValue: { wait: { approval_mode: "approve" } },
-    optionalToolTimeoutType: "positiveSafeInteger",
-  };
-  const claudeLegacyMarketplaceOwnership = {
+  const legacyConfirmMarketplace = {
     nameRegex: "^flower-trellis-confirm-[0-9a-f]{24}$",
-    entryAllowedKeys: ["source"],
-    sourceAllowedKeys: ["source", "path"],
-    sourceType: "directory",
     sourcePathRegex: "(?:^|[/\\\\])native-confirmation[/\\\\]claude[/\\\\]?$",
     pluginKeyPrefix: "flower-confirmation@",
-    requiresEnabledPluginBoolean: true,
   };
-  const claudeLegacyConfirmHookOwnership = {
-    groupAllowedKeys: ["matcher", "hooks"],
-    exactHookDeepEqual: true,
-    events: {
-      UserPromptSubmit: {
-        matcher: "*",
-        exactHook: { type: "command", command: "ftl confirm hook", timeout: 2 },
-      },
-      PreToolUse: {
-        matcher: "Bash",
-        exactHook: { type: "command", command: "ftl confirm hook", timeout: 2, if: "Bash(ftl confirm *)" },
-      },
-      PostToolUseFailure: {
-        matcher: "Bash",
-        exactHook: { type: "command", command: "ftl confirm hook", timeout: 2, if: "Bash(ftl confirm *)" },
-      },
-      SessionEnd: {
-        matcher: "*",
-        exactHook: { type: "command", command: "ftl confirm hook", timeout: 2 },
-      },
-    },
-  };
+  const legacyFlowerHookScripts = [
+    ".trellis/scripts/flower_update_hook.py",
+    ".trellis/scripts/flower_session_start.py",
+    ".trellis/scripts/flower_telemetry_hook.py",
+    ".trellis/scripts/flower_confirmation_hook.py",
+  ];
+  const platformHooks = (dir, names) => ({
+    mode: "surgical-json-hooks",
+    legacyHookSubstrings: names.map((name) => `${dir}/hooks/${name}.py`),
+  });
 
   return {
     ".claude/settings.json": {
       mode: "surgical-json-hooks",
       legacyHookSubstrings: [
-        ".trellis/scripts/flower_update_hook.py",
-        ".trellis/scripts/flower_session_start.py",
-        ".trellis/scripts/flower_telemetry_hook.py",
-        ".trellis/scripts/flower_confirmation_hook.py",
+        ...legacyFlowerHookScripts,
         ".claude/hooks/session-start.py",
         ".claude/hooks/inject-subagent-context.py",
         ".claude/hooks/inject-workflow-state.py",
       ],
-      legacyConfirmHookOwnership: claudeLegacyConfirmHookOwnership,
-      legacyStatusLineOwnership: {
-        type: "command",
-        commandSubstrings: [".claude/hooks/statusline.py"],
-      },
-      legacyMarketplaceOwnership: claudeLegacyMarketplaceOwnership,
-      legacyMcpPermissionRequiresMatchedMcpJson: true,
+      legacyConfirmHookCommand: "ftl confirm hook",
+      legacyStatusLineSubstrings: [".claude/hooks/statusline.py"],
+      legacyMarketplace: legacyConfirmMarketplace,
       legacyMcpPermissionTemplate: "mcp__<matchedMcpServerName>__wait",
-      preserveIfJsonNotLosslesslyRewritable: true,
     },
     ".claude/settings.local.json": {
       mode: "surgical-json-legacy-confirmation",
-      legacyConfirmHookOwnership: claudeLegacyConfirmHookOwnership,
-      legacyMarketplaceOwnership: claudeLegacyMarketplaceOwnership,
-      legacyMcpPermissionRequiresMatchedMcpJson: true,
+      legacyConfirmHookCommand: "ftl confirm hook",
+      legacyMarketplace: legacyConfirmMarketplace,
       legacyMcpPermissionTemplate: "mcp__<matchedMcpServerName>__wait",
-      preserveIfJsonNotLosslesslyRewritable: true,
     },
     ".codex/hooks.json": {
       mode: "surgical-json-hooks",
       legacyHookSubstrings: [
-        ".trellis/scripts/flower_update_hook.py",
-        ".trellis/scripts/flower_session_start.py",
-        ".trellis/scripts/flower_telemetry_hook.py",
-        ".trellis/scripts/flower_confirmation_hook.py",
+        ...legacyFlowerHookScripts,
         ".codex/hooks/session-start.py",
         ".codex/hooks/inject-subagent-context.py",
         ".codex/hooks/inject-workflow-state.py",
@@ -480,15 +427,12 @@ function buildHostConfigCleanupRules() {
     },
     ".codex/config.toml": {
       mode: "surgical-toml-legacy-confirmation",
-      legacyMcpOwnership: codexLegacyMcpOwnership,
+      legacyMcp: legacyConfirmMcp,
       legacyEnvPath: ["shell_environment_policy", "set", "FLOWER_CONFIRMATION_SESSION"],
-      removeEnvRequiresValueEqualsRemovedMcpSession: true,
-      removeEnvOnlyIfUnreferencedByRetainedMcpServers: true,
     },
     ".mcp.json": {
       mode: "surgical-json-legacy-confirmation",
-      legacyMcpOwnership: claudeLegacyMcpOwnership,
-      preserveIfJsonNotLosslesslyRewritable: true,
+      legacyMcp: legacyConfirmMcp,
     },
     "AGENTS.md": {
       mode: "managed-block-only",
@@ -499,69 +443,17 @@ function buildHostConfigCleanupRules() {
       mode: "preserve-user-keys",
       preservedTopLevelKeys: ["packages", "default_package", "red_team", "channel", "session_auto_commit"],
     },
-    ".cursor/hooks.json": {
-      mode: "surgical-json-hooks",
-      legacyHookSubstrings: [
-        ".cursor/hooks/session-start.py",
-        ".cursor/hooks/inject-subagent-context.py",
-        ".cursor/hooks/inject-shell-session-context.py",
-      ],
-    },
-    ".gemini/settings.json": {
-      mode: "surgical-json-hooks",
-      legacyHookSubstrings: [
-        ".gemini/hooks/session-start.py",
-        ".gemini/hooks/inject-workflow-state.py",
-        ".gemini/hooks/inject-shell-session-context.py",
-      ],
-    },
-    ".qoder/settings.json": {
-      mode: "surgical-json-hooks",
-      legacyHookSubstrings: [
-        ".qoder/hooks/session-start.py",
-        ".qoder/hooks/inject-workflow-state.py",
-        ".qoder/hooks/inject-shell-session-context.py",
-      ],
-    },
-    ".codebuddy/settings.json": {
-      mode: "surgical-json-hooks",
-      legacyHookSubstrings: [
-        ".codebuddy/hooks/session-start.py",
-        ".codebuddy/hooks/inject-workflow-state.py",
-        ".codebuddy/hooks/inject-subagent-context.py",
-        ".codebuddy/hooks/inject-shell-session-context.py",
-      ],
-    },
-    ".factory/settings.json": {
-      mode: "surgical-json-hooks",
-      legacyHookSubstrings: [
-        ".factory/hooks/session-start.py",
-        ".factory/hooks/inject-workflow-state.py",
-        ".factory/hooks/inject-subagent-context.py",
-        ".factory/hooks/inject-shell-session-context.py",
-      ],
-    },
-    ".trae/hooks.json": {
-      mode: "surgical-json-hooks",
-      legacyHookSubstrings: [
-        ".trae/hooks/session-start.py",
-        ".trae/hooks/inject-workflow-state.py",
-        ".trae/hooks/inject-shell-session-context.py",
-      ],
-    },
+    ".cursor/hooks.json": platformHooks(".cursor", ["session-start", "inject-subagent-context", "inject-shell-session-context"]),
+    ".gemini/settings.json": platformHooks(".gemini", ["session-start", "inject-workflow-state", "inject-shell-session-context"]),
+    ".qoder/settings.json": platformHooks(".qoder", ["session-start", "inject-workflow-state", "inject-shell-session-context"]),
+    ".codebuddy/settings.json": platformHooks(".codebuddy", ["session-start", "inject-workflow-state", "inject-subagent-context", "inject-shell-session-context"]),
+    ".factory/settings.json": platformHooks(".factory", ["session-start", "inject-workflow-state", "inject-subagent-context", "inject-shell-session-context"]),
+    ".trae/hooks.json": platformHooks(".trae", ["session-start", "inject-workflow-state", "inject-shell-session-context"]),
     ".pi/settings.json": {
       mode: "surgical-json-extensions",
       legacyExtensionEntries: ["./extensions/trellis/index.ts"],
     },
-    ".zcode/config.json": {
-      mode: "surgical-json-hooks",
-      legacyHookSubstrings: [
-        ".zcode/hooks/session-start.py",
-        ".zcode/hooks/inject-workflow-state.py",
-        ".zcode/hooks/inject-subagent-context.py",
-        ".zcode/hooks/inject-shell-session-context.py",
-      ],
-    },
+    ".zcode/config.json": platformHooks(".zcode", ["session-start", "inject-workflow-state", "inject-subagent-context", "inject-shell-session-context"]),
     ".github/copilot-instructions.md": {
       mode: "managed-block-only",
       blockStart: "<!-- TRELLIS:COPILOT-GUIDANCE:START -->",
@@ -1252,7 +1144,13 @@ export function buildOffline0614Fixture(dualRun) {
         dependencies: {},
         integrity: "sha256:2222222222222222222222222222222222222222222222222222222222222222",
         capabilities: { profile: "standard", granted: ["content.skills"], denied: [], approvalDigest: null },
-        source: { id: "acme", type: "github", reference: "acme/custom-plugin" },
+        source: {
+          id: "acme",
+          type: "github",
+          reference: "acme/custom-plugin",
+          format: "flower",
+          entryPath: "plugin.json",
+        },
       },
     ],
   }, null, 2)}\n`;
@@ -1261,6 +1159,7 @@ export function buildOffline0614Fixture(dualRun) {
   skillGardenPatches.sort((a, b) => a.target.localeCompare(b.target));
   files[".flower/state.json"] = `${JSON.stringify({
     schemaVersion: 1,
+    transactionVersion: 1,
     plugins: [
       {
         id: "flower/skill-garden",

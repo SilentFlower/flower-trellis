@@ -12,7 +12,7 @@ import { isRemoteCacheFresh, cachedReleaseNotes } from "./update-check-cache.js"
 import { isRunningViaNpx } from "./runtime-env.js";
 import { flowerVersion, trellisVersion } from "./versions.js";
 import { ProjectStore } from "../plugin/state/project-store.js";
-import { SKILL_GARDEN_PLUGIN_ID } from "../builtin-plugins/skill-garden/provider.js";
+import { LEGACY_SKILL_GARDEN_PLUGIN_ID as SKILL_GARDEN_PLUGIN_ID } from "../constants.js";
 
 /** 上游 trellis update 支持的批量冲突处理参数。 */
 const CONFLICT_FLAGS = new Set(["-f", "--force", "-s", "--skip-all", "-n", "--create-new"]);

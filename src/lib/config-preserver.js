@@ -1,13 +1,25 @@
 import fs from "node:fs";
 import path from "node:path";
 
+/** 1.0 `.trellis/config.yaml` 用户本地配置保留白名单。 */
+export const V1_PRESERVED_TOP_LEVEL_KEYS = Object.freeze([
+  "packages",
+  "default_package",
+  "red_team",
+  "channel",
+  "session_auto_commit",
+]);
+
 /**
  * flower-trellis 在 update 前后需要保留的项目本地配置 key。
  *
  * 这些字段描述目标项目自身结构,不是 Trellis 模板默认值;用户在上游冲突菜单里选择
  * "Apply Overwrite to all" 时,它们最容易被整文件模板覆盖。
  */
-const PRESERVED_TOP_LEVEL_KEYS = ["packages", "default_package", "confirmation_timeout"];
+const PRESERVED_TOP_LEVEL_KEYS = [
+  ...V1_PRESERVED_TOP_LEVEL_KEYS,
+  "confirmation_timeout",
+];
 
 /** 返回目标项目 `.trellis/config.yaml` 路径。 */
 function configPath(target) {
@@ -19,10 +31,11 @@ function leadingWhitespace(line) {
   return line.match(/^\s*/)?.[0] || "";
 }
 
-/** 判断一行是否是未注释的顶层 YAML key。 */
+/** 判断一行是否是未注释的顶层 YAML key（支持裸键及单/双引号键）。 */
 function isTopLevelKey(line) {
   const trimmed = line.trim();
-  return Boolean(trimmed && !trimmed.startsWith("#") && !leadingWhitespace(line) && /^[^:#]+:/.test(trimmed));
+  if (!trimmed || trimmed.startsWith("#") || leadingWhitespace(line)) return false;
+  return /^(?:"[^"\r\n]+"|'[^'\r\n]+'|[^:#\s][^:#]*)\s*:/.test(trimmed);
 }
 
 /** 转义正则中的特殊字符。 */
@@ -30,10 +43,11 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** 判断一行是否是指定的未注释顶层 YAML key。 */
+/** 判断一行是否是指定的未注释顶层 YAML key（支持 `key:`、`"key":`、`'key':`）。 */
 function isNamedTopLevelKey(line, key) {
   const trimmed = line.trim();
-  return isTopLevelKey(line) && new RegExp(`^${escapeRegExp(key)}\\s*:`).test(trimmed);
+  const escaped = escapeRegExp(key);
+  return isTopLevelKey(line) && new RegExp(`^(?:${escaped}|"${escaped}"|'${escaped}')\\s*:`).test(trimmed);
 }
 
 /** 找到指定顶层 key 的行号。 */
@@ -120,15 +134,19 @@ function replaceOrAppendTopLevelBlock(lines, key, text) {
  * 捕获目标项目 `.trellis/config.yaml` 中需要在 update 后保留的本地配置块。
  *
  * @param {string} target 目标项目根目录
+ * @param {{keys?:readonly string[]}} [options] 可选保留键白名单（默认兼容 0.6/1.0 全部保留键）
  * @returns {{entries: Array<{key: string, text: string}>}} 配置保护快照
  */
-export function captureConfigPreserveSnapshot(target) {
+export function captureConfigPreserveSnapshot(target, options = {}) {
   const file = configPath(target);
   if (!fs.existsSync(file)) return { entries: [] };
 
+  const keys = Array.isArray(options.keys) && options.keys.length > 0
+    ? options.keys
+    : PRESERVED_TOP_LEVEL_KEYS;
   try {
     const content = fs.readFileSync(file, "utf8");
-    const entries = PRESERVED_TOP_LEVEL_KEYS
+    const entries = keys
       .map((key) => extractTopLevelBlock(content, key))
       .filter(Boolean);
     return { entries };
@@ -140,26 +158,30 @@ export function captureConfigPreserveSnapshot(target) {
 /**
  * 把 update 前捕获的本地配置块恢复到当前 `.trellis/config.yaml`。
  *
- * 只替换或追加白名单顶层块,避免用旧配置整文件覆盖上游新增模板段落。
+ * 只替换或追加白名单顶层块,避免用旧配置整文件覆盖模板新增段落。
  *
  * @param {string} target 目标项目根目录
  * @param {{entries?: Array<{key: string, text: string}>}|null} snapshot 配置保护快照
+ * @param {{keys?:readonly string[]}} [options] 可选允许恢复键白名单
  * @returns {{restored: boolean, keys: string[]}} 是否写入以及被恢复的 key
  */
-export function restoreConfigPreserveSnapshot(target, snapshot) {
+export function restoreConfigPreserveSnapshot(target, snapshot, options = {}) {
   const entries = Array.isArray(snapshot?.entries) ? snapshot.entries : [];
   if (entries.length === 0) return { restored: false, keys: [] };
 
   const file = configPath(target);
   if (!fs.existsSync(file)) return { restored: false, keys: [] };
 
+  const allowedKeys = Array.isArray(options.keys) && options.keys.length > 0
+    ? options.keys
+    : PRESERVED_TOP_LEVEL_KEYS;
   try {
     const current = fs.readFileSync(file, "utf8");
     const lines = splitYamlLines(current);
     const restoredKeys = [];
 
     for (const entry of entries) {
-      if (!entry || !PRESERVED_TOP_LEVEL_KEYS.includes(entry.key) || typeof entry.text !== "string") {
+      if (!entry || !allowedKeys.includes(entry.key) || typeof entry.text !== "string") {
         continue;
       }
       if (replaceOrAppendTopLevelBlock(lines, entry.key, entry.text)) {
@@ -174,7 +196,8 @@ export function restoreConfigPreserveSnapshot(target, snapshot) {
 
     fs.writeFileSync(file, desired);
     return { restored: true, keys: restoredKeys };
-  } catch {
+  } catch (error) {
+    if (options.strict === true) throw error;
     return { restored: false, keys: [] };
   }
 }

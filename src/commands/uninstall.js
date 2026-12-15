@@ -5,6 +5,7 @@ import {
 } from "../builtin-plugins/skill-garden/uninstall.js";
 import { hasHelpFlag } from "../lib/cli-args.js";
 import { cancelProjectConfirmations } from "../lib/confirmation-lifecycle.js";
+import { isV1SyncEnabled, runV1UninstallCommand } from "../core/sync/cli-adapter.js";
 
 /** 打印 uninstall 命令帮助。 */
 function printUninstallHelp() {
@@ -30,6 +31,10 @@ function printUninstallHelp() {
 export async function uninstall(ctx) {
   if (hasHelpFlag(ctx.passthrough)) {
     printUninstallHelp();
+    return;
+  }
+  if (isV1SyncEnabled()) {
+    runV1UninstallCommand(ctx);
     return;
   }
   const { target } = ctx;

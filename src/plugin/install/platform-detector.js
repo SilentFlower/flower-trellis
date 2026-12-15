@@ -17,17 +17,32 @@ export function listPluginPlatforms() {
     .sort(compareUtf8);
 }
 
+function isV1Project(projectRoot) {
+  const versionFile = path.join(projectRoot, ".trellis", ".version");
+  if (!fs.existsSync(versionFile)) return false;
+  try {
+    const raw = fs.readFileSync(versionFile, "utf8").trim();
+    const major = Number.parseInt(raw.split(".")[0], 10);
+    return Number.isFinite(major) && major >= 1;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 判断物理 Skill target 中的单个逻辑平台是否已经启用。
  *
  * @param {string} projectRoot 项目根
- * @param {{root:string,detectPaths?:Record<string,string>}} descriptor Skill target 描述
+ * @param {{root:string,detectPaths?:Record<string,string|string[]>,v1DetectPaths?:Record<string,string|string[]>}} descriptor Skill target 描述
  * @param {string} platform 逻辑平台 ID
  * @returns {boolean} 是否存在平台原生检测证据
  */
 function isPlatformDetected(projectRoot, descriptor, platform) {
-  const detectPath = descriptor.detectPaths?.[platform] || descriptor.root;
-  return fs.existsSync(path.join(projectRoot, ...detectPath.split("/")));
+  const configured = (isV1Project(projectRoot) && descriptor.v1DetectPaths?.[platform])
+    || descriptor.detectPaths?.[platform]
+    || descriptor.root;
+  const candidates = Array.isArray(configured) ? configured : [configured];
+  return candidates.some((detectPath) => fs.existsSync(path.join(projectRoot, ...detectPath.split("/"))));
 }
 
 /**

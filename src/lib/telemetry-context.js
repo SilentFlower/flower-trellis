@@ -4,7 +4,7 @@ import path from "node:path";
 import { clearTelemetryQueue, readTelemetryJson, writeTelemetryJson, withTelemetryLock } from "./telemetry-files.js";
 import { flowerConfigDirectory } from "../plugin/sources/user-source-store.js";
 import { ProjectStore } from "../plugin/state/project-store.js";
-import { SKILL_GARDEN_PLUGIN_ID } from "../builtin-plugins/skill-garden/provider.js";
+import { LEGACY_SKILL_GARDEN_PLUGIN_ID as SKILL_GARDEN_PLUGIN_ID } from "../constants.js";
 import { readGitDeveloper } from "./developer.js";
 import { readManifest } from "./manifest.js";
 import { flowerVersion, trellisVersion } from "./versions.js";

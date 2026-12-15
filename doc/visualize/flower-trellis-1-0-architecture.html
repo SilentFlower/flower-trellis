@@ -651,8 +651,8 @@
           <g>
             <rect x="330" y="302" width="520" height="44" rx="7" fill="#020617"/>
             <rect x="330" y="302" width="520" height="44" rx="7" fill="rgba(8, 51, 68, 0.52)" stroke="#22d3ee" stroke-width="1.6"/>
-            <text x="590" y="321" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">Core 3：src/core/runtime/（ft hook + ft task · 零 Python 轻运行时）</text>
-            <text x="590" y="337" fill="#67e8f9" font-size="8.8" text-anchor="middle">取代 20+ 旧 Python Hook 与脚本，让业务仓 .trellis/scripts/ 直接归零（0 KB）</text>
+            <text x="590" y="321" fill="#f8fafc" font-size="10.4" font-weight="700" text-anchor="middle">Core 3：src/core/runtime/（ft hook / ft task / ft spec lint · 零 Python）</text>
+            <text x="590" y="337" fill="#67e8f9" font-size="8.6" text-anchor="middle">取代 20+ 旧 Python 脚本使 scripts/ 归零（0 KB）；内置 Spec 死路径与预算体检</text>
           </g>
 
           <!-- 异步事件总线（位于 Core 3 与 Core 4/5 之间的间隙，不压节点） -->
@@ -812,7 +812,7 @@
 ├── src/
 │   ├── <span class="t-new">core/</span>
 │   │   ├── <span class="t-new">sync/             [Core 1] 模板渲染 · 三方哈希 · 0.6→1.0 迁移</span>
-│   │   ├── <span class="t-new">runtime/          [Core 3] ft hook / ft task（取代 .py，零 Python）</span>
+│   │   ├── <span class="t-new">runtime/          [Core 3] ft hook / ft task / ft spec lint（零 Python）</span>
 │   │   ├── <span class="t-new">channel/          [Core 4] events.jsonl + claude/codex + red-team</span>
 │   │   ├── <span class="t-new">loop/             [Core 5] 极简 ft loop（~500 行纯 Node.js）</span>
 │   │   └── <span class="t-new">mem/              [Core 6] 净室跨会话检索</span>
@@ -870,7 +870,7 @@
           <ul class="skill-list">
             <li class="skill-item">
               <div class="skill-top"><span class="skill-name">ft-spec</span><span class="skill-size">合 3 为 1 · ~10 KB</span></div>
-              <div class="skill-note">合并原 before-dev + update-spec + spec-bootstrap，专管 .trellis/spec/</div>
+              <div class="skill-note">合并原 before-dev + update-spec + spec-bootstrap：先下沉单测/Lint、再覆盖、禁追加，配 ft spec lint 提供 prune 清理瘦身</div>
             </li>
             <li class="skill-item">
               <div class="skill-top"><span class="skill-name">ft-design</span><span class="skill-size">替 brainstorm · ~8 KB</span></div>
@@ -1387,7 +1387,7 @@
           </div>
           <ul>
             <li>• <strong>M0（基线冻结）</strong>：冻结 0.5/0.6 全量清单（含旧 Skill / 4 Agent / Hook / scripts）与默认哈希；录制真实 0.6.14 回归 fixture；锁定留/解耦/删清单。</li>
-            <li>• <strong>M1（内部底座，不发半残版）</strong>：剥离 update-transaction 等上游 dist/ import；实现 src/core/sync/、ft hook/task 与 5 步迁移器，离线回归全绿。</li>
+            <li>• <strong>M1（内部底座，不发半残版）</strong>：剥离 update-transaction 等上游 dist/ import；实现 src/core/sync/、ft hook/task/spec lint 与 5 步迁移器，离线回归全绿。</li>
             <li>• <strong>M2a（1.0.0-alpha.1 去上游闭环）</strong>：净室自研 ft channel + ft red-team + ft mem + 14 个 ft-* Skill；彻底清零 @mindfoldhq/trellis、node-pty、skill-garden 子模块、49 patch 与旧 Python 脚本，原 6 垂直工具并入主仓。</li>
             <li>• <strong>M2b（1.0.0-alpha.2 极简循环）</strong>：落地 ~500 行精炼版 src/core/loop/（ft loop），绝不 1:1 搬运 4,485 行历史包袱。</li>
             <li>• <strong>M3（1.0.0-beta.1）</strong>：java-maven 插件化；在 vibecoding-bench 真实升级并狗食 1~2 周（零丢失、0KB scripts、瘦身 ≥75%）。</li>
@@ -1418,7 +1418,7 @@
           <ul>
             <li>• <strong>净室零 AGPL 红线</strong>：M2a 严禁复制 node_modules/@mindfoldhq/trellis 源码，CI 增加依赖协议扫描确保零 AGPL。</li>
             <li>• <strong>零静默删用户魔改</strong>：不在旧冻结清单 = 零触碰；在清单且哈希未变 = 自动清理；在清单但哈希变了 = 移入 .legacy-preserved/，绝不删除。</li>
-            <li>• <strong>防再次膨胀硬预算</strong>：核心 Skill 严控在 14 个 ft-*（总计 ≤140 KB，全按需懒加载）、业务仓 .trellis/scripts/ 保持 0 KB、workflow.md ≤6 KB（红线 10 KB）。</li>
+            <li>• <strong>防再次膨胀与 Spec 防腐红线</strong>：核心 Skill 严控 14 个 ft-*（≤140 KB）、.trellis/scripts/ 保持 0 KB、workflow.md ≤6 KB（红线 10 KB）；单份 Spec 提醒 200 行/10 KB（红线 400 行/20 KB），能下沉单测/Lint 绝不写文档。</li>
             <li>• <strong>永不复辟历史包袱</strong>：不重新引入倒计时确认、强制路由与每轮状态面包屑；大改里程碑动代码前强制过一次写前红队。</li>
           </ul>
         </div>

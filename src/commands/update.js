@@ -16,8 +16,7 @@ import {
   snapshotUpdateBackups,
 } from "../lib/update-backups.js";
 import { ProjectStore } from "../plugin/state/project-store.js";
-import { resolveSkillGardenPlatforms } from "../builtin-plugins/skill-garden/runtime.js";
-import { SKILL_GARDEN_PLUGIN_ID } from "../builtin-plugins/skill-garden/provider.js";
+import { LEGACY_SKILL_GARDEN_PLUGIN_ID as SKILL_GARDEN_PLUGIN_ID } from "../constants.js";
 import { showCommandCompletion } from "../lib/command-completion.js";
 import { reportTelemetry } from "../lib/telemetry.js";
 import { selectVariant } from "../lib/variant.js";
@@ -32,6 +31,7 @@ import {
 } from "../lib/update-transaction.js";
 import { runWithTrellisIntegrationEnabled } from "../lib/trellis-control.js";
 import { classifyLockReachability } from "../plugin/lock-reachability.js";
+import { isV1SyncEnabled, runV1UpdateCommand } from "../core/sync/cli-adapter.js";
 
 const SILENT_OUTPUT = Object.freeze({
   columns: 80,
@@ -131,6 +131,8 @@ export async function replayPlugins(ctx, target, dryRun, compensationSnapshot = 
     }
     : undefined;
   if (ctx.enhance) {
+    // 仅在旧 0.6.x 路径按需动态加载 skill-garden runtime，避免 1.0 同步通道提前加载上游 dist/。
+    const { resolveSkillGardenPlatforms } = await import("../builtin-plugins/skill-garden/runtime.js");
     const declared = pluginsFile.plugins
       .some(({ id }) => id === SKILL_GARDEN_PLUGIN_ID);
     const code = await plugin({
@@ -262,6 +264,10 @@ export async function update(ctx) {
 async function executeUpdate(ctx) {
   if (hasHelpFlag(ctx.passthrough)) {
     printUpdateHelp();
+    return;
+  }
+  if (isV1SyncEnabled()) {
+    runV1UpdateCommand(ctx);
     return;
   }
   const dryRun = ctx.passthrough.includes("--dry-run");

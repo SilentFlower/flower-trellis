@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { ProjectStore } from "../plugin/state/project-store.js";
-import { SKILL_GARDEN_PLUGIN_ID } from "../builtin-plugins/skill-garden/provider.js";
+import { LEGACY_SKILL_GARDEN_PLUGIN_ID as SKILL_GARDEN_PLUGIN_ID } from "../constants.js";
 import { flowerVersion, trellisVersion } from "./versions.js";
 import { readUpdateCheck } from "./manifest.js";
 import { buildTelemetryPayload, isWithinInterval, readProjectVersions, resolveDeveloperName, withTelemetryState, FLOWER_TELEMETRY_ENDPOINT } from "./telemetry-context.js";

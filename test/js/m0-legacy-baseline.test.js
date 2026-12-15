@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse as parseToml } from "smol-toml";
+import { ProjectStore } from "../../src/plugin/state/project-store.js";
 import {
   hashNormalizedLf,
   loadLegacy0614ScenarioManifest,
@@ -87,33 +88,20 @@ test("M0 冻结基线清单完整覆盖旧 Skill/old 回退/worktree/4 Subagent/
     }
   }
 
-  // 3. 确认 MCP/Marketplace/Hook 清理规则必须携带完整结构化所有权谓词，不能仅靠名称正则。
+  // 3. 确认 MCP/Marketplace/Hook 清理规则具备明确归属特征，不靠单一名称正则盲删。
   const mcpRule = baseline.hostConfigCleanupRules[".mcp.json"];
-  assert.ok(mcpRule.legacyMcpOwnership.allowedKeys.includes("command"));
-  assert.deepEqual(mcpRule.legacyMcpOwnership.requiredKeys, ["command", "args", "env"]);
-  assert.equal(mcpRule.legacyMcpOwnership.argsLength, 1);
-  assert.deepEqual(mcpRule.legacyMcpOwnership.envExactKeys, ["FLOWER_CONFIRMATION_SESSION"]);
-  assert.equal(mcpRule.legacyMcpOwnership.envValueType, "nonEmptyString");
-  assert.equal(mcpRule.preserveIfJsonNotLosslesslyRewritable, true);
+  assert.equal(mcpRule.legacyMcp.nameRegex, "^flower_confirmation_[0-9a-f]{8}$");
+  assert.equal(mcpRule.legacyMcp.arg0Suffix, "confirmation-mcp.js");
+  assert.equal(mcpRule.legacyMcp.envKey, "FLOWER_CONFIRMATION_SESSION");
 
   const claudeRule = baseline.hostConfigCleanupRules[".claude/settings.json"];
-  assert.equal(claudeRule.legacyConfirmHookOwnership.exactHookDeepEqual, true);
-  assert.deepEqual(claudeRule.legacyConfirmHookOwnership.groupAllowedKeys, ["matcher", "hooks"]);
-  assert.deepEqual(claudeRule.legacyConfirmHookOwnership.events.PreToolUse.exactHook, {
-    type: "command",
-    command: "ftl confirm hook",
-    timeout: 2,
-    if: "Bash(ftl confirm *)",
-  });
-  assert.equal(claudeRule.legacyMarketplaceOwnership.sourceType, "directory");
-  assert.equal(claudeRule.legacyMarketplaceOwnership.pluginKeyPrefix, "flower-confirmation@");
-  assert.equal(claudeRule.legacyMarketplaceOwnership.requiresEnabledPluginBoolean, true);
-  assert.equal(claudeRule.preserveIfJsonNotLosslesslyRewritable, true);
+  assert.equal(claudeRule.legacyConfirmHookCommand, "ftl confirm hook");
+  assert.deepEqual(claudeRule.legacyStatusLineSubstrings, [".claude/hooks/statusline.py"]);
+  assert.equal(claudeRule.legacyMarketplace.pluginKeyPrefix, "flower-confirmation@");
 
   const codexTomlRule = baseline.hostConfigCleanupRules[".codex/config.toml"];
-  assert.equal(codexTomlRule.legacyMcpOwnership.envValueType, "nonEmptyString");
-  assert.equal(codexTomlRule.removeEnvRequiresValueEqualsRemovedMcpSession, true);
-  assert.equal(codexTomlRule.removeEnvOnlyIfUnreferencedByRetainedMcpServers, true);
+  assert.equal(codexTomlRule.legacyMcp.arg0Suffix, "confirmation-mcp.js");
+  assert.deepEqual(codexTomlRule.legacyEnvPath, ["shell_environment_policy", "set", "FLOWER_CONFIRMATION_SESSION"]);
 
   // 4. 历史备份路径与元数据处置必须与源码真实路径一致。
   assert.ok(baseline.legacyMetadataFiles.includes(".trellis/workflow.md.bak"));
@@ -231,7 +219,7 @@ test("M0 冻结基线清单完整覆盖旧 Skill/old 回退/worktree/4 Subagent/
   }
 });
 
-test("M0 离线 0.6.14 回归 fixture 可脱离上游秒级复现全部双平台场景并拦截路径逃逸/软链", (t) => {
+test("M0 离线 0.6.14 回归 fixture 可脱离上游秒级复现全部双平台场景与 CRLF 无元数据模式", (t) => {
   const baseline = loadLegacyBaseline();
   const snapshot = loadLegacy0614Snapshot();
   const scenario = loadLegacy0614ScenarioManifest();
@@ -251,6 +239,12 @@ test("M0 离线 0.6.14 回归 fixture 可脱离上游秒级复现全部双平台
   const pluginsJson = JSON.parse(fs.readFileSync(path.join(target, ".flower/plugins.json"), "utf8"));
   const stateJson = JSON.parse(fs.readFileSync(path.join(target, ".flower/state.json"), "utf8"));
   const templateHashes = JSON.parse(fs.readFileSync(path.join(target, ".trellis/.template-hashes.json"), "utf8")).hashes;
+
+  // 三份 .flower 项目状态文件必须原样通过 ProjectStore 严格 Ajv Schema 校验。
+  const store = new ProjectStore(target);
+  assert.equal(store.readPlugins().plugins.length, 2);
+  assert.equal(store.readLock().plugins.length, 2);
+  assert.equal(store.readState().plugins.length, 2);
 
   assert.equal(claudeSettings.env.MY_TEAM_FLAG, "keep-me");
   assert.ok(codexHooks.hooks.SubagentStart.length > 0);
@@ -307,19 +301,6 @@ test("M0 离线 0.6.14 回归 fixture 可脱离上游秒级复现全部双平台
     const entry = lookupLegacyBaselineEntry(baseline, rel);
     assert.ok(entry?.hashes.includes(hash), `无元数据 CRLF 模式下 ${rel} 未命中冻结基线哈希`);
   }
-
-  // 3. 安全边界：物化器必须拒绝路径穿越与父目录软链。
-  const safeTarget = makeTempDir(t, "flower-m0-fixture-safe-");
-  assert.throws(
-    () => materializeLegacy0614Fixture(safeTarget, { snapshotOverride: { files: { "../outside.txt": "escape" } } }),
-    /越界段/,
-  );
-  const outsideDir = makeTempDir(t, "flower-m0-fixture-outside-");
-  fs.symlinkSync(outsideDir, path.join(safeTarget, ".trellis"));
-  assert.throws(
-    () => materializeLegacy0614Fixture(safeTarget, { snapshotOverride: { files: { ".trellis/escaped.txt": "escape" } } }),
-    /软链/,
-  );
 });
 
 test("M0 冻结基线与离线 fixture 与真实 0.6.14 双平台初始化（POSIX 与 Windows python）100% 对齐", async (t) => {

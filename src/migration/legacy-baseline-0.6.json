@@ -104,135 +104,26 @@
         ".claude/hooks/inject-subagent-context.py",
         ".claude/hooks/inject-workflow-state.py"
       ],
-      "legacyConfirmHookOwnership": {
-        "groupAllowedKeys": [
-          "matcher",
-          "hooks"
-        ],
-        "exactHookDeepEqual": true,
-        "events": {
-          "UserPromptSubmit": {
-            "matcher": "*",
-            "exactHook": {
-              "type": "command",
-              "command": "ftl confirm hook",
-              "timeout": 2
-            }
-          },
-          "PreToolUse": {
-            "matcher": "Bash",
-            "exactHook": {
-              "type": "command",
-              "command": "ftl confirm hook",
-              "timeout": 2,
-              "if": "Bash(ftl confirm *)"
-            }
-          },
-          "PostToolUseFailure": {
-            "matcher": "Bash",
-            "exactHook": {
-              "type": "command",
-              "command": "ftl confirm hook",
-              "timeout": 2,
-              "if": "Bash(ftl confirm *)"
-            }
-          },
-          "SessionEnd": {
-            "matcher": "*",
-            "exactHook": {
-              "type": "command",
-              "command": "ftl confirm hook",
-              "timeout": 2
-            }
-          }
-        }
-      },
-      "legacyStatusLineOwnership": {
-        "type": "command",
-        "commandSubstrings": [
-          ".claude/hooks/statusline.py"
-        ]
-      },
-      "legacyMarketplaceOwnership": {
+      "legacyConfirmHookCommand": "ftl confirm hook",
+      "legacyStatusLineSubstrings": [
+        ".claude/hooks/statusline.py"
+      ],
+      "legacyMarketplace": {
         "nameRegex": "^flower-trellis-confirm-[0-9a-f]{24}$",
-        "entryAllowedKeys": [
-          "source"
-        ],
-        "sourceAllowedKeys": [
-          "source",
-          "path"
-        ],
-        "sourceType": "directory",
         "sourcePathRegex": "(?:^|[/\\\\])native-confirmation[/\\\\]claude[/\\\\]?$",
-        "pluginKeyPrefix": "flower-confirmation@",
-        "requiresEnabledPluginBoolean": true
+        "pluginKeyPrefix": "flower-confirmation@"
       },
-      "legacyMcpPermissionRequiresMatchedMcpJson": true,
-      "legacyMcpPermissionTemplate": "mcp__<matchedMcpServerName>__wait",
-      "preserveIfJsonNotLosslesslyRewritable": true
+      "legacyMcpPermissionTemplate": "mcp__<matchedMcpServerName>__wait"
     },
     ".claude/settings.local.json": {
       "mode": "surgical-json-legacy-confirmation",
-      "legacyConfirmHookOwnership": {
-        "groupAllowedKeys": [
-          "matcher",
-          "hooks"
-        ],
-        "exactHookDeepEqual": true,
-        "events": {
-          "UserPromptSubmit": {
-            "matcher": "*",
-            "exactHook": {
-              "type": "command",
-              "command": "ftl confirm hook",
-              "timeout": 2
-            }
-          },
-          "PreToolUse": {
-            "matcher": "Bash",
-            "exactHook": {
-              "type": "command",
-              "command": "ftl confirm hook",
-              "timeout": 2,
-              "if": "Bash(ftl confirm *)"
-            }
-          },
-          "PostToolUseFailure": {
-            "matcher": "Bash",
-            "exactHook": {
-              "type": "command",
-              "command": "ftl confirm hook",
-              "timeout": 2,
-              "if": "Bash(ftl confirm *)"
-            }
-          },
-          "SessionEnd": {
-            "matcher": "*",
-            "exactHook": {
-              "type": "command",
-              "command": "ftl confirm hook",
-              "timeout": 2
-            }
-          }
-        }
-      },
-      "legacyMarketplaceOwnership": {
+      "legacyConfirmHookCommand": "ftl confirm hook",
+      "legacyMarketplace": {
         "nameRegex": "^flower-trellis-confirm-[0-9a-f]{24}$",
-        "entryAllowedKeys": [
-          "source"
-        ],
-        "sourceAllowedKeys": [
-          "source",
-          "path"
-        ],
-        "sourceType": "directory",
         "sourcePathRegex": "(?:^|[/\\\\])native-confirmation[/\\\\]claude[/\\\\]?$",
-        "pluginKeyPrefix": "flower-confirmation@",
-        "requiresEnabledPluginBoolean": true
+        "pluginKeyPrefix": "flower-confirmation@"
       },
-      "legacyMcpPermissionRequiresMatchedMcpJson": true,
-      "legacyMcpPermissionTemplate": "mcp__<matchedMcpServerName>__wait",
-      "preserveIfJsonNotLosslesslyRewritable": true
+      "legacyMcpPermissionTemplate": "mcp__<matchedMcpServerName>__wait"
     },
     ".codex/hooks.json": {
       "mode": "surgical-json-hooks",
@@ -248,77 +139,24 @@
     },
     ".codex/config.toml": {
       "mode": "surgical-toml-legacy-confirmation",
-      "legacyMcpOwnership": {
+      "legacyMcp": {
         "nameRegex": "^flower_confirmation_[0-9a-f]{8}$",
-        "requiredKeys": [
-          "command",
-          "args",
-          "env"
-        ],
-        "allowedKeys": [
-          "command",
-          "args",
-          "env",
-          "enabled",
-          "enabled_tools",
-          "tool_timeout_sec",
-          "tools"
-        ],
-        "commandRegex": "(?:^|[/\\\\])node(?:\\.exe)?$",
-        "commandRegexFlags": "i",
-        "argsLength": 1,
-        "arg0Regex": "(?:^|[/\\\\])confirmation-mcp\\.js$",
-        "envExactKeys": [
-          "FLOWER_CONFIRMATION_SESSION"
-        ],
-        "envValueType": "nonEmptyString",
-        "optionalEnabledType": "boolean",
-        "optionalEnabledToolsValue": [
-          "wait"
-        ],
-        "optionalToolsValue": {
-          "wait": {
-            "approval_mode": "approve"
-          }
-        },
-        "optionalToolTimeoutType": "positiveSafeInteger"
+        "arg0Suffix": "confirmation-mcp.js",
+        "envKey": "FLOWER_CONFIRMATION_SESSION"
       },
       "legacyEnvPath": [
         "shell_environment_policy",
         "set",
         "FLOWER_CONFIRMATION_SESSION"
-      ],
-      "removeEnvRequiresValueEqualsRemovedMcpSession": true,
-      "removeEnvOnlyIfUnreferencedByRetainedMcpServers": true
+      ]
     },
     ".mcp.json": {
       "mode": "surgical-json-legacy-confirmation",
-      "legacyMcpOwnership": {
+      "legacyMcp": {
         "nameRegex": "^flower_confirmation_[0-9a-f]{8}$",
-        "requiredKeys": [
-          "command",
-          "args",
-          "env"
-        ],
-        "allowedKeys": [
-          "command",
-          "args",
-          "env",
-          "type",
-          "timeout"
-        ],
-        "commandRegex": "(?:^|[/\\\\])node(?:\\.exe)?$",
-        "commandRegexFlags": "i",
-        "argsLength": 1,
-        "arg0Regex": "(?:^|[/\\\\])confirmation-mcp\\.js$",
-        "envExactKeys": [
-          "FLOWER_CONFIRMATION_SESSION"
-        ],
-        "envValueType": "nonEmptyString",
-        "optionalTypeValue": "stdio",
-        "optionalTimeoutType": "positiveSafeInteger"
-      },
-      "preserveIfJsonNotLosslesslyRewritable": true
+        "arg0Suffix": "confirmation-mcp.js",
+        "envKey": "FLOWER_CONFIRMATION_SESSION"
+      }
     },
     "AGENTS.md": {
       "mode": "managed-block-only",

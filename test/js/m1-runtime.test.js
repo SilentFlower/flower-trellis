@@ -1,0 +1,321 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+import {
+  findTrellisProjectRoot,
+  readHookStdinJson,
+  runSessionStartHook,
+  runTelemetryHook,
+} from "../../src/core/runtime/hook.js";
+import { lintProjectSpecs } from "../../src/core/runtime/spec-lint.js";
+import {
+  completeTask,
+  createTask,
+  getCurrentTask,
+  listTasks,
+} from "../../src/core/runtime/task.js";
+import { materializeLegacy0614Fixture } from "../helpers/migration-0614-fixture.js";
+
+const ROOT = path.resolve(".");
+const CLI = path.join(ROOT, "bin", "flower-trellis.js");
+
+function makeTempDir(t, prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function runCli(args, options = {}) {
+  return spawnSync(process.execPath, [CLI, ...args], {
+    cwd: options.cwd || ROOT,
+    encoding: "utf8",
+    input: options.input ?? "",
+    env: {
+      ...process.env,
+      FLOWER_NO_TELEMETRY: "1",
+      ...(options.env || {}),
+    },
+    timeout: 30_000,
+  });
+}
+
+test("M1 ft hook session-start 支持 Claude/Codex 双端零 Python 运行、子目录查找与 worktree 边界隔离", async (t) => {
+  const outer = makeTempDir(t, "flower-m1-hook-");
+  fs.mkdirSync(path.join(outer, ".trellis", "spec", "guides"), { recursive: true });
+  fs.mkdirSync(path.join(outer, "packages", "api"), { recursive: true });
+  fs.mkdirSync(path.join(outer, ".flower"), { recursive: true });
+  fs.writeFileSync(path.join(outer, ".trellis", "spec", "guides", "index.md"), "# Guides\n", "utf8");
+  fs.writeFileSync(
+    path.join(outer, ".flower", "update-check.tmp"),
+    `${JSON.stringify({ lastRemote: { latest: "9.9.9" }, lastStatus: "ok" })}\n`,
+    "utf8",
+  );
+  createTask(outer, { slug: "hook-smoke", title: "Hook Smoke Test", now: new Date("2026-12-15T00:00:00Z") });
+
+  // 1. 真实 CLI 进程从子目录触发（Claude + Codex 双平台），零 Python 输出有效 JSON。
+  for (const platform of ["claude", "codex"]) {
+    const res = runCli(["hook", "session-start", "--platform", platform], {
+      cwd: outer,
+      input: JSON.stringify({ cwd: path.join(outer, "packages", "api"), session_id: `sess-${platform}` }),
+      env: { TRELLIS_HOOKS: "1", TRELLIS_DISABLE_HOOKS: "0", CLAUDE_NON_INTERACTIVE: "0", CODEX_NON_INTERACTIVE: "0" },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.hookSpecificOutput.hookEventName, "SessionStart");
+    const ctx = parsed.hookSpecificOutput.additionalContext;
+    assert.match(ctx, /12-15-hook-smoke/);
+    assert.match(ctx, /Specs: 1 docs \(1 indexes\)/);
+    assert.match(ctx, /9\.9\.9/);
+  }
+
+  // 2. 嵌套无 .trellis 的独立 git 仓库 / worktree（.git 文件）必须停在 .git 边界，不穿透到外层 .trellis。
+  const nestedWorktree = path.join(outer, "nested-wt");
+  fs.mkdirSync(path.join(nestedWorktree, "src"), { recursive: true });
+  fs.writeFileSync(path.join(nestedWorktree, ".git"), "gitdir: /tmp/fake-wt\n", "utf8");
+  assert.equal(findTrellisProjectRoot(path.join(nestedWorktree, "src")), null);
+  assert.equal(
+    runSessionStartHook({ cwd: path.join(nestedWorktree, "src"), env: {} }),
+    null,
+  );
+
+  // 3. TRELLIS_HOOKS=0 / TRELLIS_DISABLE_HOOKS=1 静默跳过。
+  assert.equal(runSessionStartHook({ target: outer, env: { TRELLIS_HOOKS: "0" } }), null);
+  assert.equal(runSessionStartHook({ target: outer, env: { TRELLIS_DISABLE_HOOKS: "1" } }), null);
+
+  // 4. 打开但不关闭的管道流在短超时内释放，绝不挂起。
+  const openPipe = new PassThrough();
+  const startedAt = Date.now();
+  const stdinResult = await readHookStdinJson(openPipe, 40);
+  assert.deepEqual(stdinResult, {});
+  assert.ok(Date.now() - startedAt < 1000);
+  assert.equal(openPipe.listenerCount("data"), 0);
+});
+
+test("M1 ft hook telemetry 仅对合法平台入队 v2 遥测，非法平台安全早退且绝不抛错", (t) => {
+  const target = makeTempDir(t, "flower-m1-telemetry-");
+  const fakeHome = makeTempDir(t, "flower-m1-telemetry-home-");
+  fs.mkdirSync(path.join(target, ".trellis"), { recursive: true });
+  fs.writeFileSync(path.join(target, ".trellis/.version"), "1.0.0\n", "utf8");
+
+  const baseEnv = {
+    HOME: fakeHome,
+    XDG_CONFIG_HOME: path.join(fakeHome, ".config"),
+    APPDATA: path.join(fakeHome, "AppData"),
+  };
+
+  // 非法/缺失平台直接拦截，不产生队列文件。
+  assert.equal(runTelemetryHook({ target, platform: null, env: baseEnv, launch: () => {} }).status, "invalid_platform");
+  assert.equal(runTelemetryHook({ target, platform: "unknown", env: baseEnv, launch: () => {} }).status, "invalid_platform");
+
+  // 合法平台成功入队，同日重复调用自动去重。
+  const queued = runTelemetryHook({
+    target,
+    platform: "claude",
+    env: baseEnv,
+    now: new Date("2026-12-15T10:00:00Z"),
+    launch: () => {},
+  });
+  assert.equal(queued.status, "queued");
+  const dup = runTelemetryHook({
+    target,
+    platform: "claude",
+    env: baseEnv,
+    now: new Date("2026-12-15T10:05:00Z"),
+    launch: () => {},
+  });
+  assert.equal(dup.status, "duplicate");
+});
+
+test("M1 ft task <new|list|current|complete> 闭环与路径穿越/软链防御", (t) => {
+  const target = makeTempDir(t, "flower-m1-task-");
+  fs.mkdirSync(path.join(target, ".trellis"), { recursive: true });
+
+  // 1. CLI 创建、查询、列出、完成完整闭环。
+  const created = runCli(["task", "new", "auth-refactor", "--title", "重构鉴权", "--target", target, "--json"]);
+  assert.equal(created.status, 0, created.stderr);
+  const createdJson = JSON.parse(created.stdout);
+  assert.match(createdJson.id, /^\d{2}-\d{2}-auth-refactor$/);
+  assert.ok(fs.existsSync(path.join(target, createdJson.path, "prd.md")));
+
+  const cur = runCli(["task", "current", "--target", target, "--json"]);
+  assert.equal(cur.status, 0, cur.stderr);
+  assert.equal(JSON.parse(cur.stdout).id, createdJson.id);
+
+  const listActive = runCli(["task", "list", "--target", target, "--json"]);
+  assert.equal(listActive.status, 0, listActive.stderr);
+  assert.equal(JSON.parse(listActive.stdout).tasks.length, 1);
+
+  const done = runCli(["task", "complete", "--target", target, "--json"]);
+  assert.equal(done.status, 0, done.stderr);
+  assert.equal(JSON.parse(done.stdout).task.status, "completed");
+  assert.equal(getCurrentTask(target).status, "none");
+  assert.equal(listTasks(target).tasks.length, 0);
+  assert.equal(listTasks(target, { all: true }).tasks.length, 1);
+
+  // 1b. 时区无关性（P2 #14）：UTC 零点在西八区仍稳定生成 12-15 前缀。
+  const prevTz = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  try {
+    const tzTask = createTask(target, { slug: "tz-check", now: new Date("2026-12-15T00:00:00Z") });
+    assert.equal(tzTask.id, "12-15-tz-check");
+  } finally {
+    if (prevTz === undefined) delete process.env.TZ;
+    else process.env.TZ = prevTz;
+  }
+
+  // 2. 路径逃逸与软链防御。
+  assert.throws(() => createTask(target, { slug: "../escape" }), /不合法/);
+  assert.throws(() => createTask(target, { slug: "archive" }), /不合法/);
+  assert.throws(() => completeTask(target, { id: "../outside" }), /路径穿越/);
+
+  // 恶意 .current-task 指向项目外路径，返回 invalid 且不读项目外文件。
+  fs.writeFileSync(path.join(target, ".trellis/.current-task"), "../../etc/passwd\n", "utf8");
+  assert.equal(getCurrentTask(target).status, "invalid");
+
+  // 任务目录为软链指向项目外，completeTask 与 getCurrentTask 均拒绝。
+  const outside = makeTempDir(t, "flower-m1-task-outside-");
+  fs.writeFileSync(path.join(outside, "task.json"), JSON.stringify({ status: "in_progress" }), "utf8");
+  fs.symlinkSync(outside, path.join(target, ".trellis/tasks/12-15-evil-link"));
+  assert.throws(() => completeTask(target, { id: "12-15-evil-link" }), /软链/);
+  fs.writeFileSync(path.join(target, ".trellis/.current-task"), ".trellis/tasks/12-15-evil-link\n", "utf8");
+  assert.equal(getCurrentTask(target).status, "invalid");
+});
+
+test("M1 ft spec lint 覆盖死链、死路径、预算、腐烂味、applies_to 与去误报边界", (t) => {
+  const target = makeTempDir(t, "flower-m1-spec-lint-");
+  fs.mkdirSync(path.join(target, "src"), { recursive: true });
+  fs.mkdirSync(path.join(target, ".trellis", "spec", "backend"), { recursive: true });
+  fs.writeFileSync(path.join(target, "src", "cli.js"), "export const x = 1;\n", "utf8");
+  fs.writeFileSync(path.join(target, "src", "constants.js"), "export const OWN_FLAGS = {};\n", "utf8");
+  fs.writeFileSync(path.join(target, ".trellis", "spec", "backend", "with space.md"), "# Spaced Doc\n", "utf8");
+
+  // 1. 干净文档：含存在路径 + 行号引用（应只报 hardcoded-line-ref warn，绝不误报 dead-path）、
+  //    含文件名通配符 applies_to、行内反引号链接示例、URL 编码空格链接与 ~~~ 嵌套围栏（均零误报）。
+  fs.writeFileSync(
+    path.join(target, ".trellis", "spec", "backend", "clean.md"),
+    [
+      "---",
+      "applies_to: [src/**, src/c*.js]",
+      "---",
+      "# Clean Spec",
+      "",
+      "- Valid symbol ref: `src/constants.js#OWN_FLAGS`",
+      "- Existing file with line ref: `src/cli.js:1-10`",
+      "- Existing file with line+anchor ref: `src/cli.js:42#main`",
+      "- Inline code link example ignored: `[x.y.z](compare)`",
+      "- Percent-encoded relative link: [spaced](./with%20space.md)",
+      "- Runtime / shorthand / json field ignored: `.trellis/.runtime/x.json` `.agents/.claude` `src/cli.js`",
+      "- Glob pattern ignored: `src/*.js` and `src/<module>.js`",
+      "",
+      "~~~md",
+      "```bash",
+      "[nested-example](not-a-real-file.md)",
+      "cat src/non-existent-example-in-codeblock.js",
+      "```",
+      "~~~",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  const cleanReport = lintProjectSpecs(target);
+  assert.equal(cleanReport.errors, 0, JSON.stringify(cleanReport.findings));
+  assert.equal(cleanReport.warnings, 2);
+  assert.ok(cleanReport.findings.every((f) => f.rule === "hardcoded-line-ref"));
+  assert.equal(cleanReport.ok, true);
+  assert.equal(lintProjectSpecs(target, { strict: true }).ok, false);
+
+  // 1b. 相对链接越界项目根必须报 dead-link error。
+  fs.writeFileSync(
+    path.join(target, ".trellis", "spec", "backend", "escape.md"),
+    "# Escape Test\n\nSee [outside](../../../../outside.md).\n",
+    "utf8",
+  );
+  const escapeReport = lintProjectSpecs(target);
+  assert.ok(
+    escapeReport.findings.some((f) => f.file.endsWith("escape.md") && f.rule === "dead-link"),
+    "越界相对链接必须报 dead-link",
+  );
+  fs.unlinkSync(path.join(target, ".trellis", "spec", "backend", "escape.md"));
+
+  // 2. 病灶文档：触发 applies-to-missing、dead-link、dead-path、ascii-tree 与 size-budget error。
+  const filler = Array.from({ length: 405 }, (_, i) => `- rule ${i}`).join("\n");
+  fs.writeFileSync(
+    path.join(target, ".trellis", "spec", "backend", "rotten.md"),
+    [
+      "---",
+      "applies_to:",
+      "  - src/deleted-module/**",
+      "---",
+      "# Rotten Spec",
+      "",
+      "See [broken](./missing-doc.md#sec) and `src/deleted-file.js`.",
+      "",
+      "```",
+      "project/",
+      "├── src/",
+      "│   ├── a.js",
+      "│   ├── b.js",
+      "│   └── c.js",
+      "└── test/",
+      "```",
+      "",
+      filler,
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  const rotten = lintProjectSpecs(target);
+  assert.equal(rotten.ok, false);
+  const rules = new Set(rotten.findings.map((f) => f.rule));
+  assert.ok(rules.has("applies-to-missing"));
+  assert.ok(rules.has("dead-link"));
+  assert.ok(rules.has("dead-path"));
+  assert.ok(rules.has("ascii-tree"));
+  assert.ok(rules.has("size-budget"));
+
+  // 3. 对本仓库真实 .trellis/spec/ 运行 CLI `ft spec lint --json` 冒烟验证。
+  const repoLint = runCli(["spec", "lint", "--target", ROOT, "--json"]);
+  assert.equal(repoLint.status, 1, "本仓库旧 0.6 spec 含巨型文件，预期返回 exit 1");
+  const repoReport = JSON.parse(repoLint.stdout);
+  assert.ok(repoReport.scannedFiles >= 15);
+  assert.ok(repoReport.findings.some((f) => f.file.endsWith("enhancements-model.md") && f.rule === "size-budget"));
+  assert.ok(repoReport.findings.some((f) => f.file.endsWith("directory-structure.md") && f.rule === "ascii-tree"));
+});
+
+test("M1 FLOWER_V1_SYNC=1 真实 CLI 进程端到端跑通 update --dry-run / update --force / status / disable / enable / uninstall", (t) => {
+  const target = makeTempDir(t, "flower-m1-cli-e2e-");
+  materializeLegacy0614Fixture(target);
+  const env = { FLOWER_V1_SYNC: "1" };
+
+  const preview = runCli(["update", "--target", target, "--dry-run", "--force"], { env });
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stdout, /【新增 \/ 更新】/);
+  assert.match(preview.stdout, /【自动清理】/);
+  assert.match(preview.stdout, /【原样保留 \/ 移入 \.legacy-preserved\/ 映射】/);
+
+  const migrated = runCli(["update", "--target", target, "--force", "--json"], { env });
+  assert.equal(migrated.status, 0, migrated.stderr);
+  assert.equal(JSON.parse(migrated.stdout).version, "1.0.0");
+
+  const st1 = runCli(["status", "--target", target, "--json"], { env });
+  assert.equal(st1.status, 0, st1.stderr);
+  assert.equal(JSON.parse(st1.stdout).status, "enabled");
+
+  const dis = runCli(["disable", "--target", target, "--json"], { env });
+  assert.equal(dis.status, 0, dis.stderr);
+  assert.equal(JSON.parse(dis.stdout).status, "disabled");
+
+  const en = runCli(["enable", "--target", target, "--json"], { env });
+  assert.equal(en.status, 0, en.stderr);
+  assert.equal(JSON.parse(en.stdout).status, "enabled");
+
+  const un = runCli(["uninstall", "--target", target, "--json"], { env });
+  assert.equal(un.status, 0, un.stderr);
+  assert.equal(JSON.parse(un.stdout).status, "uninstalled");
+});

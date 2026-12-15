@@ -11,6 +11,7 @@ import { SKILL_GARDEN_PLUGIN_ID } from "../builtin-plugins/skill-garden/provider
 import { showCommandCompletion } from "../lib/command-completion.js";
 import { reportTelemetry } from "../lib/telemetry.js";
 import { hasHelpFlag } from "../lib/cli-args.js";
+import { isV1SyncEnabled, runV1InitCommand } from "../core/sync/cli-adapter.js";
 
 /** 打印 init 命令帮助。 */
 function printInitHelp() {
@@ -59,6 +60,10 @@ async function executeInit(ctx) {
   const { target } = ctx;
   if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
     throw new Error(`目标目录不存在:${target}`);
+  }
+  if (isV1SyncEnabled()) {
+    runV1InitCommand(ctx);
+    return;
   }
 
   const passthrough = [...ctx.passthrough];

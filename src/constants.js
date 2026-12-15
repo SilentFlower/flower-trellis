@@ -8,6 +8,9 @@
 /** 强化包支持的三个版本变体目录名。 */
 export const VARIANTS = ["old", "0.5", "0.6"];
 
+/** 0.6.x 历史内置 skill-garden 插件 ID（供 1.0 迁移退役、自检与遥测兼容复用，不反向耦合 provider）。 */
+export const LEGACY_SKILL_GARDEN_PLUGIN_ID = "flower/skill-garden";
+
 /** `flower-trellis update` 默认保留的 Trellis 时间戳备份数量。 */
 export const DEFAULT_UPDATE_BACKUP_RETENTION = 1;
 
@@ -60,11 +63,15 @@ export const ENHANCEMENT_SKILL_TARGETS = [
     root: ".agents/skills",
     source: "agents",
     // 共享 Skill root 只证明物理目标存在，不能证明四个逻辑平台都已启用。
+    // 0.6.x 沿用旧 Subagent 证据保持严格幂等；1.0 退场旧 Subagent 后通过 v1DetectPaths 探测。
     detectPaths: {
       codex: ".codex/agents/trellis-implement.toml",
       gemini: ".gemini/agents/trellis-implement.md",
       pi: ".pi/agents/trellis-implement.md",
       kimi: ".kimi-code/skills/trellis-implement/SKILL.md",
+    },
+    v1DetectPaths: {
+      codex: [".codex/hooks.json", ".codex/config.toml"],
     },
   },
   { platform: "cursor", platforms: ["cursor"], root: ".cursor/skills", source: "agents" },

@@ -1,0 +1,21 @@
+# Flower Trellis 1.0 Project Configuration
+# User-owned sections (packages, default_package, red_team, channel, session_auto_commit)
+# are preserved automatically across upgrades.
+
+session_auto_commit: false
+
+red_team:
+  max_rounds: 2
+  by_host:
+    claude:
+      primary: codex
+      fallback: claude
+    codex:
+      primary: claude
+      fallback: codex
+
+channel:
+  stall_timeout_sec: 120
+  hard_timeout_sec: 600
+  idle_timeout_sec: 900
+  max_live_workers: 4

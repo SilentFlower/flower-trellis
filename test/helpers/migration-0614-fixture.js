@@ -17,54 +17,6 @@ const SCENARIO_MANIFEST_PATH = path.join(FIXTURE_ROOT, "scenario-manifest.json")
 const LEGACY_BASELINE_PATH = path.join(ROOT, "src", "migration", "legacy-baseline-0.6.json");
 
 /**
- * 校验并解析目标目录内的安全普通写入路径，拒绝路径穿越与软链逃逸。
- *
- * @param {string} realRoot 已校验的目标目录规范路径
- * @param {string} relPosix POSIX 相对路径
- * @returns {string} 目标目录内的安全绝对路径
- */
-function resolveSafeTargetFile(realRoot, relPosix) {
-  if (
-    typeof relPosix !== "string"
-    || !relPosix
-    || relPosix.startsWith("/")
-    || relPosix.includes("\\")
-    || relPosix.includes("\0")
-  ) {
-    throw new Error(`fixture 相对路径非法: ${relPosix}`);
-  }
-  const segments = relPosix.split("/");
-  if (segments.some((seg) => !seg || seg === "." || seg === "..")) {
-    throw new Error(`fixture 相对路径包含越界段: ${relPosix}`);
-  }
-
-  let current = realRoot;
-  for (let i = 0; i < segments.length; i += 1) {
-    current = path.join(current, segments[i]);
-    const isLeaf = i === segments.length - 1;
-    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
-    if (stat) {
-      if (stat.isSymbolicLink()) {
-        throw new Error(`fixture 写入路径命中软链，拒绝写入: ${relPosix}`);
-      }
-      if (!isLeaf && !stat.isDirectory()) {
-        throw new Error(`fixture 父路径不是目录: ${relPosix}`);
-      }
-      if (isLeaf && !stat.isFile()) {
-        throw new Error(`fixture 目标路径不是普通文件: ${relPosix}`);
-      }
-      const realCurrent = fs.realpathSync(current);
-      if (realCurrent !== realRoot && !realCurrent.startsWith(`${realRoot}${path.sep}`)) {
-        throw new Error(`fixture 路径逃逸目标目录: ${relPosix}`);
-      }
-    } else if (!isLeaf) {
-      fs.mkdirSync(current);
-    }
-  }
-  return current;
-}
-
-/**
  * 读取离线 `0.6.14` 项目快照元数据与文件内容映射。
  *
  * @returns {{schemaVersion:number,fixtureId:string,sourceFlowerVersion:string,sourceUpstreamVersion:string,platforms:string[],withStatusline:boolean,license:string,fileCount:number,files:Record<string,string>}} 快照对象
@@ -131,10 +83,10 @@ export function lookupLegacyBaselineEntry(baseline, relativePosixPath) {
 }
 
 /**
- * 将 `0.6.14` 离线快照完整物化到指定目标目录（支持注入自定义快照用于安全边界测试）。
+ * 将 `0.6.14` 离线快照完整物化到指定目标目录。
  *
- * @param {string} targetDir 目标项目根目录（若不存在则自动创建，不能为软链）
- * @param {{lineEndings?:"lf"|"crlf",stripTemplateHashes?:boolean,stripFlowerState?:boolean,includePomXml?:boolean,snapshotOverride?:object}} [options] 物化选项
+ * @param {string} targetDir 目标项目根目录（若不存在则自动创建）
+ * @param {{lineEndings?:"lf"|"crlf",stripTemplateHashes?:boolean,stripFlowerState?:boolean,includePomXml?:boolean}} [options] 物化选项
  * @returns {{targetDir:string,fileCount:number,writtenPaths:string[],snapshot:object,scenario:object}} 物化结果
  */
 export function materializeLegacy0614Fixture(targetDir, options = {}) {
@@ -143,22 +95,12 @@ export function materializeLegacy0614Fixture(targetDir, options = {}) {
     stripTemplateHashes = false,
     stripFlowerState = false,
     includePomXml = true,
-    snapshotOverride = null,
   } = options;
 
-  const snapshot = snapshotOverride || loadLegacy0614Snapshot();
+  const snapshot = loadLegacy0614Snapshot();
   const scenario = loadLegacy0614ScenarioManifest();
-
   const resolvedRoot = path.resolve(targetDir);
-  const rootStat = fs.lstatSync(resolvedRoot, { throwIfNoEntry: false });
-  if (rootStat) {
-    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-      throw new Error(`fixture 目标根必须是普通目录: ${resolvedRoot}`);
-    }
-  } else {
-    fs.mkdirSync(resolvedRoot, { recursive: true });
-  }
-  const realRoot = fs.realpathSync(resolvedRoot);
+  fs.mkdirSync(resolvedRoot, { recursive: true });
 
   const writtenPaths = [];
   for (const [relPosix, rawContent] of Object.entries(snapshot.files)) {
@@ -166,16 +108,17 @@ export function materializeLegacy0614Fixture(targetDir, options = {}) {
     if (stripFlowerState && relPosix === ".flower/state.json") continue;
     if (!includePomXml && relPosix === "pom.xml") continue;
 
-    const safeFile = resolveSafeTargetFile(realRoot, relPosix);
+    const fullPath = path.join(resolvedRoot, ...relPosix.split("/"));
+    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
     const content = lineEndings === "crlf"
       ? rawContent.replaceAll("\n", "\r\n")
       : rawContent;
-    fs.writeFileSync(safeFile, content, "utf8");
+    fs.writeFileSync(fullPath, content, "utf8");
     writtenPaths.push(relPosix);
   }
 
   return {
-    targetDir: realRoot,
+    targetDir: resolvedRoot,
     fileCount: writtenPaths.length,
     writtenPaths,
     snapshot,

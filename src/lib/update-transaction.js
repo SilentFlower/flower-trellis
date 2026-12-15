@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ALL_MANAGED_DIRS } from "@mindfoldhq/trellis/dist/configurators/index.js";
-import { shouldExcludeFromBackup } from "@mindfoldhq/trellis/dist/commands/update.js";
+import {
+  ALL_MANAGED_DIRS,
+  shouldExcludeFromBackup,
+} from "../core/sync/managed-scopes.js";
 import { ProjectStore } from "../plugin/state/project-store.js";
 
 const MANIFEST_NAME = "manifest.json";

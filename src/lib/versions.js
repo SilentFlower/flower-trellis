@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { PKG_ROOT } from "./paths.js";
 
 /**
@@ -13,18 +12,13 @@ export function flowerVersion() {
 }
 
 /**
- * 读取捆绑的 @mindfoldhq/trellis 版本。
+ * 返回兼容的 Trellis 协议版本号。
  *
- * 与定位 bin 同源:解析依赖的 package.json(必随包发布)。依赖缺失时返回占位串,
- * 不抛错 —— `-v` 在任何环境下都应能打印。
+ * 1.0 起彻底解除对 `@mindfoldhq/trellis` 包的运行时解析依赖；
+ * 为保持 `self-check` / `update-all` / `telemetry` 下游 JSON 字段向后兼容，
+ * 直接返回 `flowerVersion()`（0.6.14 与 1.0.0 语义均完全一致）。
  * @returns {string}
  */
 export function trellisVersion() {
-  try {
-    const require = createRequire(import.meta.url);
-    const p = require.resolve("@mindfoldhq/trellis/package.json");
-    return JSON.parse(fs.readFileSync(p, "utf8")).version;
-  } catch {
-    return "(未安装)";
-  }
+  return flowerVersion();
 }
