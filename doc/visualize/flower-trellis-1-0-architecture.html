@@ -1,0 +1,1433 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>flower-trellis 1.0 独立化与瘦身架构全景（定稿）</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      font-family: 'JetBrains Mono', 'SFMono-Regular', ui-monospace, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace;
+      background: #020617;
+      min-height: 100vh;
+      padding: 2rem 1.5rem 3rem;
+      color: #f8fafc;
+      line-height: 1.55;
+    }
+
+    .container {
+      max-width: 1240px;
+      margin: 0 auto;
+    }
+
+    /* 顶部页头 */
+    .header {
+      margin-bottom: 1.5rem;
+    }
+
+    .header-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.85rem;
+      margin-bottom: 0.5rem;
+    }
+
+    .pulse-dot {
+      width: 12px;
+      height: 12px;
+      background: #22d3ee;
+      border-radius: 50%;
+      flex-shrink: 0;
+      animation: pulse 2s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+
+    h1 {
+      font-size: 1.55rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 0.18rem 0.6rem;
+      border-radius: 999px;
+      border: 1px solid #34d399;
+      background: rgba(6, 78, 59, 0.45);
+      color: #6ee7b7;
+    }
+
+    .badge.cyan {
+      border-color: #22d3ee;
+      background: rgba(8, 51, 68, 0.45);
+      color: #67e8f9;
+    }
+
+    .badge.amber {
+      border-color: #fbbf24;
+      background: rgba(120, 53, 15, 0.35);
+      color: #fcd34d;
+    }
+
+    .subtitle {
+      color: #94a3b8;
+      font-size: 0.875rem;
+      margin-left: 1.6rem;
+    }
+
+    /* 纯 CSS 快捷导航 */
+    .nav-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 1.5rem;
+      padding: 0.75rem 1rem;
+      background: rgba(15, 23, 42, 0.7);
+      border: 1px solid #1e293b;
+      border-radius: 0.75rem;
+    }
+
+    .nav-bar a {
+      color: #cbd5e1;
+      text-decoration: none;
+      font-size: 0.76rem;
+      padding: 0.3rem 0.7rem;
+      border-radius: 0.45rem;
+      border: 1px solid #334155;
+      background: rgba(30, 41, 59, 0.45);
+      transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+    }
+
+    .nav-bar a:hover {
+      border-color: #22d3ee;
+      color: #22d3ee;
+      background: rgba(8, 51, 68, 0.45);
+    }
+
+    /* 顶部量化对比条 */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 0.85rem;
+      margin-bottom: 1.75rem;
+    }
+
+    .kpi-card {
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid #1e293b;
+      border-radius: 0.75rem;
+      padding: 0.9rem 1rem;
+    }
+
+    .kpi-label {
+      font-size: 0.72rem;
+      color: #94a3b8;
+      margin-bottom: 0.35rem;
+    }
+
+    .kpi-old {
+      font-size: 0.74rem;
+      color: #64748b;
+      text-decoration: line-through;
+    }
+
+    .kpi-new {
+      font-size: 0.95rem;
+      font-weight: 700;
+      color: #34d399;
+      margin-top: 0.15rem;
+    }
+
+    .kpi-new.cyan { color: #22d3ee; }
+    .kpi-new.amber { color: #fbbf24; }
+    .kpi-new.violet { color: #a78bfa; }
+
+    /* 通用区块 */
+    .section {
+      margin-top: 2rem;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .section-title {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: #f1f5f9;
+    }
+
+    .section-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      font-size: 0.74rem;
+      border-radius: 6px;
+      background: rgba(8, 51, 68, 0.65);
+      border: 1px solid #22d3ee;
+      color: #22d3ee;
+    }
+
+    .section-desc {
+      font-size: 0.78rem;
+      color: #94a3b8;
+    }
+
+    /* 主图容器（复用 template.html 规范） */
+    .diagram-container {
+      background: rgba(15, 23, 42, 0.5);
+      border-radius: 1rem;
+      border: 1px solid #1e293b;
+      padding: 1.25rem;
+      overflow-x: auto;
+    }
+
+    svg {
+      width: 100%;
+      min-width: 960px;
+      display: block;
+    }
+
+    /* 双栏目录树对照 */
+    .tree-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 1rem;
+    }
+
+    .tree-panel {
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid #1e293b;
+      border-radius: 0.85rem;
+      padding: 1.15rem 1.25rem;
+    }
+
+    .tree-panel h3 {
+      font-size: 0.9rem;
+      font-weight: 700;
+      margin-bottom: 0.75rem;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .tree-code {
+      font-size: 0.75rem;
+      line-height: 1.65;
+      color: #cbd5e1;
+      white-space: pre;
+      overflow-x: auto;
+      background: rgba(2, 6, 23, 0.7);
+      border: 1px solid #1e293b;
+      border-radius: 0.6rem;
+      padding: 0.9rem 1rem;
+    }
+
+    .t-keep { color: #34d399; }
+    .t-new { color: #22d3ee; font-weight: 600; }
+    .t-plug { color: #fb923c; }
+    .t-user { color: #a78bfa; }
+    .t-safe { color: #fb7185; }
+    .t-del { color: #64748b; text-decoration: line-through; }
+    .t-note { color: #94a3b8; }
+
+    /* Skill 2x2 矩阵 */
+    .matrix-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(480px, 1fr));
+      gap: 1rem;
+    }
+
+    .matrix-card {
+      background: rgba(15, 23, 42, 0.55);
+      border-radius: 0.85rem;
+      border: 1px solid #1e293b;
+      padding: 1.15rem;
+    }
+
+    .matrix-card.emerald { border-top: 3px solid #34d399; }
+    .matrix-card.orange { border-top: 3px solid #fb923c; }
+    .matrix-card.rose { border-top: 3px solid #fb7185; }
+
+    .matrix-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.8rem;
+    }
+
+    .matrix-head h3 {
+      font-size: 0.9rem;
+      font-weight: 700;
+    }
+
+    .pill {
+      font-size: 0.68rem;
+      padding: 0.14rem 0.5rem;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+
+    .pill.emerald { background: rgba(6, 78, 59, 0.5); color: #6ee7b7; border: 1px solid #34d399; }
+    .pill.cyan { background: rgba(8, 51, 68, 0.5); color: #67e8f9; border: 1px solid #22d3ee; }
+    .pill.orange { background: rgba(251, 146, 60, 0.22); color: #fdba74; border: 1px solid #fb923c; }
+    .pill.rose { background: rgba(136, 19, 55, 0.45); color: #fda4af; border: 1px solid #fb7185; }
+    .pill.amber { background: rgba(120, 53, 15, 0.4); color: #fcd34d; border: 1px solid #fbbf24; }
+
+    .skill-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+
+    .skill-item {
+      background: rgba(2, 6, 23, 0.6);
+      border: 1px solid #1e293b;
+      border-radius: 0.55rem;
+      padding: 0.55rem 0.7rem;
+      font-size: 0.74rem;
+    }
+
+    .skill-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.2rem;
+    }
+
+    .skill-name {
+      color: #f8fafc;
+      font-weight: 600;
+    }
+
+    .skill-size {
+      color: #94a3b8;
+      font-size: 0.69rem;
+      white-space: nowrap;
+    }
+
+    .skill-note {
+      color: #94a3b8;
+      font-size: 0.71rem;
+    }
+
+    /* 底部说明卡片（复用 template.html 样式） */
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 1rem;
+      margin-top: 1rem;
+    }
+
+    .card {
+      background: rgba(15, 23, 42, 0.5);
+      border-radius: 0.75rem;
+      border: 1px solid #1e293b;
+      padding: 1.2rem;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .card-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .card-dot.cyan { background: #22d3ee; }
+    .card-dot.emerald { background: #34d399; }
+    .card-dot.violet { background: #a78bfa; }
+    .card-dot.amber { background: #fbbf24; }
+    .card-dot.rose { background: #fb7185; }
+    .card-dot.orange { background: #fb923c; }
+
+    .card h3 {
+      font-size: 0.875rem;
+      font-weight: 600;
+    }
+
+    .card ul {
+      list-style: none;
+      color: #94a3b8;
+      font-size: 0.75rem;
+    }
+
+    .card li {
+      margin-bottom: 0.45rem;
+    }
+
+    .card strong {
+      color: #e2e8f0;
+    }
+
+    .footer {
+      text-align: center;
+      margin-top: 2rem;
+      padding-top: 1rem;
+      border-top: 1px solid #1e293b;
+      color: #64748b;
+      font-size: 0.74rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- 页头 -->
+    <div class="header">
+      <div class="header-row">
+        <div class="pulse-dot"></div>
+        <h1>flower-trellis 1.0 独立化与瘦身架构全景</h1>
+        <span class="badge">100% MIT 净室自研</span>
+        <span class="badge cyan">核心 0 Python · 0 node-pty</span>
+        <span class="badge amber">0.5 / 0.6 平滑事务直升</span>
+      </div>
+      <p class="subtitle">彻底去上游 @mindfoldhq/trellis、skill-garden 子模块与核心 Python 依赖 · 14 个 ft-* 核心 Skill · 业务仓 .trellis/scripts/ 归零 · 动前 3~5 行意图对齐防跑偏</p>
+    </div>
+
+    <!-- 纯 CSS 锚点导航 -->
+    <nav class="nav-bar" aria-label="章节导航">
+      <a href="#sec-arch">01 四层总架构</a>
+      <a href="#sec-tree">02 仓库与项目落盘态</a>
+      <a href="#sec-skills">03 全量 Skill 处置矩阵</a>
+      <a href="#sec-workflow">04 三尺度开发与自动闭环</a>
+      <a href="#sec-migration">05 0.6→1.0 事务迁移与回滚</a>
+      <a href="#sec-milestones">06 里程碑 · 6 大硬坑 · 防膨胀红线</a>
+    </nav>
+
+    <!-- 顶部量化对比条 -->
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">上游协议与依赖</div>
+        <div class="kpi-old">强依赖 AGPL-3.0-only</div>
+        <div class="kpi-new">0 上游（100% MIT）</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">原生编译 / Python 依赖</div>
+        <div class="kpi-old">node-pty + Python 3</div>
+        <div class="kpi-new cyan">0 原生 · 核心 0 Python</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">补丁与双仓同步面</div>
+        <div class="kpi-old">49 patch + skill-garden 子模块</div>
+        <div class="kpi-new">0 补丁 · 单仓单一真源</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">.trellis/workflow.md</div>
+        <div class="kpi-old">~60 KB / 11 种伪状态</div>
+        <div class="kpi-new amber">≤ 6 KB / 3 尺度按需分层</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">默认核心 Skill 集合</div>
+        <div class="kpi-old">24 个 trellis-* (~600 KB)</div>
+        <div class="kpi-new violet">14 个 ft-* 核心 (≤ 140 KB)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">业务仓 .trellis/scripts/</div>
+        <div class="kpi-old">~2.6 MB（20+ 个 .py 脚本）</div>
+        <div class="kpi-new">0 KB（全收进 ft CLI）</div>
+      </div>
+    </div>
+
+    <!-- 01 主架构图 -->
+    <section id="sec-arch" class="section">
+      <div class="section-head">
+        <h2 class="section-title"><span class="section-num">01</span>flower-trellis 1.0 四层系统总架构</h2>
+        <span class="section-desc">解耦复用自研底座 + 6 大净室自研核心（含无 Python 的 ft hook/task 与极简 ft loop）+ 技术栈按需插件 + 三区隔离落盘态</span>
+      </div>
+
+      <div class="diagram-container">
+        <svg viewBox="0 0 1200 886" role="img" aria-label="flower-trellis 1.0 四层系统总架构图">
+          <defs>
+            <marker id="arrow-slate" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#64748b" />
+            </marker>
+            <marker id="arrow-cyan" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#22d3ee" />
+            </marker>
+            <marker id="arrow-emerald" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#34d399" />
+            </marker>
+            <marker id="arrow-orange" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#fb923c" />
+            </marker>
+            <marker id="arrow-rose" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#fb7185" />
+            </marker>
+            <marker id="arrow-violet" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#a78bfa" />
+            </marker>
+            <pattern id="grid-1" width="40" height="40" patternUnits="userSpaceOnUse">
+              <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+            </pattern>
+          </defs>
+
+          <!-- 1. 背景网格 -->
+          <rect width="100%" height="100%" fill="url(#grid-1)" />
+
+          <!-- 2. 边界底层填充 -->
+          <rect x="30" y="144" width="1140" height="476" rx="14" fill="rgba(120, 53, 15, 0.14)" stroke="none"/>
+          <rect x="330" y="418" width="320" height="178" rx="10" fill="rgba(136, 19, 55, 0.18)" stroke="none"/>
+          <rect x="890" y="184" width="260" height="412" rx="10" fill="rgba(251, 146, 60, 0.1)" stroke="none"/>
+          <rect x="30" y="660" width="1140" height="132" rx="14" fill="rgba(76, 29, 149, 0.14)" stroke="none"/>
+
+          <!-- 3. 连线层（全部早于节点绘制，沿专用通道走线不穿过节点） -->
+          <!-- CLI 到 底座与同步引擎 -->
+          <path d="M 165 100 L 165 202" fill="none" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#arrow-cyan)"/>
+          <path d="M 165 100 L 165 124 L 455 124 L 455 202" fill="none" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#arrow-cyan)"/>
+          <text x="315" y="118" fill="#67e8f9" font-size="9.5" text-anchor="middle">init / update / hook / red-team / loop / mem</text>
+
+          <!-- Claude & Codex 宿主调用模板与 hook -->
+          <path d="M 455 100 L 455 124 L 680 124 L 680 202" fill="none" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#arrow-cyan)"/>
+          <path d="M 745 100 L 745 202" fill="none" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#arrow-cyan)"/>
+          <text x="745" y="118" fill="#94a3b8" font-size="10" text-anchor="middle">加载 ft-* Skill 与 ft hook</text>
+
+          <!-- 外部插件源与会话源 -> 可选插件 & Core 6 mem（走右侧 870 专用竖通道） -->
+          <path d="M 1035 100 L 1035 180" fill="none" stroke="#fb923c" stroke-width="1.5" marker-end="url(#arrow-orange)"/>
+          <text x="1090" y="122" fill="#fdba74" font-size="10" text-anchor="middle">拉取插件包</text>
+          <path d="M 960 100 L 960 124 L 870 124 L 870 554 L 854 554" fill="none" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4,4" marker-end="url(#arrow-slate)"/>
+          <text x="876" y="370" fill="#94a3b8" font-size="9" transform="rotate(90 876 370)" text-anchor="middle">扫描会话 JSONL</text>
+
+          <!-- Core 2 模板渲染给 Core 1 -->
+          <line x1="600" y1="247" x2="584" y2="247" stroke="#34d399" stroke-width="1.6" marker-end="url(#arrow-emerald)"/>
+
+          <!-- Core 1 协同左侧自研底座（走 x=310 通道） -->
+          <path d="M 330 242 L 294 242" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrow-emerald)"/>
+          <path d="M 330 264 L 310 264 L 310 347 L 294 347" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="4,4" marker-end="url(#arrow-rose)"/>
+          <path d="M 330 274 L 310 274 L 310 447 L 294 447" fill="none" stroke="#34d399" stroke-width="1.4" marker-end="url(#arrow-emerald)"/>
+
+          <!-- Core 1 写入极简 ft hook 配置 -->
+          <path d="M 455 288 L 455 300" fill="none" stroke="#22d3ee" stroke-width="1.4" marker-end="url(#arrow-cyan)"/>
+
+          <!-- events.jsonl 异步总线 连接 Core 4 与 Core 5 loop -->
+          <path d="M 618 398 L 618 442" fill="none" stroke="#fb923c" stroke-width="1.6" marker-end="url(#arrow-orange)"/>
+          <path d="M 758 398 L 758 414" fill="none" stroke="#fb923c" stroke-width="1.5" marker-end="url(#arrow-orange)"/>
+          <line x1="666" y1="470" x2="654" y2="470" stroke="#fb7185" stroke-width="1.5" marker-end="url(#arrow-rose)"/>
+          <path d="M 413 504 L 413 514" fill="none" stroke="#fb7185" stroke-width="1.5" marker-end="url(#arrow-rose)"/>
+          <path d="M 567 504 L 567 514" fill="none" stroke="#fb7185" stroke-width="1.5" marker-end="url(#arrow-rose)"/>
+
+          <!-- Core 1 与插件层 -> 落盘三区（走 y=640 水平分发总线） -->
+          <path d="M 310 447 L 310 640 L 225 640 L 225 688" fill="none" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#arrow-violet)"/>
+          <text x="200" y="634" fill="#c4b5fd" font-size="10" text-anchor="middle">白名单零触碰 / 无损合并</text>
+
+          <path d="M 310 640 L 600 640 L 600 688" fill="none" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+          <text x="530" y="634" fill="#6ee7b7" font-size="10" text-anchor="middle">三方哈希写入 1.0 基线（0KB scripts）</text>
+
+          <path d="M 600 640 L 975 640 L 975 688" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#arrow-rose)"/>
+          <text x="860" y="634" fill="#fda4af" font-size="10" text-anchor="middle">即使带 --force 也必归档魔改</text>
+
+          <!-- 插件生态通过 ProjectStore / sync 注入项目基线 -->
+          <path d="M 1020 596 L 1020 640" fill="none" stroke="#fb923c" stroke-width="1.4" stroke-dasharray="4,4"/>
+
+          <!-- 4. 边界描边与标题 -->
+          <rect x="30" y="144" width="1140" height="476" rx="14" fill="none" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="6,4"/>
+          <text x="48" y="166" fill="#fbbf24" font-size="12" font-weight="700">flower-trellis 1.0 核心运行时边界（100% MIT · 零上游 @mindfoldhq/trellis · 零 node-pty · 核心零 Python）</text>
+
+          <rect x="330" y="418" width="320" height="178" rx="10" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="5,4"/>
+          <text x="342" y="436" fill="#fda4af" font-size="10" font-weight="600">Core 4：src/core/channel/（物理只读红队）</text>
+
+          <rect x="890" y="184" width="260" height="412" rx="10" fill="none" stroke="#fb923c" stroke-width="1.4" stroke-dasharray="5,4"/>
+          <text x="904" y="202" fill="#fdba74" font-size="10.2" font-weight="600">可选插件（语言专属 &amp; 垂直工具）</text>
+
+          <rect x="30" y="660" width="1140" height="132" rx="14" fill="none" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="6,4"/>
+          <text x="48" y="681" fill="#c4b5fd" font-size="12" font-weight="700">目标业务项目落盘态（例：vibecoding-bench · 升级零丢失 · 0KB .trellis/scripts/ · 体积缩减 ≥75%）</text>
+
+          <!-- 5. 节点层（全部采用双矩形遮罩：不透明底 + 半透明语义层） -->
+          <!-- Row 1：入口与宿主 -->
+          <g>
+            <rect x="40" y="24" width="250" height="76" rx="8" fill="#020617"/>
+            <rect x="40" y="24" width="250" height="76" rx="8" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.8"/>
+            <text x="165" y="53" fill="#f8fafc" font-size="12.5" font-weight="700" text-anchor="middle">开发者 CLI 入口</text>
+            <text x="165" y="73" fill="#67e8f9" font-size="9" text-anchor="middle">ft / ftl / flower-trellis（不占 trellis）</text>
+          </g>
+
+          <g>
+            <rect x="330" y="24" width="250" height="76" rx="8" fill="#020617"/>
+            <rect x="330" y="24" width="250" height="76" rx="8" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.8"/>
+            <text x="455" y="53" fill="#f8fafc" font-size="12.5" font-weight="700" text-anchor="middle">Claude Code（一等公民）</text>
+            <text x="455" y="73" fill="#67e8f9" font-size="9.5" text-anchor="middle">.claude/skills/ft-* · 极简 ft hook</text>
+          </g>
+
+          <g>
+            <rect x="620" y="24" width="250" height="76" rx="8" fill="#020617"/>
+            <rect x="620" y="24" width="250" height="76" rx="8" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.8"/>
+            <text x="745" y="53" fill="#f8fafc" font-size="12.5" font-weight="700" text-anchor="middle">Codex（一等公民）</text>
+            <text x="745" y="73" fill="#67e8f9" font-size="9.5" text-anchor="middle">.agents/skills/ft-* · 只读沙箱</text>
+          </g>
+
+          <g>
+            <rect x="910" y="24" width="250" height="76" rx="8" fill="#020617"/>
+            <rect x="910" y="24" width="250" height="76" rx="8" fill="rgba(30, 41, 59, 0.6)" stroke="#94a3b8" stroke-width="1.6"/>
+            <text x="1035" y="53" fill="#f8fafc" font-size="12.5" font-weight="700" text-anchor="middle">外部插件源 &amp; 本地会话源</text>
+            <text x="1035" y="73" fill="#cbd5e1" font-size="10" text-anchor="middle">GitHub / GitLab · ~/.claude ~/.codex</text>
+          </g>
+
+          <!-- 左侧列：解耦并复用现有自研底座 -->
+          <text x="50" y="194" fill="#6ee7b7" font-size="11" font-weight="700">解耦并复用自研底座（M1 去上游 import）</text>
+
+          <g>
+            <rect x="50" y="206" width="240" height="82" rx="8" fill="#020617"/>
+            <rect x="50" y="206" width="240" height="82" rx="8" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.6"/>
+            <text x="170" y="236" fill="#f8fafc" font-size="11.5" font-weight="700" text-anchor="middle">src/plugin/ 插件运行时</text>
+            <text x="170" y="257" fill="#a7f3d0" font-size="9.5" text-anchor="middle">ProjectStore · 锁文件 · 完整性校验</text>
+          </g>
+
+          <g>
+            <rect x="50" y="306" width="240" height="82" rx="8" fill="#020617"/>
+            <rect x="50" y="306" width="240" height="82" rx="8" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.6"/>
+            <text x="170" y="334" fill="#f8fafc" font-size="11.5" font-weight="700" text-anchor="middle">update-transaction.js</text>
+            <text x="170" y="354" fill="#a7f3d0" font-size="9.2" text-anchor="middle">全量快照 · 原子回滚 · 备份轮转</text>
+            <text x="170" y="372" fill="#94a3b8" font-size="8.6" text-anchor="middle">M1 先剥离上游 dist/ import</text>
+          </g>
+
+          <g>
+            <rect x="50" y="406" width="240" height="82" rx="8" fill="#020617"/>
+            <rect x="50" y="406" width="240" height="82" rx="8" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.6"/>
+            <text x="170" y="436" fill="#f8fafc" font-size="11.5" font-weight="700" text-anchor="middle">config-preserver.js</text>
+            <text x="170" y="457" fill="#a7f3d0" font-size="9.5" text-anchor="middle">.trellis/config.yaml 用户段无损合并</text>
+          </g>
+
+          <g>
+            <rect x="50" y="506" width="240" height="82" rx="8" fill="#020617"/>
+            <rect x="50" y="506" width="240" height="82" rx="8" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.6"/>
+            <text x="170" y="536" fill="#f8fafc" font-size="11.5" font-weight="700" text-anchor="middle">self-update / update-all</text>
+            <text x="170" y="557" fill="#a7f3d0" font-size="9.5" text-anchor="middle">版本自检 · 批量升级 · 匿名遥测 v2</text>
+          </g>
+
+          <!-- 中间列：6 大净室自研核心 -->
+          <text x="330" y="194" fill="#67e8f9" font-size="11" font-weight="700">六大净室自研 / 重构核心模块（全纯 Node.js）</text>
+
+          <g>
+            <rect x="330" y="206" width="250" height="82" rx="8" fill="#020617"/>
+            <rect x="330" y="206" width="250" height="82" rx="8" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.8"/>
+            <text x="455" y="230" fill="#f8fafc" font-size="11.5" font-weight="700" text-anchor="middle">Core 1：src/core/sync/</text>
+            <text x="455" y="250" fill="#a7f3d0" font-size="9.5" text-anchor="middle">模板渲染 · 三方 SHA-256 同步</text>
+            <text x="455" y="268" fill="#94a3b8" font-size="8.8" text-anchor="middle">0.6→1.0 迁移（取代 49 patch）</text>
+          </g>
+
+          <g>
+            <rect x="600" y="206" width="250" height="82" rx="8" fill="#020617"/>
+            <rect x="600" y="206" width="250" height="82" rx="8" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.8"/>
+            <text x="725" y="230" fill="#f8fafc" font-size="11.5" font-weight="700" text-anchor="middle">Core 2：templates/</text>
+            <text x="725" y="250" fill="#a7f3d0" font-size="9.5" text-anchor="middle">单一真相源 · ≤6KB workflow.md</text>
+            <text x="725" y="268" fill="#94a3b8" font-size="8.8" text-anchor="middle">14 个 ft-* 核心 Skill + 红队卡</text>
+          </g>
+
+          <!-- Core 3：无 Python 轻运行时 -->
+          <g>
+            <rect x="330" y="302" width="520" height="44" rx="7" fill="#020617"/>
+            <rect x="330" y="302" width="520" height="44" rx="7" fill="rgba(8, 51, 68, 0.52)" stroke="#22d3ee" stroke-width="1.6"/>
+            <text x="590" y="321" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">Core 3：src/core/runtime/（ft hook + ft task · 零 Python 轻运行时）</text>
+            <text x="590" y="337" fill="#67e8f9" font-size="8.8" text-anchor="middle">取代 20+ 旧 Python Hook 与脚本，让业务仓 .trellis/scripts/ 直接归零（0 KB）</text>
+          </g>
+
+          <!-- 异步事件总线（位于 Core 3 与 Core 4/5 之间的间隙，不压节点） -->
+          <g>
+            <rect x="330" y="360" width="520" height="38" rx="7" fill="#020617"/>
+            <rect x="330" y="360" width="520" height="38" rx="7" fill="rgba(251, 146, 60, 0.28)" stroke="#fb923c" stroke-width="1.6"/>
+            <text x="590" y="383" fill="#ffedd5" font-size="10.2" font-weight="600" text-anchor="middle">events.jsonl + stderr.log（ft channel watch 常驻监控 · status 心跳 · 零 node-pty）</text>
+          </g>
+
+          <!-- Core 4 channel 内部节点 -->
+          <g>
+            <rect x="344" y="446" width="292" height="58" rx="7" fill="#020617"/>
+            <rect x="344" y="446" width="292" height="58" rx="7" fill="rgba(136, 19, 55, 0.48)" stroke="#fb7185" stroke-width="1.8"/>
+            <text x="490" y="470" fill="#f8fafc" font-size="11.5" font-weight="700" text-anchor="middle">ft red-team（一等公民只读门禁）</text>
+            <text x="490" y="489" fill="#fecdd3" font-size="8.8" text-anchor="middle">异构优先/同厂商降级 · --resume · Fail-Closed</text>
+          </g>
+
+          <g>
+            <rect x="344" y="518" width="138" height="64" rx="7" fill="#020617"/>
+            <rect x="344" y="518" width="138" height="64" rx="7" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.5"/>
+            <text x="413" y="543" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">claude adapter</text>
+            <text x="413" y="563" fill="#a7f3d0" font-size="8.8" text-anchor="middle">stream-json · 只读白名单</text>
+          </g>
+
+          <g>
+            <rect x="498" y="518" width="138" height="64" rx="7" fill="#020617"/>
+            <rect x="498" y="518" width="138" height="64" rx="7" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.5"/>
+            <text x="567" y="543" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">codex adapter</text>
+            <text x="567" y="563" fill="#a7f3d0" font-size="8.8" text-anchor="middle">exec --json · 只读沙箱</text>
+          </g>
+
+          <!-- Core 5 loop（极简 ~500 行原生内核） -->
+          <g>
+            <rect x="666" y="418" width="184" height="84" rx="8" fill="#020617"/>
+            <rect x="666" y="418" width="184" height="84" rx="8" fill="rgba(6, 78, 59, 0.5)" stroke="#34d399" stroke-width="1.8"/>
+            <text x="758" y="444" fill="#f8fafc" font-size="11" font-weight="700" text-anchor="middle">Core 5：src/core/loop/</text>
+            <text x="758" y="464" fill="#6ee7b7" font-size="9.2" text-anchor="middle">极简 ft loop（~500 行）</text>
+            <text x="758" y="483" fill="#94a3b8" font-size="8.6" text-anchor="middle">DAG · 脏基线 · commit-only</text>
+          </g>
+
+          <!-- Core 6 mem -->
+          <g>
+            <rect x="666" y="512" width="184" height="84" rx="8" fill="#020617"/>
+            <rect x="666" y="512" width="184" height="84" rx="8" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.8"/>
+            <text x="758" y="538" fill="#f8fafc" font-size="11" font-weight="700" text-anchor="middle">Core 6：src/core/mem/</text>
+            <text x="758" y="558" fill="#6ee7b7" font-size="9.2" text-anchor="middle">净室跨会话检索（零上游）</text>
+            <text x="758" y="577" fill="#94a3b8" font-size="8.6" text-anchor="middle">关键字 / 日期 / 项目 · ft mem</text>
+          </g>
+
+          <!-- 右侧列：可选插件卡片（仅语言专属、垂直工具与外部插件源） -->
+          <g>
+            <rect x="906" y="220" width="228" height="76" rx="7" fill="#020617"/>
+            <rect x="906" y="220" width="228" height="76" rx="7" fill="rgba(251, 146, 60, 0.22)" stroke="#fb923c" stroke-width="1.4"/>
+            <text x="1020" y="248" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">flower/java-maven</text>
+            <text x="1020" y="267" fill="#fed7aa" font-size="9" text-anchor="middle">maven-verify + 124KB 脚本</text>
+            <text x="1020" y="283" fill="#94a3b8" font-size="8.5" text-anchor="middle">Java 多模块技术栈按需安装</text>
+          </g>
+
+          <g>
+            <rect x="906" y="314" width="228" height="76" rx="7" fill="#020617"/>
+            <rect x="906" y="314" width="228" height="76" rx="7" fill="rgba(251, 146, 60, 0.22)" stroke="#fb923c" stroke-width="1.4"/>
+            <text x="1020" y="342" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">flower-plugin-author</text>
+            <text x="1020" y="361" fill="#fed7aa" font-size="9" text-anchor="middle">插件开发脚手架与清单校验</text>
+            <text x="1020" y="377" fill="#94a3b8" font-size="8.5" text-anchor="middle">内置按需扩展开发工具</text>
+          </g>
+
+          <g>
+            <rect x="906" y="408" width="228" height="76" rx="7" fill="#020617"/>
+            <rect x="906" y="408" width="228" height="76" rx="7" fill="rgba(251, 146, 60, 0.22)" stroke="#fb923c" stroke-width="1.4"/>
+            <text x="1020" y="436" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">原 common 垂直工具（6）</text>
+            <text x="1020" y="455" fill="#fed7aa" font-size="9" text-anchor="middle">aliyun-ops · craft-rpa · slides</text>
+            <text x="1020" y="471" fill="#94a3b8" font-size="8.5" text-anchor="middle">humanize · open-idea · torrent</text>
+          </g>
+
+          <g>
+            <rect x="906" y="502" width="228" height="76" rx="7" fill="#020617"/>
+            <rect x="906" y="502" width="228" height="76" rx="7" fill="rgba(251, 146, 60, 0.22)" stroke="#fb923c" stroke-width="1.4"/>
+            <text x="1020" y="530" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">第三方外部 Plugin</text>
+            <text x="1020" y="549" fill="#fed7aa" font-size="9" text-anchor="middle">GitHub / GitLab 远端插件源</text>
+            <text x="1020" y="565" fill="#94a3b8" font-size="8.5" text-anchor="middle">锁文件与完整性校验重放</text>
+          </g>
+
+          <!-- 底层三区落盘态 -->
+          <g>
+            <rect x="50" y="692" width="350" height="84" rx="8" fill="#020617"/>
+            <rect x="50" y="692" width="350" height="84" rx="8" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.8"/>
+            <text x="225" y="718" fill="#f8fafc" font-size="11.5" font-weight="700" text-anchor="middle">用户神圣资产区（绝对零触碰）</text>
+            <text x="225" y="739" fill="#ddd6fe" font-size="9.2" text-anchor="middle">.trellis/spec/ · tasks/ · workspace/ · config.yaml</text>
+            <text x="225" y="758" fill="#94a3b8" font-size="9" text-anchor="middle">自定义 Skill/Agent（如 flower-loop）与第三方 Plugin</text>
+          </g>
+
+          <g>
+            <rect x="425" y="692" width="350" height="84" rx="8" fill="#020617"/>
+            <rect x="425" y="692" width="350" height="84" rx="8" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.8"/>
+            <text x="600" y="718" fill="#f8fafc" font-size="11.5" font-weight="700" text-anchor="middle">1.0 精简托管基线（三方哈希托管）</text>
+            <text x="600" y="739" fill="#ddd6fe" font-size="9.2" text-anchor="middle">workflow.md (≤6KB) · 14 ft-* Skill · 0KB scripts</text>
+            <text x="600" y="758" fill="#94a3b8" font-size="9" text-anchor="middle">.template-hashes.json · .version=1.0.0 · 极简 ft hook</text>
+          </g>
+
+          <g>
+            <rect x="800" y="692" width="350" height="84" rx="8" fill="#020617"/>
+            <rect x="800" y="692" width="350" height="84" rx="8" fill="rgba(136, 19, 55, 0.45)" stroke="#fb7185" stroke-width="1.8"/>
+            <text x="975" y="718" fill="#f8fafc" font-size="11.5" font-weight="700" text-anchor="middle">魔改保护隔离区（严禁静默删除）</text>
+            <text x="975" y="739" fill="#fecdd3" font-size="9.5" text-anchor="middle">.trellis/.legacy-preserved/&lt;原相对路径&gt;</text>
+            <text x="975" y="758" fill="#94a3b8" font-size="9" text-anchor="middle">即使带 --force，哈希已改旧文件也必移入并在报告列明</text>
+          </g>
+
+          <!-- 6. 图例区（距最低边界 y=792 下方 32px，绝不遮挡） -->
+          <rect x="30" y="824" width="1140" height="44" rx="8" fill="rgba(15, 23, 42, 0.8)" stroke="#1e293b" stroke-width="1"/>
+          <text x="48" y="850" fill="#f8fafc" font-size="11" font-weight="700">图例：</text>
+
+          <rect x="102" y="840" width="16" height="12" rx="2" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.2"/>
+          <text x="124" y="850" fill="#94a3b8" font-size="10">入口 / 宿主 / ft hook</text>
+
+          <rect x="242" y="840" width="16" height="12" rx="2" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="264" y="850" fill="#94a3b8" font-size="10">自研核心模块</text>
+
+          <rect x="356" y="840" width="16" height="12" rx="2" fill="rgba(251, 146, 60, 0.25)" stroke="#fb923c" stroke-width="1.2"/>
+          <text x="378" y="850" fill="#94a3b8" font-size="10">异步总线 / 插件生态</text>
+
+          <rect x="506" y="840" width="16" height="12" rx="2" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.2"/>
+          <text x="528" y="850" fill="#94a3b8" font-size="10">落盘资产与状态</text>
+
+          <rect x="634" y="840" width="16" height="12" rx="2" fill="rgba(136, 19, 55, 0.45)" stroke="#fb7185" stroke-width="1.2"/>
+          <text x="656" y="850" fill="#94a3b8" font-size="10">只读红队 / 保护回滚</text>
+
+          <rect x="786" y="840" width="16" height="12" rx="2" fill="transparent" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="3,2"/>
+          <text x="808" y="850" fill="#94a3b8" font-size="10">运行时边界</text>
+
+          <rect x="890" y="840" width="16" height="12" rx="2" fill="rgba(30, 41, 59, 0.6)" stroke="#94a3b8" stroke-width="1.2"/>
+          <text x="912" y="850" fill="#94a3b8" font-size="10">外部源 / 会话</text>
+
+          <line x1="1012" y1="846" x2="1036" y2="846" stroke="#fb7185" stroke-width="1.4" stroke-dasharray="4,3"/>
+          <text x="1042" y="850" fill="#94a3b8" font-size="10">安全 / 回滚 / 保护流</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- 02 仓库与落盘目录对照 -->
+    <section id="sec-tree" class="section">
+      <div class="section-head">
+        <h2 class="section-title"><span class="section-num">02</span>重构后长什么样：框架仓库 vs 落盘到业务项目</h2>
+        <span class="section-desc">左图看 flower-trellis 自身删繁就简，右图看接入 1.0 后业务仓零脚本、零旧包袱的清爽结构</span>
+      </div>
+
+      <div class="tree-grid">
+        <div class="tree-panel">
+          <h3><span class="card-dot emerald"></span>flower-trellis 1.0 框架仓库目录</h3>
+          <div class="tree-code">flower-trellis/
+├── bin/                      <span class="t-keep">[保留] ft / ftl / flower-trellis（严禁声明 trellis 防 EEXIST）</span>
+├── <span class="t-new">templates/                [1.0 新增 · 单一真相源，取代 49 patch]</span>
+│   ├── core/
+│   │   ├── workflow.md       <span class="t-new">≤ 6 KB（3 尺度：直改 / 红队 / 规划循环）</span>
+│   │   ├── config.yaml       <span class="t-new">精简配置（packages / red_team / channel）</span>
+│   │   └── agents/red-team.md <span class="t-new">共享纯粹技术红队角色卡片（无 scripts/）</span>
+│   └── skills/               <span class="t-new">14 个 ft-* 核心 Skill（含 ft-visualize / ft-full-chain）</span>
+├── src/
+│   ├── <span class="t-new">core/</span>
+│   │   ├── <span class="t-new">sync/             [Core 1] 模板渲染 · 三方哈希 · 0.6→1.0 迁移</span>
+│   │   ├── <span class="t-new">runtime/          [Core 3] ft hook / ft task（取代 .py，零 Python）</span>
+│   │   ├── <span class="t-new">channel/          [Core 4] events.jsonl + claude/codex + red-team</span>
+│   │   ├── <span class="t-new">loop/             [Core 5] 极简 ft loop（~500 行纯 Node.js）</span>
+│   │   └── <span class="t-new">mem/              [Core 6] 净室跨会话检索</span>
+│   ├── <span class="t-keep">plugin/               [保留] Plugin Runtime / ProjectStore / 校验</span>
+│   ├── <span class="t-keep">commands/             [精简保留] init / update / hook / task / red-team / loop / mem</span>
+│   ├── <span class="t-keep">lib/                  [解耦保留] update-transaction / backups / config-preserver</span>
+│   └── <span class="t-plug">builtin-plugins/      [单仓内置] java-maven / plugin-author / 原 common (6)</span>
+├── <span class="t-del">vendor/skill-garden/ + .gitmodules  [彻底移除] 告别双仓同步与 64KB 胶水层</span>
+├── <span class="t-del">enhancements/{old,0.5,0.6}/  [彻底删除] 49 个 patch.json + 91 KB conflicts.json</span>
+├── <span class="t-del">src/lib/patch-engine.js      [彻底删除] trellis-runner / global-trellis-sync</span>
+├── <span class="t-del">src/assets/*.py              [彻底删除] 倒计时确认体系与全部框架 Python Hook</span>
+└── package.json              <span class="t-keep">零 @mindfoldhq/trellis · 零 node-pty · 核心零 Python · MIT</span></div>
+        </div>
+
+        <div class="tree-panel">
+          <h3><span class="card-dot violet"></span>接入 1.0 后的业务项目落盘态（例：vibecoding-bench）</h3>
+          <div class="tree-code">your-project/
+├── .trellis/
+│   ├── <span class="t-user">spec/                 [神圣白名单] 分层活规范 + e2e-playbook.md，零触碰</span>
+│   ├── <span class="t-user">tasks/                [神圣白名单] 跨天/版本需求按需建，仅 prd/design/check</span>
+│   ├── <span class="t-user">config.yaml           [无损合并] packages + red_team + channel</span>
+│   ├── <span class="t-new">workflow.md           [1.0 基线] ≤ 6 KB（含动前 3~5 行意图对齐轻护栏）</span>
+│   ├── <span class="t-new">agents/red-team.md    [1.0 基线] 写前砍方案 + 写后四栏反例矩阵</span>
+│   ├── <span class="t-del">scripts/              [彻底归零] 0 KB（原 2.6MB Python 脚本全部退场）</span>
+│   ├── <span class="t-note">.runtime/loop/        [运行态] ft loop 队列进度（压缩恢复续跑）</span>
+│   ├── <span class="t-note">.template-hashes.json [1.0 基线] 三方哈希真源</span>
+│   ├── <span class="t-note">.version              1.0.0</span>
+│   └── <span class="t-safe">.legacy-preserved/    [仅用户魔改过旧托管文件时生成，带 --force 也不删]</span>
+├── .claude/
+│   ├── skills/               <span class="t-new">14 个 ft-* 核心 Skill</span> + <span class="t-user">flower-loop（原样保留）</span>
+│   └── settings.json         <span class="t-keep">仅挂 1~2 条 ft hook，精准摘除旧 Python/确认/Subagent Hook</span>
+├── .agents/
+│   └── skills/               <span class="t-new">与 .claude/skills/ 同步渲染 ft-*（Codex 一等公民）</span>
+└── .flower/
+    ├── <span class="t-plug">plugins.json          [按需声明] 例：Java 仓装 java-maven，已启 common 无缝续管</span>
+    └── <span class="t-note">plugins.lock.json     自动退役旧 flower/skill-garden 锁，保留外部插件重放</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 全量 Skill 处置矩阵（2x2 四卡片） -->
+    <section id="sec-skills" class="section">
+      <div class="section-head">
+        <h2 class="section-title"><span class="section-num">03</span>全量 24 个 trellis-* + 6 个 common Skill 处置全景（定稿）</h2>
+        <span class="section-desc">统一改用 ft-* 独立命名空间（防撞名、与旧 trellis-* 升级零路径冲突）：14 个通用核心全按需懒加载，语言与垂直工具走插件</span>
+      </div>
+
+      <div class="matrix-grid">
+        <!-- 卡片 1：默认核心（日常底座 + 基础设施） -->
+        <div class="matrix-card emerald">
+          <div class="matrix-head">
+            <h3>默认核心 · 日常与基础设施（11 个）</h3>
+            <span class="pill emerald">ft-* 命名 · ~100 KB</span>
+          </div>
+          <ul class="skill-list">
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">ft-spec</span><span class="skill-size">合 3 为 1 · ~10 KB</span></div>
+              <div class="skill-note">合并原 before-dev + update-spec + spec-bootstrap，专管 .trellis/spec/</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">ft-design</span><span class="skill-size">替 brainstorm · ~8 KB</span></div>
+              <div class="skill-note">大需求方案设计、最简方案对比与写前砍复杂度</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">ft-red-team（纯粹技术红队）</span><span class="skill-size">1.0 核心新增 · ~8 KB</span></div>
+              <div class="skill-note">只做工程怀疑与反例审查：写前砍过度设计/新表，写后查全路径/跨层/并发/测试真实性；物理只读，优先异构、同厂商可降级</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">ft-channel</span><span class="skill-size">53.1K → ~10 KB</span></div>
+              <div class="skill-note">瘦身对接纯 Node.js ft channel，砍掉 forum 看板与上游历史包袱</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">ft-check</span><span class="skill-size">替 check + check-all · ~8 KB</span></div>
+              <div class="skill-note">轻量规范/测试/跨层校验，剥离 56K 重型路由与倒计时耦合</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">ft-push（独立瘦身版）</span><span class="skill-size">43.2K → ~6 KB</span></div>
+              <div class="skill-note">精确路径提交；description 保留 trellis-push 触发词无缝承接 0.6.14 首次自升级</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">ft-diff-brief / ft-break-loop</span><span class="skill-size">3.4K + 6.8K（原样留）</span></div>
+              <div class="skill-note">“这轮改了啥”人话摘要 + 修顽固 Bug 死循环根因破局</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">ft-mem / ft-update</span><span class="skill-size">~6K + ~6K（基础设施）</span></div>
+              <div class="skill-note">跨会话历史检索（直连 ft mem）+ 框架自升级入口（原 flower-update）</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">ft-visualize（正式入核）</span><span class="pill emerald">默认核心 · ~20 KB</span></div>
+              <div class="skill-note">离线单文件 HTML/SVG 架构、流程、状态图解（内置模板，零外链零 JS）</div>
+            </li>
+          </ul>
+        </div>
+
+        <!-- 卡片 2：默认核心（规划 + 自动循环 + 全链路验收） -->
+        <div class="matrix-card emerald">
+          <div class="matrix-head">
+            <h3>默认核心 · 规划 / 循环 / 全链路（3 个）</h3>
+            <span class="pill cyan">通用闭环 · 0KB 脚本</span>
+          </div>
+          <ul class="skill-list">
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">ft-plan（3 合 1：版本规划 + 提取 + 核对）</span><span class="skill-size">64.3K → ~12 KB</span></div>
+              <div class="skill-note">统一需求侧真源（合并 plan-version + extract-prd + verify-task，原文/逐字文案/Wave 原则只写一遍）：① 拆包模式：按覆盖矩阵批量或单条提取逐字保真 PRD；② 核对修正模式：对照原文双向查漏，确认后批量修文档（大版本可借 ft channel 异构交叉扫）</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">ft-loop（极简原生核心 ft loop）</span><span class="skill-size">18.8K→~8K · 0K 脚本</span></div>
+              <div class="skill-note">内置 CLI Core 5（~500 行精炼内核，绝不 1:1 复刻 4,485 行旧脚本）；保留显式 DAG、脏基线隔离、红队实测、commit-only 与压缩续跑</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">ft-full-chain（跨层端到端验证）</span><span class="skill-size">18.8K→~10K · 0K 脚本</span></div>
+              <div class="skill-note">语言无关的 UI + API + DB 跨层实测骨架：自动沉淀复用 .trellis/spec/guides/e2e-playbook.md、工具矩阵逐级降级、不可逆副作用事前声明与 DB 基线回滚</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">职责正交边界（ft-plan ≠ ft-red-team）</span><span class="pill emerald">互不污染</span></div>
+              <div class="skill-note">ft-plan 专注「忠于需求、逐字不漏、查完即修」；ft-red-team 专注「物理只读、狠砍过度设计、抓工程反例」，两者绝不混装</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">干净终点（commit-only 即止）</span><span class="pill cyan">不碰发版 / 上线单</span></div>
+              <div class="skill-note">砍掉名实不符的 trellis-release；批跑终点收敛在精确本地提交，远程推送与项目发版交回人工和项目自有 SOP</div>
+            </li>
+          </ul>
+        </div>
+
+        <!-- 卡片 3：可选插件（仅语言/技术栈专属与垂直工具） -->
+        <div class="matrix-card orange">
+          <div class="matrix-head">
+            <h3>可选插件（语言专属 &amp; 垂直工具）</h3>
+            <span class="pill orange">默认零灌入 · 按需装</span>
+          </div>
+          <ul class="skill-list">
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">flower/java-maven</span><span class="pill orange">Java 专属</span></div>
+              <div class="skill-note">收纳 trellis-maven-verify (17.9K) + 124K maven_verify.py，仅 Java 多模块仓按需 ft plugin add</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">flower/flower-plugin-author</span><span class="pill orange">内置扩展</span></div>
+              <div class="skill-note">插件脚手架、清单校验与打包发布工具，顺带承接自定义扩展需求</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">原 common 垂直工具（6 个 · 并入主仓）</span><span class="pill orange">按需启用</span></div>
+              <div class="skill-note">彻底移除 skill-garden 后直接随主仓按需启用：aliyun-ops · craft-rpa · craft-slides · humanize-writing · open-idea · torrent-analyze</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">第三方外部 Plugin（GitHub / GitLab）</span><span class="pill orange">远端生态</span></div>
+              <div class="skill-note">沿用 src/plugin/ 锁文件与树哈希完整性校验，0.6→1.0 升级时自动保留并重放</div>
+            </li>
+          </ul>
+        </div>
+
+        <!-- 卡片 4：坚决砍掉（流程枷锁与历史包袱） -->
+        <div class="matrix-card rose">
+          <div class="matrix-head">
+            <h3>坚决砍掉（流程枷锁与历史包袱）</h3>
+            <span class="pill rose">清零 2.6MB 脚本与旧噪音</span>
+          </div>
+          <ul class="skill-list">
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">trellis-meta · trellis-route</span><span class="pill rose">128K + 62K</span></div>
+              <div class="skill-note">49 patch 时代防迷路说明书与每次动手前强制 inline/subagent 路由的最大执行阻力</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">trellis-task-brief · create-command · release</span><span class="pill rose">37.7 KB</span></div>
+              <div class="skill-note">Phase 1.4 交接仪式 (13.8K)、command/skill 双轨 (12.9K) 与名实不符的手工上线单 (11K)</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">旧 4 Subagent + inject-subagent-context</span><span class="pill rose">纳入 M0 清理</span></div>
+              <div class="skill-note">清理 trellis-{implement,check,check-all,research} 及对应 PreToolUse/SubagentStart 死 Hook</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">vendor/skill-garden 子模块 + 64KB 胶水</span><span class="pill rose">完全移除</span></div>
+              <div class="skill-note">删除 .gitmodules、sync-enhancements 与 builtin-plugins/skill-garden，彻底终结双仓双推</div>
+            </li>
+            <li class="skill-item">
+              <div class="skill-top"><span class="skill-name">check-all 躯壳 + 倒计时 + 20+ 旧 Python 脚本</span><span class="pill rose">彻底清零</span></div>
+              <div class="skill-note">下线 confirmation-hooks、untracked_flow.py、task_lifecycle.py (98K) 与全部旧 .trellis/scripts/*.py</div>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04 三尺度工作流（直改 + 红队 + ft-plan 与 ft loop 闭环） -->
+    <section id="sec-workflow" class="section">
+      <div class="section-head">
+        <h2 class="section-title"><span class="section-num">04</span>1.0 三尺度开发流转：直接改 · 红队门禁 · ft-plan 与 ft loop</h2>
+        <span class="section-desc">按需求体量自然分层：小改零仪式、高风险纯技术双红队、整版本用 ft-plan（拆包+核对修正）+ ft loop 自动批跑</span>
+      </div>
+
+      <div class="diagram-container">
+        <svg viewBox="0 0 1200 726" role="img" aria-label="1.0 三尺度开发流转与红队及自动循环流程图">
+          <defs>
+            <marker id="wf-cyan" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#22d3ee" />
+            </marker>
+            <marker id="wf-emerald" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#34d399" />
+            </marker>
+            <marker id="wf-rose" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#fb7185" />
+            </marker>
+            <marker id="wf-orange" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#fb923c" />
+            </marker>
+            <pattern id="grid-2" width="40" height="40" patternUnits="userSpaceOnUse">
+              <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+            </pattern>
+          </defs>
+
+          <!-- 背景网格 -->
+          <rect width="100%" height="100%" fill="url(#grid-2)" />
+
+          <!-- 泳道底色 -->
+          <rect x="30" y="24" width="1140" height="136" rx="12" fill="rgba(8, 51, 68, 0.16)" stroke="none"/>
+          <rect x="30" y="182" width="1140" height="266" rx="12" fill="rgba(120, 53, 15, 0.14)" stroke="none"/>
+          <rect x="30" y="470" width="1140" height="178" rx="12" fill="rgba(6, 78, 59, 0.14)" stroke="none"/>
+
+          <!-- 泳道 1 连线 -->
+          <line x1="260" y1="101" x2="326" y2="101" stroke="#22d3ee" stroke-width="1.8" marker-end="url(#wf-cyan)"/>
+          <line x1="530" y1="101" x2="596" y2="101" stroke="#34d399" stroke-width="1.8" marker-end="url(#wf-emerald)"/>
+          <line x1="800" y1="101" x2="866" y2="101" stroke="#34d399" stroke-width="1.8" marker-end="url(#wf-emerald)"/>
+
+          <!-- 泳道 2 主流程连线 -->
+          <line x1="231" y1="270" x2="272" y2="270" stroke="#22d3ee" stroke-width="1.8" marker-end="url(#wf-cyan)"/>
+          <line x1="476" y1="270" x2="520" y2="270" stroke="#34d399" stroke-width="1.8" marker-end="url(#wf-emerald)"/>
+          <text x="498" y="261" fill="#6ee7b7" font-size="9.5" text-anchor="middle">PASS</text>
+
+          <line x1="699" y1="270" x2="742" y2="270" stroke="#34d399" stroke-width="1.8" marker-end="url(#wf-emerald)"/>
+          <line x1="956" y1="270" x2="998" y2="270" stroke="#34d399" stroke-width="1.8" marker-end="url(#wf-emerald)"/>
+          <text x="977" y="261" fill="#6ee7b7" font-size="9.5" text-anchor="middle">PASS</text>
+
+          <!-- 写前/写后退回路径 -->
+          <path d="M 376 310 L 376 338 L 143 338 L 143 314" fill="none" stroke="#fb7185" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#wf-rose)"/>
+          <text x="260" y="332" fill="#fda4af" font-size="9.5" text-anchor="middle">SIMPLIFY / BLOCK：砍方案再收敛</text>
+
+          <path d="M 851 310 L 851 338 L 611 338 L 611 314" fill="none" stroke="#fb7185" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#wf-rose)"/>
+          <text x="731" y="332" fill="#fda4af" font-size="9.5" text-anchor="middle">BLOCK：按反例修正复核（最多 2 轮）</text>
+
+          <!-- 红队策略底座连接两个闸口 -->
+          <path d="M 480 362 L 410 362 L 410 314" fill="none" stroke="#fb923c" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#wf-orange)"/>
+          <path d="M 920 362 L 920 314" fill="none" stroke="#fb923c" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#wf-orange)"/>
+
+          <!-- 泳道 3 连线 -->
+          <line x1="241" y1="549" x2="278" y2="549" stroke="#22d3ee" stroke-width="1.8" marker-end="url(#wf-cyan)"/>
+          <line x1="487" y1="549" x2="524" y2="549" stroke="#34d399" stroke-width="1.8" marker-end="url(#wf-emerald)"/>
+          <line x1="748" y1="549" x2="785" y2="549" stroke="#fb7185" stroke-width="1.8" marker-end="url(#wf-rose)"/>
+          <line x1="964" y1="549" x2="1000" y2="549" stroke="#34d399" stroke-width="1.8" marker-end="url(#wf-emerald)"/>
+
+          <!-- 泳道描边与标题 -->
+          <rect x="30" y="24" width="1140" height="136" rx="12" fill="none" stroke="#22d3ee" stroke-width="1.5" stroke-dasharray="6,4"/>
+          <text x="48" y="47" fill="#67e8f9" font-size="11.5" font-weight="700">模式一：日常改动模式（零文件仪式，但绝不闷头瞎改 · 微改直写，有多种改法或范围未对齐先发 3~5 行预告）</text>
+
+          <rect x="30" y="182" width="1140" height="266" rx="12" fill="none" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="6,4"/>
+          <text x="48" y="205" fill="#fcd34d" font-size="11.5" font-weight="700">模式二：单任务 + 双红队门禁（高风险阈值：状态机/防重 · 新迁移/索引 · 生产代码 &gt;150 行 · 跨层协议）</text>
+
+          <rect x="30" y="470" width="1140" height="178" rx="12" fill="none" stroke="#34d399" stroke-width="1.5" stroke-dasharray="6,4"/>
+          <text x="48" y="493" fill="#6ee7b7" font-size="11.5" font-weight="700">模式三：ft-plan 版本规划 &amp; ft loop 自动批跑闭环（默认核心能力 · 按需显式触发，零日常侵入）</text>
+
+          <!-- 泳道 1 节点 -->
+          <g>
+            <rect x="60" y="66" width="200" height="70" rx="8" fill="#020617"/>
+            <rect x="60" y="66" width="200" height="70" rx="8" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.6"/>
+            <text x="160" y="94" fill="#f8fafc" font-size="11.5" font-weight="700" text-anchor="middle">1. ft-spec 读活规范</text>
+            <text x="160" y="114" fill="#67e8f9" font-size="9.5" text-anchor="middle">按包/分层读取 .trellis/spec/</text>
+          </g>
+
+          <g>
+            <rect x="330" y="66" width="200" height="70" rx="8" fill="#020617"/>
+            <rect x="330" y="66" width="200" height="70" rx="8" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.6"/>
+            <text x="430" y="94" fill="#f8fafc" font-size="11" font-weight="700" text-anchor="middle">2. 3~5 行预告 → 改代码</text>
+            <text x="430" y="114" fill="#a7f3d0" font-size="9.2" text-anchor="middle">有歧义先对齐，一眼见底直写</text>
+          </g>
+
+          <g>
+            <rect x="600" y="66" width="200" height="70" rx="8" fill="#020617"/>
+            <rect x="600" y="66" width="200" height="70" rx="8" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.6"/>
+            <text x="700" y="94" fill="#f8fafc" font-size="11.5" font-weight="700" text-anchor="middle">3. 实测 + ft-check</text>
+            <text x="700" y="114" fill="#a7f3d0" font-size="9.5" text-anchor="middle">跑单测与轻量规范核验</text>
+          </g>
+
+          <g>
+            <rect x="870" y="66" width="270" height="70" rx="8" fill="#020617"/>
+            <rect x="870" y="66" width="270" height="70" rx="8" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.6"/>
+            <text x="1005" y="94" fill="#f8fafc" font-size="11.2" font-weight="700" text-anchor="middle">4. ft-diff-brief / ft-push</text>
+            <text x="1005" y="114" fill="#ddd6fe" font-size="9.5" text-anchor="middle">人话摘要 · 精确提交（成功终态）</text>
+          </g>
+
+          <!-- 泳道 2 节点 -->
+          <g>
+            <rect x="56" y="230" width="175" height="80" rx="8" fill="#020617"/>
+            <rect x="56" y="230" width="175" height="80" rx="8" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.6"/>
+            <text x="143" y="256" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">1. ft-design 写前设计</text>
+            <text x="143" y="275" fill="#67e8f9" font-size="9.2" text-anchor="middle">对比最简 vs 完整方案</text>
+            <text x="143" y="292" fill="#94a3b8" font-size="8.8" text-anchor="middle">按需用 ft task 建目录</text>
+          </g>
+
+          <g>
+            <rect x="276" y="230" width="200" height="80" rx="8" fill="#020617"/>
+            <rect x="276" y="230" width="200" height="80" rx="8" fill="rgba(136, 19, 55, 0.48)" stroke="#fb7185" stroke-width="1.8"/>
+            <text x="376" y="256" fill="#f8fafc" font-size="11" font-weight="700" text-anchor="middle">2. 写前闸口（红队）</text>
+            <text x="376" y="275" fill="#fecdd3" font-size="9.2" text-anchor="middle">ft red-team --mode design</text>
+            <text x="376" y="292" fill="#fda4af" font-size="8.8" text-anchor="middle">砍过度防御与无谓新表</text>
+          </g>
+
+          <g>
+            <rect x="524" y="230" width="175" height="80" rx="8" fill="#020617"/>
+            <rect x="524" y="230" width="175" height="80" rx="8" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.6"/>
+            <text x="611" y="256" fill="#f8fafc" font-size="11" font-weight="700" text-anchor="middle">3. 编码实现</text>
+            <text x="611" y="275" fill="#a7f3d0" font-size="9.2" text-anchor="middle">按收敛方案实现与自测</text>
+            <text x="611" y="292" fill="#94a3b8" font-size="8.6" text-anchor="middle">卡死触发 ft-break-loop</text>
+          </g>
+
+          <g>
+            <rect x="746" y="230" width="210" height="80" rx="8" fill="#020617"/>
+            <rect x="746" y="230" width="210" height="80" rx="8" fill="rgba(136, 19, 55, 0.48)" stroke="#fb7185" stroke-width="1.8"/>
+            <text x="851" y="256" fill="#f8fafc" font-size="11" font-weight="700" text-anchor="middle">4. 写后闸口（红队+实测）</text>
+            <text x="851" y="275" fill="#fecdd3" font-size="9.2" text-anchor="middle">ft red-team --mode diff</text>
+            <text x="851" y="292" fill="#fda4af" font-size="8.8" text-anchor="middle">全路径/跨层/并发/测试真实性</text>
+          </g>
+
+          <g>
+            <rect x="1002" y="230" width="146" height="80" rx="8" fill="#020617"/>
+            <rect x="1002" y="230" width="146" height="80" rx="8" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.6"/>
+            <text x="1075" y="256" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">5. ft-push 交付</text>
+            <text x="1075" y="275" fill="#ddd6fe" font-size="9.2" text-anchor="middle">精确提交（终态）</text>
+            <text x="1075" y="292" fill="#94a3b8" font-size="8.8" text-anchor="middle">自动 kill 回收频道</text>
+          </g>
+
+          <!-- 红队调度、可观测与异常兜底底座 -->
+          <g>
+            <rect x="440" y="360" width="540" height="68" rx="8" fill="#020617"/>
+            <rect x="440" y="360" width="540" height="68" rx="8" fill="rgba(251, 146, 60, 0.24)" stroke="#fb923c" stroke-width="1.5"/>
+            <text x="710" y="384" fill="#ffedd5" font-size="10.8" font-weight="700" text-anchor="middle">红队调度 · 可观测性 · Fail-Closed 兜底（读 config.yaml red_team）</text>
+            <text x="710" y="402" fill="#fed7aa" font-size="9" text-anchor="middle">异构优先 / 同厂商降级 · --resume 复用 · watch --follow-latest 常驻监控窗</text>
+            <text x="710" y="418" fill="#fdba74" font-size="8.6" text-anchor="middle">status 心跳探活 · stall_timeout(125) / hard_timeout(124) · 无效裁决绝不放行(12)</text>
+          </g>
+
+          <!-- 泳道 3 节点（ft-plan 拆包/核对 + ft loop 自动批跑闭环） -->
+          <g>
+            <rect x="56" y="512" width="185" height="74" rx="8" fill="#020617"/>
+            <rect x="56" y="512" width="185" height="74" rx="8" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.6"/>
+            <text x="148" y="537" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">1. ft-plan 需求拆包</text>
+            <text x="148" y="555" fill="#67e8f9" font-size="9" text-anchor="middle">划 Wave/Task + 覆盖矩阵</text>
+            <text x="148" y="571" fill="#94a3b8" font-size="8.6" text-anchor="middle">确认后逐字保真落 prd.md</text>
+          </g>
+
+          <g>
+            <rect x="282" y="512" width="205" height="74" rx="8" fill="#020617"/>
+            <rect x="282" y="512" width="205" height="74" rx="8" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.6"/>
+            <text x="384" y="537" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">2. ft-plan 核对与批量修</text>
+            <text x="384" y="555" fill="#67e8f9" font-size="9" text-anchor="middle">双向查漏 · 文案逐字校准</text>
+            <text x="384" y="571" fill="#94a3b8" font-size="8.6" text-anchor="middle">大版本可借 channel 交叉扫</text>
+          </g>
+
+          <g>
+            <rect x="528" y="512" width="220" height="74" rx="8" fill="#020617"/>
+            <rect x="528" y="512" width="220" height="74" rx="8" fill="rgba(6, 78, 59, 0.5)" stroke="#34d399" stroke-width="1.8"/>
+            <text x="638" y="537" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">3. ft loop 自动推进队列</text>
+            <text x="638" y="555" fill="#6ee7b7" font-size="9" text-anchor="middle">显式 DAG · 脏基线隔离</text>
+            <text x="638" y="571" fill="#94a3b8" font-size="8.6" text-anchor="middle">压缩恢复后 next 精确续跑</text>
+          </g>
+
+          <g>
+            <rect x="789" y="512" width="175" height="74" rx="8" fill="#020617"/>
+            <rect x="789" y="512" width="175" height="74" rx="8" fill="rgba(136, 19, 55, 0.48)" stroke="#fb7185" stroke-width="1.6"/>
+            <text x="876" y="537" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">4. 技术门禁与全链路实测</text>
+            <text x="876" y="555" fill="#fecdd3" font-size="8.8" text-anchor="middle">红队 diff + ft-full-chain</text>
+            <text x="876" y="571" fill="#fda4af" font-size="8.6" text-anchor="middle">超预算则单项阻塞不拖累</text>
+          </g>
+
+          <g>
+            <rect x="1004" y="512" width="146" height="74" rx="8" fill="#020617"/>
+            <rect x="1004" y="512" width="146" height="74" rx="8" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.6"/>
+            <text x="1077" y="537" fill="#f8fafc" font-size="10.8" font-weight="700" text-anchor="middle">5. 精确 commit-only</text>
+            <text x="1077" y="555" fill="#ddd6fe" font-size="9" text-anchor="middle">本地提交即自动终点</text>
+            <text x="1077" y="571" fill="#94a3b8" font-size="8.6" text-anchor="middle">后续由人工按需 push</text>
+          </g>
+
+          <!-- 泳道 3 安全边界提示条 -->
+          <g>
+            <rect x="56" y="600" width="1094" height="34" rx="6" fill="#020617"/>
+            <rect x="56" y="600" width="1094" height="34" rx="6" fill="rgba(251, 146, 60, 0.18)" stroke="#fb923c" stroke-width="1.2"/>
+            <text x="603" y="621" fill="#fed7aa" font-size="9.8" font-weight="600" text-anchor="middle">自动循环硬安全边界：Open Questions 全部收敛后才启动 · 单项失败仅阻塞其下游依赖，独立任务继续 · 自动终点仅限本地 commit-only（严禁自动 push / 发版 / deploy）</text>
+          </g>
+
+          <!-- 图例（位于泳道 3 边界 y=648 下方 22px） -->
+          <rect x="30" y="670" width="1140" height="40" rx="8" fill="rgba(15, 23, 42, 0.8)" stroke="#1e293b" stroke-width="1"/>
+          <text x="48" y="694" fill="#f8fafc" font-size="10.5" font-weight="700">图例：</text>
+          <rect x="102" y="684" width="15" height="11" rx="2" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.2"/>
+          <text x="123" y="694" fill="#94a3b8" font-size="10">规范 / 规划输入</text>
+          <rect x="232" y="684" width="15" height="11" rx="2" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="253" y="694" fill="#94a3b8" font-size="10">编码 / ft loop 执行</text>
+          <rect x="380" y="684" width="15" height="11" rx="2" fill="rgba(136, 19, 55, 0.48)" stroke="#fb7185" stroke-width="1.2"/>
+          <text x="401" y="694" fill="#94a3b8" font-size="10">独立只读红队闸口</text>
+          <rect x="524" y="684" width="15" height="11" rx="2" fill="rgba(251, 146, 60, 0.24)" stroke="#fb923c" stroke-width="1.2"/>
+          <text x="545" y="694" fill="#94a3b8" font-size="10">调度与安全边界</text>
+          <rect x="654" y="684" width="15" height="11" rx="2" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.2"/>
+          <text x="675" y="694" fill="#94a3b8" font-size="10">交付与本地提交终态</text>
+          <line x1="792" y1="690" x2="818" y2="690" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="4,3"/>
+          <text x="826" y="694" fill="#94a3b8" font-size="10">SIMPLIFY / BLOCK 回退收敛</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- 05 0.6 -> 1.0 事务迁移与回滚图 -->
+    <section id="sec-migration" class="section">
+      <div class="section-head">
+        <h2 class="section-title"><span class="section-num">05</span>0.5.x / 0.6.x → 1.0.0 五步事务无损升级与原子回滚</h2>
+        <span class="section-desc">零桥接版直升（不抢占 trellis bin 防 EEXIST）· --dry-run 三栏预览 · 即使带 --force 也绝不静默删魔改 · 异常全量回滚</span>
+      </div>
+
+      <div class="diagram-container">
+        <svg viewBox="0 0 1200 470" role="img" aria-label="0.6 到 1.0 五步事务迁移与原子回滚状态图">
+          <defs>
+            <marker id="mg-cyan" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#22d3ee" />
+            </marker>
+            <marker id="mg-emerald" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#34d399" />
+            </marker>
+            <marker id="mg-orange" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#fb923c" />
+            </marker>
+            <marker id="mg-rose" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+              <polygon points="0 0, 10 3.5, 0 7" fill="#fb7185" />
+            </marker>
+            <pattern id="grid-3" width="40" height="40" patternUnits="userSpaceOnUse">
+              <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+            </pattern>
+          </defs>
+
+          <!-- 背景网格 -->
+          <rect width="100%" height="100%" fill="url(#grid-3)" />
+
+          <!-- 回滚保护带底色 -->
+          <rect x="36" y="302" width="1128" height="90" rx="12" fill="rgba(136, 19, 55, 0.16)" stroke="none"/>
+
+          <!-- 主链连线 -->
+          <line x1="221" y1="78" x2="256" y2="78" stroke="#22d3ee" stroke-width="1.8" marker-end="url(#mg-cyan)"/>
+          <line x1="455" y1="78" x2="490" y2="78" stroke="#34d399" stroke-width="1.8" marker-end="url(#mg-emerald)"/>
+          <line x1="689" y1="78" x2="724" y2="78" stroke="#fb923c" stroke-width="1.8" marker-end="url(#mg-orange)"/>
+          <line x1="933" y1="78" x2="968" y2="78" stroke="#34d399" stroke-width="1.8" marker-end="url(#mg-emerald)"/>
+
+          <!-- dry-run 预演分支 -->
+          <path d="M 128 116 L 128 170" fill="none" stroke="#22d3ee" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#mg-cyan)"/>
+          <text x="190" y="148" fill="#67e8f9" font-size="9.5" text-anchor="middle">加 --dry-run</text>
+
+          <!-- 步骤 3 向下展开三条判定分支（走 y=144 水平分配线） -->
+          <path d="M 830 116 L 830 144 L 448 144 L 448 170" fill="none" stroke="#34d399" stroke-width="1.6" marker-end="url(#mg-emerald)"/>
+          <path d="M 830 144 L 754 144 L 754 170" fill="none" stroke="#fb7185" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#mg-rose)"/>
+          <path d="M 830 144 L 1046 144 L 1046 170" fill="none" stroke="#fb923c" stroke-width="1.6" marker-end="url(#mg-orange)"/>
+
+          <!-- 异常回滚线：从步骤 1~4 汇总到下方原子回滚区 -->
+          <path d="M 358 116 L 358 134 L 292 134 L 292 356 L 336 356" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#mg-rose)"/>
+          <path d="M 1068 116 L 1068 134 L 1178 134 L 1178 356 L 864 356" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#mg-rose)"/>
+          <text x="600" y="294" fill="#fda4af" font-size="10" text-anchor="middle">步骤 1~4 任一步骤异常、中断或权限失败 → 立即触发事务回滚</text>
+
+          <!-- 回滚边界描边与标题 -->
+          <rect x="36" y="302" width="1128" height="90" rx="12" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="6,4"/>
+          <text x="54" y="324" fill="#fda4af" font-size="11" font-weight="700">事务原子回滚安全边界（解耦后的 update-transaction.js + update-backups.js）</text>
+
+          <!-- 主链节点 -->
+          <g>
+            <rect x="36" y="40" width="185" height="76" rx="8" fill="#020617"/>
+            <rect x="36" y="40" width="185" height="76" rx="8" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.8"/>
+            <text x="128" y="66" fill="#f8fafc" font-size="11" font-weight="700" text-anchor="middle">0.6.14 存量项目</text>
+            <text x="128" y="85" fill="#67e8f9" font-size="9.5" text-anchor="middle">ft self-update --yes</text>
+            <text x="128" y="102" fill="#94a3b8" font-size="8.6" text-anchor="middle">直装 1.0（透传 --force）</text>
+          </g>
+
+          <g>
+            <rect x="260" y="40" width="195" height="76" rx="8" fill="#020617"/>
+            <rect x="260" y="40" width="195" height="76" rx="8" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.6"/>
+            <text x="357" y="66" fill="#f8fafc" font-size="11" font-weight="700" text-anchor="middle">步骤 1：全量事务快照</text>
+            <text x="357" y="85" fill="#a7f3d0" font-size="9.2" text-anchor="middle">快照 .trellis/.claude/.codex</text>
+            <text x="357" y="102" fill="#94a3b8" font-size="8.8" text-anchor="middle">.agents/.flower + 时间戳备份</text>
+          </g>
+
+          <g>
+            <rect x="494" y="40" width="195" height="76" rx="8" fill="#020617"/>
+            <rect x="494" y="40" width="195" height="76" rx="8" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.6"/>
+            <text x="591" y="66" fill="#f8fafc" font-size="11" font-weight="700" text-anchor="middle">步骤 2：白名单锁定</text>
+            <text x="591" y="85" fill="#ddd6fe" font-size="9.2" text-anchor="middle">spec/ tasks/ workspace/</text>
+            <text x="591" y="102" fill="#94a3b8" font-size="8.8" text-anchor="middle">自定义 Skill 与外部 Plugin 零触碰</text>
+          </g>
+
+          <g>
+            <rect x="728" y="40" width="205" height="76" rx="8" fill="#020617"/>
+            <rect x="728" y="40" width="205" height="76" rx="8" fill="rgba(251, 146, 60, 0.24)" stroke="#fb923c" stroke-width="1.8"/>
+            <text x="830" y="66" fill="#f8fafc" font-size="11" font-weight="700" text-anchor="middle">步骤 3：清单 + 哈希判定</text>
+            <text x="830" y="85" fill="#fed7aa" font-size="9.2" text-anchor="middle">冻结 0.5/0.6 托管全量清单</text>
+            <text x="830" y="102" fill="#94a3b8" font-size="8.6" text-anchor="middle">含旧 Skill / Agent / Hook / scripts</text>
+          </g>
+
+          <g>
+            <rect x="972" y="40" width="192" height="76" rx="8" fill="#020617"/>
+            <rect x="972" y="40" width="192" height="76" rx="8" fill="rgba(6, 78, 59, 0.5)" stroke="#34d399" stroke-width="1.8"/>
+            <text x="1068" y="66" fill="#f8fafc" font-size="11" font-weight="700" text-anchor="middle">步骤 4：写入 1.0 骨架</text>
+            <text x="1068" y="85" fill="#6ee7b7" font-size="9.2" text-anchor="middle">14 ft-* + ft hook · 重放外插</text>
+            <text x="1068" y="102" fill="#a7f3d0" font-size="8.8" text-anchor="middle">.version = 1.0.0（成功终态）</text>
+          </g>
+
+          <!-- 中排判定分支节点 -->
+          <g>
+            <rect x="36" y="174" width="230" height="84" rx="8" fill="#020617"/>
+            <rect x="36" y="174" width="230" height="84" rx="8" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1.5" stroke-dasharray="4,3"/>
+            <text x="151" y="200" fill="#67e8f9" font-size="11" font-weight="700" text-anchor="middle">步骤 5：--dry-run 预览</text>
+            <text x="151" y="220" fill="#cbd5e1" font-size="9.2" text-anchor="middle">零写盘，先输出三栏透明清单：</text>
+            <text x="151" y="238" fill="#94a3b8" font-size="9" text-anchor="middle">新增更新 / 自动清理 / 保留归档</text>
+          </g>
+
+          <g>
+            <rect x="316" y="174" width="265" height="84" rx="8" fill="#020617"/>
+            <rect x="316" y="174" width="265" height="84" rx="8" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.6"/>
+            <text x="448" y="200" fill="#6ee7b7" font-size="11" font-weight="700" text-anchor="middle">分支 A：哈希未改（纯旧托管）</text>
+            <text x="448" y="220" fill="#cbd5e1" font-size="9" text-anchor="middle">清理旧 Skill/Agent/Hook/scripts</text>
+            <text x="448" y="238" fill="#94a3b8" font-size="8.8" text-anchor="middle">换挂极简 ft hook，保留用户自配 Hook</text>
+          </g>
+
+          <g>
+            <rect x="622" y="174" width="265" height="84" rx="8" fill="#020617"/>
+            <rect x="622" y="174" width="265" height="84" rx="8" fill="rgba(136, 19, 55, 0.45)" stroke="#fb7185" stroke-width="1.6"/>
+            <text x="754" y="200" fill="#fecdd3" font-size="11" font-weight="700" text-anchor="middle">分支 B：哈希已改（用户魔改）</text>
+            <text x="754" y="220" fill="#f8fafc" font-size="9" text-anchor="middle">即使带 --force 也严禁静默删！移入</text>
+            <text x="754" y="238" fill="#fda4af" font-size="9" text-anchor="middle">.trellis/.legacy-preserved/&lt;原路径&gt;</text>
+          </g>
+
+          <g>
+            <rect x="928" y="174" width="236" height="84" rx="8" fill="#020617"/>
+            <rect x="928" y="174" width="236" height="84" rx="8" fill="rgba(251, 146, 60, 0.22)" stroke="#fb923c" stroke-width="1.6"/>
+            <text x="1046" y="200" fill="#fed7aa" font-size="11" font-weight="700" text-anchor="middle">分支 C：曾用语言专属插件</text>
+            <text x="1046" y="220" fill="#cbd5e1" font-size="9.2" text-anchor="middle">检测到 Maven（pom.xml）等</text>
+            <text x="1046" y="238" fill="#fdba74" font-size="9" text-anchor="middle">升级报告提示 ft plugin add 装回</text>
+          </g>
+
+          <!-- 原子回滚终态 -->
+          <g>
+            <rect x="340" y="334" width="520" height="44" rx="8" fill="#020617"/>
+            <rect x="340" y="334" width="520" height="44" rx="8" fill="rgba(136, 19, 55, 0.55)" stroke="#fb7185" stroke-width="1.8"/>
+            <text x="600" y="360" fill="#f8fafc" font-size="11" font-weight="700" text-anchor="middle">原子回滚终态：按事务快照完整还原升级前目录（零半升级脏态）</text>
+          </g>
+
+          <!-- 图例 -->
+          <rect x="36" y="416" width="1128" height="40" rx="8" fill="rgba(15, 23, 42, 0.8)" stroke="#1e293b" stroke-width="1"/>
+          <text x="54" y="440" fill="#f8fafc" font-size="10.5" font-weight="700">图例：</text>
+          <rect x="108" y="430" width="15" height="11" rx="2" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.2"/>
+          <text x="129" y="440" fill="#94a3b8" font-size="10">升级入口 / 干跑预览</text>
+          <rect x="256" y="430" width="15" height="11" rx="2" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="277" y="440" fill="#94a3b8" font-size="10">事务执行与清理</text>
+          <rect x="386" y="430" width="15" height="11" rx="2" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.2"/>
+          <text x="407" y="440" fill="#94a3b8" font-size="10">用户资产白名单</text>
+          <rect x="516" y="430" width="15" height="11" rx="2" fill="rgba(251, 146, 60, 0.24)" stroke="#fb923c" stroke-width="1.2"/>
+          <text x="537" y="440" fill="#94a3b8" font-size="10">哈希判定 / 插件引导</text>
+          <rect x="670" y="430" width="15" height="11" rx="2" fill="rgba(136, 19, 55, 0.48)" stroke="#fb7185" stroke-width="1.2"/>
+          <text x="691" y="440" fill="#94a3b8" font-size="10">魔改隔离 / 原子回滚</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- 06 里程碑、已查明 6 大硬坑与防膨胀红线 -->
+    <section id="sec-milestones" class="section">
+      <div class="section-head">
+        <h2 class="section-title"><span class="section-num">06</span>分阶段里程碑 · 已查明 6 大升级硬坑 · 防膨胀红线</h2>
+        <span class="section-desc">消除先拆后造倒挂，先内部底座验收、M2a 去上游闭环后再发首个 alpha，所有红队实证硬坑已全部编入硬约束</span>
+      </div>
+
+      <div class="cards">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-dot emerald"></div>
+            <h3>M0 → M4 修正后执行里程碑</h3>
+          </div>
+          <ul>
+            <li>• <strong>M0（基线冻结）</strong>：冻结 0.5/0.6 全量清单（含旧 Skill / 4 Agent / Hook / scripts）与默认哈希；录制真实 0.6.14 回归 fixture；锁定留/解耦/删清单。</li>
+            <li>• <strong>M1（内部底座，不发半残版）</strong>：剥离 update-transaction 等上游 dist/ import；实现 src/core/sync/、ft hook/task 与 5 步迁移器，离线回归全绿。</li>
+            <li>• <strong>M2a（1.0.0-alpha.1 去上游闭环）</strong>：净室自研 ft channel + ft red-team + ft mem + 14 个 ft-* Skill；彻底清零 @mindfoldhq/trellis、node-pty、skill-garden 子模块、49 patch 与旧 Python 脚本，原 6 垂直工具并入主仓。</li>
+            <li>• <strong>M2b（1.0.0-alpha.2 极简循环）</strong>：落地 ~500 行精炼版 src/core/loop/（ft loop），绝不 1:1 搬运 4,485 行历史包袱。</li>
+            <li>• <strong>M3（1.0.0-beta.1）</strong>：java-maven 插件化；在 vibecoding-bench 真实升级并狗食 1~2 周（零丢失、0KB scripts、瘦身 ≥75%）。</li>
+            <li>• <strong>M4（1.0.0 正式版）</strong>：重写文档与升级指南，冻结 0.6.x 分支，三端实测发 npm latest。</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-dot amber"></div>
+            <h3>已查明的 6 个升级硬坑（代码实证）</h3>
+          </div>
+          <ul>
+            <li>• <strong>P0 禁抢 trellis bin</strong>：0.6.14 全局已装 @mindfoldhq/trellis 且 npm i -g 不带 --force，声明 trellis bin 会 100% EEXIST 报错；1.0 仅用 ft。</li>
+            <li>• <strong>P0 --force 必保魔改</strong>：0.6.14 self-update 会强传 --force 并硬编码提示 trellis-push；1.0 规定 --force 仍必归档魔改，ft-push 保留旧触发词无缝衔接。</li>
+            <li>• <strong>P1 业务仓去 Python</strong>：Hook 与 Task 全收进 ft hook / ft task，彻底消灭 Windows python3 兼容坑并让 .trellis/scripts/ 归零。</li>
+            <li>• <strong>P1 清理旧 Agent 与注入 Hook</strong>：4 个旧 Subagent 与 inject-subagent-context.py 必须进 M0 冻结清单，防止残留死 Hook。</li>
+            <li>• <strong>P1 先解耦再发 alpha + 退役旧锁</strong>：update-transaction 等先剥离上游 dist/ import，迁移自动清旧 flower/skill-garden 锁并续管已启 common，待 M2a 闭环后再发 alpha.1。</li>
+            <li>• <strong>P2 严控 ft loop 体积</strong>：拒绝复刻 4,485 行 auto_loop.py，拆出 M2b 严控 ~400~600 行极简内核。</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-dot rose"></div>
+            <h3>净室协议与防膨胀硬红线</h3>
+          </div>
+          <ul>
+            <li>• <strong>净室零 AGPL 红线</strong>：M2a 严禁复制 node_modules/@mindfoldhq/trellis 源码，CI 增加依赖协议扫描确保零 AGPL。</li>
+            <li>• <strong>零静默删用户魔改</strong>：不在旧冻结清单 = 零触碰；在清单且哈希未变 = 自动清理；在清单但哈希变了 = 移入 .legacy-preserved/，绝不删除。</li>
+            <li>• <strong>防再次膨胀硬预算</strong>：核心 Skill 严控在 14 个 ft-*（总计 ≤140 KB，全按需懒加载）、业务仓 .trellis/scripts/ 保持 0 KB、workflow.md ≤6 KB（红线 10 KB）。</li>
+            <li>• <strong>永不复辟历史包袱</strong>：不重新引入倒计时确认、强制路由与每轮状态面包屑；大改里程碑动代码前强制过一次写前红队。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <p class="footer">
+      flower-trellis 1.0 架构全景图解（已同步 ROADMAP.md 定稿）· 离线单文件 HTML/SVG（零外链 · 零 JavaScript）· 产物路径：doc/visualize/flower-trellis-1-0-architecture.html
+    </p>
+  </div>
+</body>
+</html>
