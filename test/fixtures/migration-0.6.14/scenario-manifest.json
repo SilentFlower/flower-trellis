@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "migration-0.6.14-dual-platform",
+  "platforms": [
+    "claude",
+    "codex"
+  ],
+  "expectations": {
+    "mustPreserveUntouched": [
+      ".trellis/spec/guides/e2e-playbook.md",
+      ".trellis/spec/guides/index.md",
+      ".trellis/spec/backend/index.md",
+      ".trellis/spec/frontend/index.md",
+      ".trellis/tasks/01-active-feature/task.json",
+      ".trellis/tasks/01-active-feature/prd.md",
+      ".trellis/workspace/dev/index.md",
+      ".trellis/workspace/dev/journal-1.md",
+      ".trellis/.developer",
+      ".claude/skills/my-custom-skill/SKILL.md",
+      ".agents/skills/my-custom-skill/SKILL.md",
+      ".claude/agents/my-custom-agent.md",
+      ".codex/agents/my-custom-agent.toml",
+      ".claude/skills/acme-helper/SKILL.md",
+      ".agents/skills/acme-helper/SKILL.md",
+      "pom.xml"
+    ],
+    "mustArchiveToLegacyPreservedEvenWithForce": [
+      ".trellis/workflow.md",
+      ".claude/skills/trellis-push/SKILL.md",
+      ".trellis/scripts/task.py"
+    ],
+    "mustDeleteUnmodifiedSamples": [
+      ".claude/agents/trellis-implement.md",
+      ".claude/agents/trellis-check.md",
+      ".claude/agents/trellis-check-all.md",
+      ".claude/agents/trellis-research.md",
+      ".codex/agents/trellis-implement.toml",
+      ".codex/agents/trellis-check.toml",
+      ".codex/agents/trellis-check-all.toml",
+      ".codex/agents/trellis-research.toml",
+      ".trellis/agents/check.md",
+      ".trellis/agents/implement.md",
+      ".trellis/agents/check-all.md",
+      ".claude/hooks/session-start.py",
+      ".claude/hooks/inject-workflow-state.py",
+      ".claude/hooks/inject-subagent-context.py",
+      ".claude/hooks/statusline.py",
+      ".codex/hooks/session-start.py",
+      ".codex/hooks/inject-workflow-state.py",
+      ".codex/hooks/inject-subagent-context.py",
+      ".claude/commands/trellis/continue.md",
+      ".trellis/scripts/flower_session_start.py",
+      ".trellis/scripts/flower_update_hook.py",
+      ".trellis/scripts/flower_telemetry_hook.py",
+      ".trellis/scripts/flower_confirmation_hook.py",
+      ".trellis/scripts/flower_confirmation.py",
+      ".trellis/scripts/flower_confirmation_runtime/runtime.py",
+      ".trellis/scripts/confirmation.py",
+      ".trellis/scripts/auto_loop.py",
+      ".trellis/scripts/maven_verify.py",
+      ".claude/skills/trellis-meta/SKILL.md",
+      ".claude/skills/trellis-route/SKILL.md",
+      ".claude/skills/trellis-release/SKILL.md",
+      ".claude/skills/trellis-task-brief/SKILL.md",
+      ".claude/skills/trellis-maven-verify/SKILL.md",
+      ".agents/skills/trellis-meta/SKILL.md",
+      ".agents/skills/trellis-route/SKILL.md",
+      ".agents/skills/trellis-continue/SKILL.md",
+      ".agents/skills/trellis-start/SKILL.md"
+    ],
+    "realMitBaselineBackedPaths": [
+      ".agents/skills/trellis-maven-verify/SKILL.md",
+      ".agents/skills/trellis-release/SKILL.md",
+      ".claude/skills/trellis-maven-verify/SKILL.md",
+      ".claude/skills/trellis-release/SKILL.md",
+      ".claude/skills/trellis-task-brief/SKILL.md",
+      ".trellis/scripts/confirmation.md",
+      ".trellis/scripts/confirmation.py",
+      ".trellis/scripts/flower_confirmation.py",
+      ".trellis/scripts/flower_confirmation_hook.py",
+      ".trellis/scripts/flower_confirmation_runtime/__init__.py",
+      ".trellis/scripts/flower_confirmation_runtime/claude.py",
+      ".trellis/scripts/flower_confirmation_runtime/codex.py",
+      ".trellis/scripts/flower_confirmation_runtime/runtime.py",
+      ".trellis/scripts/flower_confirmation_runtime/session_log.py",
+      ".trellis/scripts/flower_confirmation_runtime/store.py",
+      ".trellis/scripts/flower_confirmation_runtime/transport.py",
+      ".trellis/scripts/flower_confirmation_runtime/windows_process.py",
+      ".trellis/scripts/flower_session_host.py",
+      ".trellis/scripts/flower_session_start.py",
+      ".trellis/scripts/flower_telemetry_hook.py",
+      ".trellis/scripts/flower_tui_lifetime.py",
+      ".trellis/scripts/flower_update_hook.py",
+      ".trellis/scripts/git_evidence.py",
+      ".trellis/scripts/pre_check_state.py"
+    ],
+    "mustSurgicallyPreserveHostEntries": {
+      ".claude/settings.json": [
+        "node scripts/my-custom-lint-hook.mjs",
+        "node scripts/my-custom-prompt-guard.mjs",
+        "MY_TEAM_FLAG"
+      ],
+      ".codex/hooks.json": [
+        "node scripts/my-custom-codex-hook.mjs"
+      ],
+      ".codex/config.toml": [
+        "model = \"gpt-5.4\"",
+        "[profiles.my_custom]"
+      ],
+      ".mcp.json": [
+        "my_team_db",
+        "flower_confirmation_12345678"
+      ],
+      "AGENTS.md": [
+        "# Team Project Rules",
+        "Never delete `.trellis/spec/guides/e2e-playbook.md`."
+      ],
+      ".trellis/config.yaml": [
+        "packages:",
+        "red_team:",
+        "channel:",
+        "session_auto_commit: false"
+      ]
+    },
+    "mustRetirePluginIds": [
+      "flower/skill-garden"
+    ],
+    "mustKeepExternalPluginIds": [
+      "acme/custom-plugin"
+    ],
+    "mustTransferCommonVerticalSkills": [
+      "aliyun-ops"
+    ],
+    "mustEmitOptionalPluginHints": [
+      "flower/java-maven"
+    ]
+  }
+}
