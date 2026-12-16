@@ -24,7 +24,7 @@ import {
   hcWait,
   probeHc,
 } from "../core/channel/hc-backend.js";
-import { installHerdrCore } from "../core/channel/hc-installer.js";
+import { ensureHerdrCoreInstalled, installHerdrCore } from "../core/channel/hc-installer.js";
 import { openInteractiveAgent } from "../core/channel/open-tui.js";
 
 function printChannelHelp(output = console) {
@@ -190,8 +190,20 @@ export async function channel(argv = []) {
   }
 
   const sub = opts.subcommand;
+  const HC_DEPENDENT_SUBS = new Set(["run", "ls", "list", "get", "status", "attach", "read", "send", "wait", "interrupt", "kill", "rm"]);
 
   try {
+    if (HC_DEPENDENT_SUBS.has(sub) && !probeHc().available) {
+      const ensured = await ensureHerdrCoreInstalled({
+        onStart: () => {
+          if (!opts.json) console.error("[channel] 首次运行未检测到 herdr-core (hc)，正在自动安装...");
+        },
+      });
+      if (ensured.installed && !opts.json) {
+        console.error(`[channel] ✓ 已自动安装 herdr-core (hc ${ensured.version}): ${ensured.bin}`);
+      }
+    }
+
     if (sub === "setup") {
       const report = await installHerdrCore({
         dryRun: opts.dryRun,

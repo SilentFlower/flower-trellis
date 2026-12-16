@@ -10,9 +10,9 @@ description: "通过基于 `herdr-core (hc)` 的 `ft channel` 编排 Claude Code
 ## 常用工作流
 
 ```bash
-# 1. 一键安装与环境体检（Linux / macOS / Windows 全平台官方预编译单二进制）
-ft channel setup
+# 1. 自动随装 / 手动体检（ft init、ft update 或首次运行 ft channel / ft red-team 均会默认自动安装 hc）
 ft channel doctor
+ft channel setup   # 如需手动升级或强制重装
 
 # 2. 后台零弹窗启动原版 Agent（只读调研/审查务必加 --read-only）
 ft channel run --bg --name analyst --provider codex --read-only \
@@ -23,8 +23,8 @@ ft channel ls
 ft channel read --lines 60 analyst
 ft channel send analyst "重点复核第 2 点的锁顺序"
 
-# 4. 实时围观或交互接管（--observe 纯只读不改尺寸；按 Ctrl+\ 退围观绝不杀后台）
-ft channel attach --last --observe
+# 4. 实时围观或交互接管（默认自动适配窗口尺寸，按 Ctrl+\ 退围观绝不杀后台；加 --observe 纯只读不改尺寸）
+ft channel attach --last
 ft channel open --last --writable
 
 # 5. 等待、中断当前轮次或彻底回收

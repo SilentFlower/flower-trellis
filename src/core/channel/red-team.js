@@ -39,6 +39,7 @@ import {
 } from "./config.js";
 import { captureWorkspaceFingerprint, diffWorkspaceFingerprints } from "./fingerprint.js";
 import { hcKill, hcList, hcProbeTerminal, hcRead, hcRm, hcRun, hcSend, probeHc } from "./hc-backend.js";
+import { ensureHerdrCoreInstalled } from "./hc-installer.js";
 import { runHeadlessTurn } from "./headless-runner.js";
 import { openInteractiveAgent, openObserveSplitPane } from "./open-tui.js";
 import { registerParentCleanup } from "./process-tree.js";
@@ -782,8 +783,31 @@ export async function runRedTeam(projectRoot, options = {}) {
 
   const primaryRawBin = resolveProviderBinary(available[0].provider, env);
   const isStubBinary = /\.(?:m?js|cjs)$/i.test(primaryRawBin) && !effectiveOptions.hcLauncher;
-  const hcProbe = isStubBinary ? { available: false, bin: null } : probeHc(env, { platform });
+  let hcProbe = isStubBinary ? { available: false, bin: null } : probeHc(env, { platform });
   const wantsHc = requestedTransport === "auto" || requestedTransport === "hc";
+
+  // 首次执行 `ft red-team` 时若本机未装 `hc`，默认自动懒安装一次（带 24h 离线失败冷却，绝不阻断 headless 兜底）。
+  let hcAutoInstallError = null;
+  if (wantsHc && !isStubBinary && !effectiveOptions.hcLauncher && !hcProbe.available) {
+    const ensureImpl = effectiveOptions.hcEnsureImpl || ensureHerdrCoreInstalled;
+    const ensured = await ensureImpl({
+      env,
+      platform,
+      onStart: () => {
+        effectiveOptions.onEvent?.({
+          type: "transport_fallback",
+          from: "hc",
+          to: "hc",
+          reason: "首次运行未检测到 herdr-core (hc)，正在自动安装持久终端运行时...",
+        });
+      },
+    });
+    if (ensured?.available) {
+      hcProbe = { available: true, bin: ensured.bin, version: ensured.version };
+    } else if (ensured?.error) {
+      hcAutoInstallError = ensured.error;
+    }
+  }
 
   const releaseSlot = assertConcurrencyBudget(realRoot, channelCfg.maxLiveWorkers, {
     env,
@@ -813,11 +837,12 @@ export async function runRedTeam(projectRoot, options = {}) {
         });
       }
     } else if (wantsHc && !isStubBinary) {
+      const detail = hcAutoInstallError ? `（自动安装失败: ${hcAutoInstallError}）` : "";
       effectiveOptions.onEvent?.({
         type: "transport_fallback",
         from: "hc",
         to: "headless",
-        reason: "未检测到 herdr-core (hc)，自动使用 headless 流式模式（执行 `ft channel setup` 可一键安装解锁后台原版 TUI 实时围观）",
+        reason: `未检测到 herdr-core (hc)${detail}，自动使用 headless 流式模式（随时可执行 \`ft channel setup\` 手动安装）`,
       });
     }
 

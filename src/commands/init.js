@@ -1,8 +1,6 @@
 import fs from "node:fs";
-import { confirm } from "@inquirer/prompts";
 import { PLATFORM_FLAGS } from "../constants.js";
-import { probeHc } from "../core/channel/hc-backend.js";
-import { installHerdrCore } from "../core/channel/hc-installer.js";
+import { ensureHerdrCoreInstalled } from "../core/channel/hc-installer.js";
 import { runV1InitCommand } from "../core/sync/cli-adapter.js";
 import { getDeveloper, printBanner } from "../lib/banner.js";
 import { hasHelpFlag } from "../lib/cli-args.js";
@@ -22,8 +20,8 @@ function printInitHelp() {
   --claude                仅启用 Claude Code（默认 Claude + Codex 双平台）
   --codex                 仅启用 Codex
   --target <dir>          目标项目目录（默认当前目录）
-  --install-hc            同时自动安装 herdr-core (hc) 持久终端运行时
-  --no-install-hc         跳过 herdr-core (hc) 安装提示（红队自动使用 headless 兜底）
+  --install-hc            强制检查并安装 herdr-core (hc)（忽略失败冷却）
+  --no-install-hc         跳过默认自动安装 herdr-core (hc)（红队自动使用 headless 兜底）
   --dry-run               零写盘预览
   -y, --yes               非交互执行
   --json                  输出 JSON 报告
@@ -31,50 +29,39 @@ function printInitHelp() {
 }
 
 /**
- * 在 `ft init` 完成后按需引导或执行 `herdr-core (hc)` 安装（失败绝不阻断初始化）。
+ * 在 `ft init` / `ft update` 完成后默认自动确保 `herdr-core (hc)` 已安装（离线/失败绝不阻断主流程）。
  *
- * @param {{installExplicit:boolean,skipExplicit:boolean,interactive:boolean,isJson:boolean,env?:NodeJS.ProcessEnv,probeImpl?:Function,installImpl?:Function,confirmImpl?:Function,output?:Console}} opts 引导选项
+ * @param {{installExplicit?:boolean,skipExplicit?:boolean,isJson?:boolean,env?:NodeJS.ProcessEnv,probeImpl?:Function,installImpl?:Function,cooldownFile?:string|null,output?:Console}} opts 安装选项
  * @returns {Promise<object|null>} 安装报告或 null
  */
-export async function maybeInstallHcDuringInit(opts) {
-  if (opts.skipExplicit) return null;
-  const probeImpl = opts.probeImpl || probeHc;
-  const installImpl = opts.installImpl || installHerdrCore;
+export async function maybeInstallHcDuringInit(opts = {}) {
   const output = opts.output || console;
-  const env = opts.env || process.env;
+  const res = await ensureHerdrCoreInstalled({
+    explicit: Boolean(opts.installExplicit),
+    skip: Boolean(opts.skipExplicit),
+    env: opts.env,
+    probeImpl: opts.probeImpl,
+    installImpl: opts.installImpl,
+    cooldownFile: opts.cooldownFile,
+    onStart: () => {
+      if (!opts.isJson) output.log("\n正在默认自动安装 herdr-core (hc) 持久终端运行时...");
+    },
+  });
 
-  const probed = probeImpl(env);
-  if (probed.available) return null;
-
-  let shouldInstall = Boolean(opts.installExplicit);
-  if (!shouldInstall && opts.interactive && !opts.isJson) {
-    const confirmImpl = opts.confirmImpl || confirm;
-    try {
-      shouldInstall = await confirmImpl({
-        message: "是否同时安装 herdr-core (hc)，以解锁全平台后台原版 TUI 实时围观与跨窗口控制？",
-        default: true,
-      });
-    } catch {
-      shouldInstall = false;
-    }
-  }
-  if (!shouldInstall) return null;
-
-  if (!opts.isJson) output.log("\n正在安装 herdr-core (hc) 持久终端运行时...");
-  const report = await installImpl({ env });
+  if (res.skipped || res.alreadyInstalled) return null;
   if (!opts.isJson) {
-    if (report.ok) {
-      output.log(`✓ herdr-core (hc ${report.version}) 已就绪: ${report.bin}`);
-      if (report.hint) output.log(`  提示: ${report.hint}`);
+    if (res.available) {
+      output.log(`✓ herdr-core (hc ${res.version}) 已就绪: ${res.bin}`);
+      if (res.hint) output.log(`  提示: ${res.hint}`);
     } else {
-      output.warn(`· 提示: herdr-core (hc) 安装未完成（${report.error}），红队会自动使用 headless 模式；随时可重跑 \`ft channel setup\`。`);
+      output.warn(`· 提示: herdr-core (hc) 自动安装未完成（${res.error}），红队会自动使用 headless 模式；随时可手动执行 \`ft channel setup\`。`);
     }
   }
-  return report;
+  return res;
 }
 
 /**
- * 执行 `ft init`：使用 1.0 自有同步引擎初始化项目，并按需引导安装 `herdr-core (hc)`。
+ * 执行 `ft init`：使用 1.0 自有同步引擎初始化项目，并默认自动安装 `herdr-core (hc)`。
  *
  * @param {object} ctx `parseCliArgs()` 返回上下文
  * @returns {Promise<void>}
@@ -125,7 +112,6 @@ export async function init(ctx) {
     await maybeInstallHcDuringInit({
       installExplicit: installHcExplicit,
       skipExplicit: noInstallHcExplicit,
-      interactive: isInteractiveTty,
       isJson,
     });
     completeTelemetryOperation(ctx, "init");

@@ -14,6 +14,45 @@ import path from "node:path";
 import { probeHc } from "./hc-backend.js";
 
 const DEFAULT_RELEASES_URL = "https://releases.herdr.dev";
+const DEFAULT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+function getDefaultCooldownPath(env = process.env) {
+  const baseDir = env.FLOWER_HOME
+    || path.join(env.HOME || env.USERPROFILE || os.homedir() || os.tmpdir(), ".flower-trellis");
+  return path.join(baseDir, "hc-install-cooldown.json");
+}
+
+function readActiveCooldown(cooldownFile, cooldownMs, nowMs = Date.now()) {
+  if (!cooldownFile || cooldownMs <= 0 || !fs.existsSync(cooldownFile)) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(cooldownFile, "utf8"));
+    if (typeof data?.failedAt === "number" && (nowMs - data.failedAt) < cooldownMs) {
+      return data;
+    }
+  } catch {
+    // 忽略损坏的冷却文件，允许重试安装。
+  }
+  return null;
+}
+
+function writeCooldown(cooldownFile, errorMsg, nowMs = Date.now()) {
+  if (!cooldownFile) return;
+  try {
+    fs.mkdirSync(path.dirname(cooldownFile), { recursive: true });
+    fs.writeFileSync(cooldownFile, `${JSON.stringify({ failedAt: nowMs, error: errorMsg || "unknown" })}\n`, "utf8");
+  } catch {
+    // 忽略冷却文件写入失败，不影响主流程。
+  }
+}
+
+function clearCooldown(cooldownFile) {
+  if (!cooldownFile) return;
+  try {
+    fs.rmSync(cooldownFile, { force: true });
+  } catch {
+    // 忽略清理异常。
+  }
+}
 
 /**
  * 检测当前操作系统与 CPU 架构是否受 `herdr-core` 官方预编译二进制支持。
@@ -285,5 +324,138 @@ export async function installHerdrCore(options = {}) {
         // 忽略临时脚本清理异常。
       }
     }
+  }
+}
+
+/**
+ * 统一的 `herdr-core (hc)` 默认自动安装入口（供 `ft init`、`ft update`、`ft channel` 与 `ft red-team` 共用）。
+ *
+ * 为什么自带 24 小时失败冷却而非每次联网硬等：
+ * 在离线或受限内网环境中，首次自动安装失败后记录冷却时间戳，后续命令 0ms 跳过外联并直接走
+ * `headless` 兜底；用户显式执行 `ft channel setup` 或传 `--install-hc` 时则忽略冷却立即重试。
+ *
+ * @param {{explicit?:boolean,skip?:boolean,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,arch?:string,cooldownFile?:string|null,cooldownMs?:number,probeImpl?:Function,installImpl?:Function,fetchImpl?:Function,spawnSyncImpl?:Function,onStart?:()=>void}} [options] 自动安装选项
+ * @returns {Promise<{available:boolean,installed:boolean,alreadyInstalled:boolean,skipped:boolean,cooledDown:boolean,bin:string|null,version:string|null,hint:string|null,error:string|null}>} 安装结果（永不抛错）
+ */
+export async function ensureHerdrCoreInstalled(options = {}) {
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const arch = options.arch || process.arch;
+  const probeImpl = options.probeImpl || probeHc;
+  const installImpl = options.installImpl || installHerdrCore;
+  const spawnSyncImpl = options.spawnSyncImpl || spawnSync;
+
+  if (options.skip || env.FLOWER_CHANNEL_DISABLE_HC === "1") {
+    return {
+      available: false,
+      installed: false,
+      alreadyInstalled: false,
+      skipped: true,
+      cooledDown: false,
+      bin: null,
+      version: null,
+      hint: null,
+      error: null,
+    };
+  }
+
+  const existing = probeImpl(env, { platform, spawnSyncImpl });
+  if (existing.available) {
+    return {
+      available: true,
+      installed: false,
+      alreadyInstalled: true,
+      skipped: false,
+      cooledDown: false,
+      bin: existing.bin,
+      version: existing.version,
+      hint: null,
+      error: null,
+    };
+  }
+
+  if (!options.explicit && env.FLOWER_NO_AUTO_INSTALL_HC === "1") {
+    return {
+      available: false,
+      installed: false,
+      alreadyInstalled: false,
+      skipped: true,
+      cooledDown: false,
+      bin: null,
+      version: null,
+      hint: null,
+      error: null,
+    };
+  }
+
+  const cooldownFile = options.cooldownFile !== undefined ? options.cooldownFile : getDefaultCooldownPath(env);
+  const cooldownMs = options.cooldownMs ?? DEFAULT_COOLDOWN_MS;
+  if (!options.explicit) {
+    const activeCooldown = readActiveCooldown(cooldownFile, cooldownMs);
+    if (activeCooldown) {
+      return {
+        available: false,
+        installed: false,
+        alreadyInstalled: false,
+        skipped: true,
+        cooledDown: true,
+        bin: null,
+        version: null,
+        hint: "上次自动安装未成功（冷却期内跳过外联，随时可手动执行 `ft channel setup` 重试）。",
+        error: activeCooldown.error || null,
+      };
+    }
+  }
+
+  try {
+    options.onStart?.();
+    const report = await installImpl({
+      env,
+      platform,
+      arch,
+      fetchImpl: options.fetchImpl,
+      spawnSyncImpl,
+      probeImpl,
+    });
+    if (report.ok) {
+      clearCooldown(cooldownFile);
+      return {
+        available: true,
+        installed: Boolean(report.installed),
+        alreadyInstalled: Boolean(report.alreadyInstalled),
+        skipped: false,
+        cooledDown: false,
+        bin: report.bin,
+        version: report.version,
+        hint: report.hint || null,
+        error: null,
+      };
+    }
+    writeCooldown(cooldownFile, report.error);
+    return {
+      available: false,
+      installed: false,
+      alreadyInstalled: false,
+      skipped: false,
+      cooledDown: false,
+      bin: null,
+      version: null,
+      hint: report.hint || null,
+      error: report.error || "安装 herdr-core 失败",
+    };
+  } catch (err) {
+    const msg = err?.message || String(err);
+    writeCooldown(cooldownFile, msg);
+    return {
+      available: false,
+      installed: false,
+      alreadyInstalled: false,
+      skipped: false,
+      cooledDown: false,
+      bin: null,
+      version: null,
+      hint: "未安装 hc 时 ft red-team 会自动使用 headless 模式，随时可手动执行 `ft channel setup`。",
+      error: msg,
+    };
   }
 }

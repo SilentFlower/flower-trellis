@@ -38,7 +38,7 @@ import {
   probeHc,
   resolveHcBinary,
 } from "../../src/core/channel/hc-backend.js";
-import { detectHcInstallTarget, installHerdrCore } from "../../src/core/channel/hc-installer.js";
+import { detectHcInstallTarget, ensureHerdrCoreInstalled, installHerdrCore } from "../../src/core/channel/hc-installer.js";
 import { formatWindowsCmdCommand, runHeadlessTurn } from "../../src/core/channel/headless-runner.js";
 import { openInteractiveAgent, openObserveSplitPane } from "../../src/core/channel/open-tui.js";
 import { buildHcIsolatedArgv, parseRedTeamVerdict, resolveRedTeamCandidates, runRedTeam } from "../../src/core/channel/red-team.js";
@@ -284,32 +284,60 @@ test("M2a hc-installer 与 ft init 一键随装引导：跨平台映射、dry-ru
   assert.equal(capturedEnv.HC_VERSION, "0.1.23");
   assert.equal(fs.existsSync(capturedCmd.args[0]), false, "安装完成后必须清理临时脚本");
 
-  // maybeInstallHcDuringInit：--no-install-hc 跳过；--install-hc 触发；失败不阻断
+  // maybeInstallHcDuringInit & ensureHerdrCoreInstalled：默认无需交互直接装、失败写 24h 冷却、显式 --install-hc 穿透冷却
+  const cooldownFile = path.join(tmp, "hc-cooldown.json");
   let installCalls = 0;
   const skipped = await maybeInstallHcDuringInit({
     installExplicit: false,
     skipExplicit: true,
-    interactive: true,
     isJson: false,
+    env: {},
+    cooldownFile,
     probeImpl: () => ({ available: false }),
     installImpl: async () => { installCalls += 1; return { ok: true }; },
   });
   assert.equal(skipped, null);
   assert.equal(installCalls, 0);
 
+  // 1) 默认自动安装（不传 installExplicit 也会触发），失败写入冷却文件
   const warned = [];
-  const initRes = await maybeInstallHcDuringInit({
-    installExplicit: true,
+  const firstFail = await maybeInstallHcDuringInit({
+    installExplicit: false,
     skipExplicit: false,
-    interactive: false,
     isJson: false,
+    env: {},
+    cooldownFile,
     probeImpl: () => ({ available: false }),
     installImpl: async () => { installCalls += 1; return { ok: false, error: "offline" }; },
     output: { log: () => {}, warn: (m) => warned.push(m) },
   });
   assert.equal(installCalls, 1);
-  assert.equal(initRes.ok, false);
+  assert.equal(firstFail.available, false);
   assert.ok(warned.some((m) => m.includes("headless")));
+  assert.ok(fs.existsSync(cooldownFile), "离线失败必须落盘冷却文件防反复卡顿");
+
+  // 2) 冷却期内再次自动触发直接 0ms 跳过，不再调用 installImpl
+  const cooled = await ensureHerdrCoreInstalled({
+    env: {},
+    cooldownFile,
+    probeImpl: () => ({ available: false }),
+    installImpl: async () => { installCalls += 1; return { ok: true }; },
+  });
+  assert.equal(cooled.cooledDown, true);
+  assert.equal(installCalls, 1, "冷却期内不得重复发起外网安装");
+
+  // 3) 显式 --install-hc 穿透冷却并成功后自动清除冷却文件
+  const explicitOk = await ensureHerdrCoreInstalled({
+    explicit: true,
+    env: { FLOWER_NO_AUTO_INSTALL_HC: "1" },
+    cooldownFile,
+    probeImpl: () => ({ available: false }),
+    installImpl: async () => { installCalls += 1; return { ok: true, installed: true, bin: fakeBin, version: "0.1.23" }; },
+  });
+  assert.equal(explicitOk.available, true);
+  assert.equal(explicitOk.installed, true);
+  assert.equal(installCalls, 2);
+  assert.equal(fs.existsSync(cooldownFile), false, "安装成功后必须清除冷却文件");
 });
 
 test("M2a Round 2 回归：Windows 批处理独立引号转义（P1-1）、绝不逆向绕过自定义 .cmd（P1-2）与 PATHEXT 去重", (t) => {

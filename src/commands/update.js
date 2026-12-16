@@ -11,18 +11,21 @@ import { reportTelemetry } from "../lib/telemetry.js";
 import { beginTelemetryOperation, completeTelemetryOperation, observeTelemetryOperation } from "../lib/telemetry-operation.js";
 import { checkForUpdate } from "../lib/update-check.js";
 import { ProjectStore } from "../plugin/state/project-store.js";
+import { maybeInstallHcDuringInit } from "./init.js";
 import { plugin } from "./plugin.js";
 
 function printUpdateHelp() {
   console.log(`flower-trellis update — 升级项目至 1.0（自动执行 0.5/0.6 → 1.0 五步事务迁移）
 
 用法:
-  ft update [--target <dir>] [--dry-run] [--force] [--claude] [--codex] [--json]
+  ft update [--target <dir>] [--install-hc | --no-install-hc] [--dry-run] [--force] [--claude] [--codex] [--json]
 
 常用选项:
   --dry-run               零写盘三栏透明预览（新增/更新、自动清理、保留/归档）
   --force, -f             非交互静默执行（魔改文件仍强制归档至 .trellis/.legacy-preserved/）
   --enhance-only          仅重放已安装的第三方外部 Plugin（不触碰核心模板与版本）
+  --install-hc            强制检查并安装 herdr-core (hc)（忽略失败冷却）
+  --no-install-hc         跳过默认自动安装 herdr-core (hc)
   --backup-retention <n>  事务成功提交后最多保留 n 份升级备份目录
   --target <dir>          目标项目目录
   --json                  输出 JSON 报告
@@ -85,6 +88,9 @@ export async function update(ctx) {
   const { target, passthrough, updateCheck, enhance, enhanceOnly, variant } = ctx;
   const isJson = passthrough.includes("--json");
   const isDryRun = passthrough.includes("--dry-run");
+  const installHcExplicit = passthrough.includes("--install-hc");
+  const noInstallHcExplicit = passthrough.includes("--no-install-hc");
+  const effectivePassthrough = passthrough.filter((arg) => arg !== "--install-hc" && arg !== "--no-install-hc");
 
   if (variant && !isJson) {
     console.warn(`· 提示: --variant (${variant}) 在 1.0 已废弃并忽略。`);
@@ -115,7 +121,7 @@ export async function update(ctx) {
   if (updateCheck && !isJson) await checkForUpdate(ctx, "update");
   if (!isDryRun) beginTelemetryOperation(ctx);
 
-  runV1UpdateCommand(ctx);
+  runV1UpdateCommand({ ...ctx, passthrough: effectivePassthrough });
 
   if (!isDryRun) {
     // 仅对旧名（aliyun-dms-query/aliyun-sls-query）或旧目录执行无损迁名，绝不覆盖用户改过的既有垂直工具。
@@ -135,10 +141,16 @@ export async function update(ctx) {
       }
     }
 
+    await maybeInstallHcDuringInit({
+      installExplicit: installHcExplicit,
+      skipExplicit: noInstallHcExplicit,
+      isJson,
+    });
+
     completeTelemetryOperation(ctx, "update");
     await reportTelemetry(target, "update_completed", { force: true });
     if (!isJson) {
-      await showCommandCompletion("update", target, { passthrough });
+      await showCommandCompletion("update", target, { passthrough: effectivePassthrough });
     }
   }
 }
