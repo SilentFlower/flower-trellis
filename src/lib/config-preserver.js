@@ -162,7 +162,7 @@ export function captureConfigPreserveSnapshot(target, options = {}) {
  *
  * @param {string} target 目标项目根目录
  * @param {{entries?: Array<{key: string, text: string}>}|null} snapshot 配置保护快照
- * @param {{keys?:readonly string[]}} [options] 可选允许恢复键白名单
+ * @param {{keys?:readonly string[],strict?:boolean}} [options] 可选允许恢复键白名单与严格抛错开关
  * @returns {{restored: boolean, keys: string[]}} 是否写入以及被恢复的 key
  */
 export function restoreConfigPreserveSnapshot(target, snapshot, options = {}) {

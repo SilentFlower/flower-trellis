@@ -596,7 +596,7 @@ export function syncInstalledCommonSkills(target) {
  * 停用指定通用技能,只删除通用技能清单声明过的精确 skill 路径。
  *
  * @param {string} target 目标项目根目录
- * @param {string|null|undefined} variantOverride 用户指定的增强包变体
+ * @param {string|null|undefined} _variantOverride 历史兼容占位参数（1.0 已忽略）
  * @param {string[]} names 要停用的通用技能名称
  * @returns {{removed: string[], skipped: string[]}} 已删除与未发现的路径
  */

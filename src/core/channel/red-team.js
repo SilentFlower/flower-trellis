@@ -579,10 +579,6 @@ async function runRedTeamViaHc({
       const followUpErr = fRes.error;
       const followUpErrorKind = fRes.errorKind;
 
-      if (followUpErrorKind === "human_takeover") {
-        keepTerminalAlive = true;
-      }
-
       // 追问结束后再次核验工作区 SHA-256 指纹，彻底堵住追问期间的只读漂移缺口。
       const followDrift = checkReadOnlyDrift(followUpOutput || output, sid, null);
       if (followDrift) return followDrift;

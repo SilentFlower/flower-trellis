@@ -77,7 +77,7 @@ export function openObserveSplitPane(hcBin, terminalName, cwd, options = {}) {
  * 打开原版交互式 Agent TUI（或优先实时挂接正在运行的 `hc` 红队终端）。
  *
  * @param {string} projectRoot 项目根目录
- * @param {{last?:boolean,provider?:string|null,model?:string|null,readOnly?:boolean,writable?:boolean,observe?:boolean,resumeSessionId?:string|null,prompt?:string,files?:string[],jsonlFiles?:string[],env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function}} [options] 打开选项
+ * @param {{last?:boolean,provider?:string|null,model?:string|null,inheritHostModel?:boolean,readOnly?:boolean,writable?:boolean,observe?:boolean,resumeSessionId?:string|null,prompt?:string,files?:string[],jsonlFiles?:string[],env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function}} [options] 打开选项
  * @returns {{attachedLive:boolean,terminalName:string|null,provider:string|null,model:string|null,resumeSessionId:string|null,exitCode:number}} 执行结果
  */
 export function openInteractiveAgent(projectRoot, options = {}) {

@@ -104,7 +104,7 @@ function buildChoices(catalog) {
 /**
  * 创建 Esc 取消控制器。
  *
- * @returns {{signal: AbortSignal, dispose: Function}} prompt signal 与清理函数
+ * @returns {{signal: AbortSignal, dispose: Function, isEscAbort: () => boolean}} prompt signal、清理函数与 Esc 取消判定
  */
 function createEscAbortController() {
   const controller = new AbortController();

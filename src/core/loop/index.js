@@ -719,7 +719,7 @@ function resolveActiveLoopTask(state, explicitId) {
  *
  * @param {string} projectRoot 项目根目录
  * @param {{id?:string|null,mode?:"design"|"diff",transport?:string|null,open?:boolean,provider?:string|null,model?:string|null,context?:string|null,prompt?:string,force?:boolean,env?:NodeJS.ProcessEnv,onEvent?:Function,runRedTeamImpl?:Function}} [options] 审查选项
- * @returns {Promise<{taskId:string,redTeamRounds:number,maxRedTeamRounds:number,diffFingerprint:string,result:object}>} 审查与绑定结果
+ * @returns {Promise<{taskId:string,redTeamRounds:number,maxRedTeamRounds:number,diffFingerprint:string,staleStateIgnored?:boolean,result:object}>} 审查与绑定结果
  */
 export async function runLoopRedTeam(projectRoot, options = {}) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);

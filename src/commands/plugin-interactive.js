@@ -1940,7 +1940,7 @@ async function handleAction(context, actionKey, actions) {
  * 运行交互式 Flower Plugin 管理器。
  *
  * @param {object} ctx cli.js 的解析上下文
- * @param {{prompts?:object,output?:{log:(message:string)=>void,error?:(message:string)=>void},store?:ProjectStore,sourceStore?:UserSourceStore,credentialBundle?:object,credentialStoreOptions?:object,remoteRuntime?:object,skillGardenProvider?:SkillGardenBuiltinProvider,openSkillManager?:()=>Promise<void>,runCommand:(args:string[],commandOptions?:object)=>Promise<number>|number,searchPlugins?:(query:string,sourceId:string)=>Promise<object[]>,authStatus?:(sourceId:string)=>Promise<object>,inspectGitHubSource?:(source:object)=>Promise<object>,inspectPluginContentSkills?:(request:object)=>Promise<object>,confirmApproval?:Function,promptAuthoring?:Function}} options 交互依赖
+ * @param {{prompts?:object,output?:{log:(message:string)=>void,error?:(message:string)=>void},store?:ProjectStore,sourceStore?:UserSourceStore,credentialBundle?:object,credentialStoreOptions?:object,remoteRuntime?:object,skillGardenProvider?:BuiltinSourceProvider,openSkillManager?:()=>Promise<void>,runCommand:(args:string[],commandOptions?:object)=>Promise<number>|number,searchPlugins?:(query:string,sourceId:string)=>Promise<object[]>,authStatus?:(sourceId:string)=>Promise<object>,inspectGitHubSource?:(source:object)=>Promise<object>,inspectPluginContentSkills?:(request:object)=>Promise<object>,confirmApproval?:Function,promptAuthoring?:Function}} options 交互依赖
  * @returns {Promise<number>} 退出码
  */
 export async function runPluginInteractive(ctx, options) {
