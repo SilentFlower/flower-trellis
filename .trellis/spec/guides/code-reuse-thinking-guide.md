@@ -1,105 +1,17 @@
-# Code Reuse Thinking Guide
+# 代码复用思考指南
 
-> **Purpose**: Stop and think before creating new code - does it already exist?
+在动手复制粘贴一段逻辑或准备新建抽象层之前，先快速过一遍以下 4 个问题：
 
----
+## 1. 这段逻辑是不是“单一真相源”？
+- **优先统一**：解析规则、版本号比较、错误码映射、路径安全校验、基线构造器等“多处修改极易漂移”的契约，必须收口到单一模块（例如 `src/lib/version-compare.js`、`src/core/sync/hash.js`）。
+- **警惕重复漂移**：如果同一份校验逻辑在两个文件各写一遍，下次修 Bug 极易漏改另一处。
 
-## The Problem
+## 2. 抽公共函数是不是过早抽象？
+- 仅出现 2 次且各自语义可能独立演化的简单代码，不必为了“显得通用”硬塞一堆配置开关和策略回调；
+- 拒绝薄透传包装函数（只把参数原样转调另一层，不增加任何边界语义）。
 
-**Duplicated code is the #1 source of inconsistency bugs.**
+## 3. 复用是否会悄悄拉入重依赖？
+- 复用前检查被导入模块的静态依赖树：高频轻量入口（如 `src/core/runtime/hook.js`）绝不可为了复用一个纯函数，把交互提示库或网络客户端静态拉进启动路径；应把纯逻辑拆进零依赖子模块。
 
-When you copy-paste or rewrite existing logic:
-- Bug fixes don't propagate
-- Behavior diverges over time
-- Codebase becomes harder to understand
-
----
-
-## Before Writing New Code
-
-### Step 1: Search First
-
-```bash
-# Search for similar function names
-grep -r "functionName" .
-
-# Search for similar logic
-grep -r "keyword" .
-```
-
-### Step 2: Ask These Questions
-
-| Question | If Yes... |
-|----------|-----------|
-| Does a similar function exist? | Use or extend it |
-| Is this pattern used elsewhere? | Follow the existing pattern |
-| Could this be a shared utility? | Create it in the right place |
-| Am I copying code from another file? | **STOP** - extract to shared |
-
----
-
-## Common Duplication Patterns
-
-### Pattern 1: Copy-Paste Functions
-
-**Bad**: Copying a validation function to another file
-
-**Good**: Extract to shared utilities, import where needed
-
-### Pattern 2: Similar Components
-
-**Bad**: Creating a new component that's 80% similar to existing
-
-**Good**: Extend existing component with props/variants
-
-### Pattern 3: Repeated Constants
-
-**Bad**: Defining the same constant in multiple files
-
-**Good**: Single source of truth, import everywhere
-
----
-
-## When to Abstract
-
-**Abstract when**:
-- Same code appears 3+ times
-- Logic is complex enough to have bugs
-- Multiple people might need this
-
-**Don't abstract when**:
-- Only used once
-- Trivial one-liner
-- Abstraction would be more complex than duplication
-
----
-
-## After Batch Modifications
-
-When you've made similar changes to multiple files:
-
-1. **Review**: Did you catch all instances?
-2. **Search**: Run grep to find any missed
-3. **Consider**: Should this be abstracted?
-
----
-
-## Gotcha: Asymmetric Mechanisms Producing Same Output
-
-**Problem**: When two different mechanisms must produce the same file set (e.g., recursive directory copy for init vs. manual `files.set()` for update), structural changes (renaming, moving, adding subdirectories) only propagate through the automatic mechanism. The manual one silently drifts.
-
-**Symptom**: Init works perfectly, but update creates files at wrong paths or misses files entirely.
-
-**Prevention checklist**:
-- [ ] When migrating directory structures, search for ALL code paths that reference the old structure
-- [ ] If one path is auto-derived (glob/copy) and another is manually listed, the manual one needs updating
-- [ ] Add a regression test that compares outputs from both mechanisms
-
----
-
-## Checklist Before Commit
-
-- [ ] Searched for existing similar code
-- [ ] No copy-pasted logic that should be shared
-- [ ] Constants defined in one place
-- [ ] Similar patterns follow same structure
+## 4. 改完后能否顺手做减法？
+- 新抽象落地后，立刻删净被替代的旧实现、旧开关与死分支，不留“以防万一”的兼容死代码。

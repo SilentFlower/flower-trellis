@@ -329,13 +329,13 @@ test("M1 ft spec lint 覆盖死链、死路径、预算、腐烂味、applies_to
   assert.ok(rules.has("ascii-tree"));
   assert.ok(rules.has("size-budget"));
 
-  // 3. 对本仓库真实 .trellis/spec/ 运行 CLI `ft spec lint --json` 冒烟验证。
-  const repoLint = runCli(["spec", "lint", "--target", ROOT, "--json"]);
-  assert.equal(repoLint.status, 1, "本仓库旧 0.6 spec 含巨型文件，预期返回 exit 1");
+  // 3. 对本仓库真实 .trellis/spec/ 运行 CLI `ft spec lint --strict --json` 护栏验证（1.0 瘦身清理后必须零 error 零 warn）。
+  const repoLint = runCli(["spec", "lint", "--target", ROOT, "--strict", "--json"]);
+  assert.equal(repoLint.status, 0, `本仓库 1.0 .trellis/spec/ 必须通过 --strict 门禁: ${repoLint.stdout}`);
   const repoReport = JSON.parse(repoLint.stdout);
-  assert.ok(repoReport.scannedFiles >= 15);
-  assert.ok(repoReport.findings.some((f) => f.file.endsWith("enhancements-model.md") && f.rule === "size-budget"));
-  assert.ok(repoReport.findings.some((f) => f.file.endsWith("directory-structure.md") && f.rule === "ascii-tree"));
+  assert.ok(repoReport.scannedFiles >= 8);
+  assert.equal(repoReport.errors, 0, JSON.stringify(repoReport.findings));
+  assert.equal(repoReport.warnings, 0, JSON.stringify(repoReport.findings));
 });
 
 test("M1 默认 1.0 CLI 真实进程端到端跑通 update --dry-run / update --force / status / disable / enable / uninstall", (t) => {

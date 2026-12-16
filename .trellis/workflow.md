@@ -1,35 +1,35 @@
-# Flower Trellis 1.0 Workflow
+# Flower Trellis 1.0 工作流指南
 
-> Three-tier on-demand workflow. No fake state machines, no mandatory breadcrumbs, no countdown prompts.
+> 三尺度按需分层，无伪状态机、无每轮强制状态面包屑、无倒计时确认。
 
-## Tier 1: Daily Direct Changes (Zero File Rituals)
+## 尺度一：日常直接改动（零文件仪式，动前轻护栏）
 
-1. **Read relevant specs**: Check `.trellis/spec/` for the touched package/layer first.
-2. **Pre-edit 3–5 line intent alignment** (skip only for single-obvious-fix typos/copy/explicit tests, or when the user says "just do it" or runs `ft loop`):
-   Before editing the first line of code on any non-trivial or multi-approach change, briefly state in chat:
-   - Which files will change
-   - Planned approach and why simpler/alternative options were not chosen
-   - Expected blast radius / risks
-   Wait for quick alignment before coding. Do **not** create task directories or markdown files for daily edits.
-3. **Implement, test, and verify**: Run targeted tests and `ft-check` as needed, then commit cleanly via `ft-push`.
+1. **先读相关活规范**：动手前先查阅涉及包/分层对应的 `.trellis/spec/` 关键不变量。
+2. **动前 3~5 行人话意图预告**（改法唯一、一眼见底的拼写/文案/明确单测微改，或用户已明确说“直接改”/运行 `ft loop` 时直接跳过）：
+   对存在多种改法或范围未对齐的普通改动，动第一行代码前先在对话里简要说明：
+   - 准备改动哪几个文件
+   - 打算怎么改，以及为何不选更复杂或别的方案
+   - 预期影响范围与潜在风险
+   快速对齐后再动手。日常改动**不要**额外建任务目录或流程文档。
+3. **实现、验证与精确提交**：按需运行定向单测与 `ft-check`，确认无误后通过 `ft-push` 精确提交（默认仅本地 commit，绝不擅自 push）。
 
-## Tier 2: Complex / High-Risk Tasks (Dual Red-Team Gate)
+## 尺度二：复杂 / 高风险单任务（双红队门禁）
 
-Trigger when touching state machines, idempotency/dedup, DB migrations/indexes, cross-layer protocols, or >150 lines of production code:
+触及以下任一高风险阈值时启用：状态机、幂等/防重、数据库迁移或新索引、跨层协议/Schema 变更，或预估改动超过 150 行生产代码。
 
-1. **Pre-code design gate (`ft-design` + `ft red-team --mode design`)**:
-   Compare the minimal viable approach against the full design. Let the read-only red-team cut over-engineering, redundant tables/indexes, and unnecessary abstractions.
-2. **Track only when needed**: Use `ft task new <slug>` for multi-day or multi-session work (keep `.trellis/tasks/<id>/` lean: `prd.md`, optional `design.md` / `check.jsonl`).
-3. **Post-code diff gate (`ft red-team --mode diff` + real verification)**:
-   Run physical read-only red-team review (cross-provider preferred, fresh same-provider fallback, max 2 rounds) covering path alignment, cross-layer contracts, concurrency/timeouts, and test authenticity. Use `ft-full-chain` for UI + API + DB end-to-end verification when applicable.
+1. **写前设计闸口（`ft-design` + `ft red-team --mode design`）**：
+   先对比「最简可行方案 vs 完整方案」，由只读红队在写代码前砍掉过度设计、冗余表/索引与提前抽象（最多 1 轮）。
+2. **按需建轻量任务目录**：仅跨天或跨会话任务调用 `ft task new <slug>` 落盘至 `.trellis/tasks/<MM-DD-slug>/`（只保留精炼的 `prd.md` 与可选 `design.md`）。
+3. **写后 Diff 闸口（`ft red-team --mode diff` + 真实行为验证）**：
+   运行物理只读跨端红队（优先 Claude ↔ Codex 异构互审，对端不可用时自动降级同厂商独立只读上下文，最多 2 轮硬停损），核验全路径对齐、跨层契约、并发/超时/回滚、测试真实性与反膨胀；涉及 UI + API + DB 跨层改动时按需补跑 `ft-full-chain` 实测。
 
-## Tier 3: Version Planning & Batch Loop (Explicitly Triggered)
+## 尺度三：整版本规划与自动批跑闭环（显式触发，零日常侵入）
 
-1. **`ft-plan`**: Decompose requirements into verbatim PRDs and cross-verify against original source documents.
-2. **`ft loop`**: Drive task queues with explicit DAG dependencies, dirty-baseline isolation, per-task red-team + verification, and strict local `commit-only` termination (never auto-push or deploy).
+1. **`ft-plan`**：整版本需求拆包（Wave / 工作包 / 覆盖矩阵）、逐字保真提取 `prd.md` 与双向原文核对批量修正。
+2. **`ft loop`**：纯 Node.js 原生显式 DAG 任务队列推进，内置脏基线隔离、`Open Questions` 启动门禁、单项红队与验证、上下文压缩断点续跑，以及严格的本地 `commit-only` 自动终态（严禁自动 push 或发布）。
 
-## Living Specs & Anti-Rot Discipline (`ft-spec` + `ft spec lint`)
+## 活规范与防腐烂纪律（`ft-spec` + `ft spec lint`）
 
-- Never write static directory trees, hardcoded line numbers, or mechanical lint rules into `.trellis/spec/`.
-- Prefer encoding enforceable rules as project tests or linters, then deleting redundant spec paragraphs.
-- Keep `.trellis/spec/` focused on cross-module invariants, state ownership, and "Why Not" pitfalls (target ≤200 lines / 10 KB per file; red line 400 lines / 20 KB). Run `ft spec lint` periodically and prune stale docs via `ft-spec`.
+- 严禁往 `.trellis/spec/` 写入静态 ASCII 目录树（`├──`/`└──`）、源码硬编码行号或可交给 Linter 检查的机械格式条款。
+- 能写成项目单测、架构守卫测试或 Linter 的规则，**先下沉进程序，再删除对应文档段落**。
+- `.trellis/spec/` 只留跨模块不变量、状态归属与“为什么不这样做”的禁区（单文件提醒线 **≤200 行 / 10 KB**，红线 **400 行 / 20 KB**）；定期跑 `ft spec lint` 体检，并通过 `ft-spec` 原地覆盖更新与 `prune` 瘦身清理。

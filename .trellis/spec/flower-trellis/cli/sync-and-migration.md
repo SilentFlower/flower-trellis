@@ -1,0 +1,23 @@
+---
+applies_to: [src/core/sync/**, src/lib/update-transaction.js, src/lib/config-preserver.js, src/commands/init.js, src/commands/update.js]
+---
+
+# 同步与五步事务迁移不变量
+
+## 写盘前事务与零写盘预览
+
+- `ft update --dry-run` 与 `ft init --dry-run` 必须保持**绝对零写盘**：不仅跳过模板同步，还必须跳过可能创建 `.flower/update-check.tmp` 的 `checkForUpdate` 与遥测入队。
+- 任何真实 `update` / 迁移写盘前，必须通过 `src/lib/update-transaction.js` 对 `.trellis/`、`.claude/`、`.codex/`、`.agents/`、`.flower/`、`AGENTS.md`、`.mcp.json` 建立完整快照，且在落盘前将全部计划触达路径纳入快照；任一步骤抛错立即全量原子回滚。
+
+## 三方哈希与神圣白名单（P0 数据安全红线）
+
+- **神圣白名单（绝对零触碰）**：`.trellis/spec/**`、`.trellis/tasks/**`、`.trellis/workspace/**`、`.trellis/.developer`、不在冻结基线内的用户自建 Skill/Agent/脚本、以及第三方外部 Plugin 独占目录。
+- **可信未修改判定**：`src/core/sync/engine.js` 判定旧托管文件能否自动删除时，**严禁采信旧 `.trellis/.template-hashes.json` 或旧补丁结果哈希**（历史版本可能录入过用户修改后的磁盘文件）；仅允许命中 `src/migration/legacy-baseline-0.6.json` 同路径冻结基线哈希，或未被叠加补丁的 `flower/skill-garden` 整文件投影哈希。
+- **`--force` 语义红线**：`0.6.14` 的 `self-update` 会强传 `--force` 给 1.0 的 `ft update`。因此 `--force` 仅表示非交互应用，**凡哈希已修改的用户魔改文件必须先归档至 `.trellis/.legacy-preserved/<原相对路径>`**，绝不可静默覆盖或删除。
+
+## 宿主配置精准清理与可选插件提示
+
+- `src/core/sync/host-config.js` 在 `.claude/settings.json`、`.codex/hooks.json`、`.codex/config.toml` 中按旧 Flower/Trellis 标记精准移除废弃 Python Hook，写入纯 Node.js `ft hook session-start` / `ft hook telemetry`，完整保留用户自配 Hook、环境变量与配置段落。
+- `.trellis/config.yaml` 通过 `src/lib/config-preserver.js` 无损保留 `packages`、`default_package`、`red_team`、`channel`、`session_auto_commit`。
+- `flower/java-maven` 装回提示仅在项目根目录或一层子目录存在 `pom.xml`，或用户魔改过旧 Maven 验证脚本时触发，并自动过滤已安装插件；不得因 0.6 全量旧文件或空 `.runtime` 目录向非 Java 仓误报。
+- 停用态（`ft disable`）下严禁静默执行 `ft update` 或 `ft uninstall`，必须引导先 `ft enable`。

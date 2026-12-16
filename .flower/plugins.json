@@ -1,15 +1,4 @@
 {
-  "plugins": [
-    {
-      "contentSelection": {
-        "skills": [
-          "xhgj-gitlab-collaboration"
-        ]
-      },
-      "id": "rd-guide/rd-guide",
-      "source": "rd-guide",
-      "version": "^0.1.0"
-    }
-  ],
+  "plugins": [],
   "schemaVersion": 1
 }

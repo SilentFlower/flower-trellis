@@ -1,38 +1,5 @@
 {
-  "plugins": [
-    {
-      "capabilities": {
-        "approvalDigest": null,
-        "denied": [],
-        "granted": [
-          "content.skills"
-        ],
-        "profile": "standard"
-      },
-      "commit": "e0b0c411beb4284390fea126d8f4cf08ff51e610",
-      "compatibility": {
-        "flower": ">=0.6.0-0 <1.0.0"
-      },
-      "contentSelection": {
-        "skills": [
-          "xhgj-gitlab-collaboration"
-        ]
-      },
-      "dependencies": {},
-      "id": "rd-guide/rd-guide",
-      "integrity": "sha256:48d3ef9529c545b17eca29a81c7f104a6e139701e202e8fd38c91dd6b0a05b91",
-      "source": {
-        "id": "rd-guide",
-        "indexCommit": "ccb0eae334b4d5e801b2458effc711159c065e5a",
-        "indexPath": ".flower-plugin/marketplace.json",
-        "reference": "digital-rd-governance/rd-guide",
-        "type": "gitlab"
-      },
-      "version": "0.1.0"
-    }
-  ],
-  "roots": [
-    "rd-guide/rd-guide"
-  ],
+  "plugins": [],
+  "roots": [],
   "schemaVersion": 1
 }

@@ -1,192 +1,23 @@
-# Cross-Layer Thinking Guide
+# 跨层数据流思考指南
 
-> **Purpose**: Think through data flow across layers before implementing.
+凡改动跨越「CLI 参数 → 编排引擎 → 文件/存储/进程 → 宿主/测试」多层时，动手前顺着链路核对以下 5 个断裂高发点：
 
----
+## 1. 参数与模式透传是否前后一致？
+- `--dry-run` 是否贯穿所有副效应路径（不仅跳过主写盘，还要跳过缓存刷新、遥测入队与自动安装）？
+- `--json` 是否全程静默非 JSON 杂音，并把子调用（如 `plugin replay`）的告警与错误完整汇聚进最终 JSON？
+- `--` 之后的透传参数是否避免被外层 `--help` 等通用 flag 截胡？
 
-## The Problem
+## 2. 跨平台边界是否对称？
+- 路径分隔符、大小写、CRLF/LF 换行与软链/junction 在 Linux、macOS、Windows 上行为不同；落盘哈希与路径校验统一归一化 POSIX 相对路径。
+- Windows `.cmd`/`.bat` 包装器、ConPTY 终端、非 UTF-8 控制台与 `python` / `py -3` 入口不能假设与 POSIX 等价。
 
-**Most bugs happen at layer boundaries**, not within layers.
+## 3. 进程与 I/O 失败能否干净收场？
+- 子进程超时或主进程异常退出时，进程树、标准流管道与定时句柄是否全部释放并 `unref`？
+- 多步磁盘写入中途失败时，事务快照是否覆盖了全部目标路径与新生成目录，回滚失败是否暴露明确错误码（如 `PLUGIN_TRANSACTION_REPAIR_REQUIRED`）而非吞错返回 `0`？
 
-Common cross-layer bugs:
-- API returns format A, frontend expects format B
-- Database stores X, service transforms to Y, but loses data
-- Multiple layers implement the same logic differently
+## 4. 升级与存量兼容链路是否闭合？
+- 修改内置插件内容、宿主 Hook 命名或配置 Schema 时，旧版本锁文件、旧缓存文件（如旧版 `.flower/update-check.tmp`）与存量项目的二次 `ft update` 重放是否平滑无漂移？
 
----
-
-## Before Implementing Cross-Layer Features
-
-### Step 1: Map the Data Flow
-
-Draw out how data moves:
-
-```
-Source → Transform → Store → Retrieve → Transform → Display
-```
-
-For each arrow, ask:
-- What format is the data in?
-- What could go wrong?
-- Who is responsible for validation?
-
-### Step 2: Identify Boundaries
-
-| Boundary | Common Issues |
-|----------|---------------|
-| API ↔ Service | Type mismatches, missing fields |
-| Service ↔ Database | Format conversions, null handling |
-| Backend ↔ Frontend | Serialization, date formats |
-| Component ↔ Component | Props shape changes |
-
-### Step 3: Define Contracts
-
-For each boundary:
-- What is the exact input format?
-- What is the exact output format?
-- What errors can occur?
-
----
-
-## Common Cross-Layer Mistakes
-
-### Mistake 1: Implicit Format Assumptions
-
-**Bad**: Assuming date format without checking
-
-**Good**: Explicit format conversion at boundaries
-
-### Mistake 2: Scattered Validation
-
-**Bad**: Validating the same thing in multiple layers
-
-**Good**: Validate once at the entry point
-
-### Mistake 3: Leaky Abstractions
-
-**Bad**: Component knows about database schema
-
-**Good**: Each layer only knows its neighbors
-
----
-
-## Checklist for Cross-Layer Features
-
-Before implementation:
-- [ ] Mapped the complete data flow
-- [ ] Identified all layer boundaries
-- [ ] Defined format at each boundary
-- [ ] Decided where validation happens
-
-After implementation:
-- [ ] Tested with edge cases (null, empty, invalid)
-- [ ] Verified error handling at each boundary
-- [ ] Checked data survives round-trip
-
----
-
-## Cross-Platform Template Consistency
-
-In Trellis, command templates (e.g., `record-session.md`) exist in **multiple platforms** with identical or near-identical content. This is a cross-layer boundary.
-
-### Checklist: After Modifying Any Command Template
-
-- [ ] Find all platforms with the same command: `find src/templates/*/commands/trellis/ -name "<command>.*"`
-- [ ] Update all platform copies (Markdown `.md` and TOML `.toml`)
-- [ ] For Gemini TOML: adapt line continuations (`\\` vs `\`) and triple-quoted strings
-- [ ] Run `/trellis:check-cross-layer` to verify nothing was missed
-
-**Real-world example**: Updated `record-session.md` in Claude to use `--mode record`, but forgot iFlow, Kilo, OpenCode, and Gemini — caught by cross-layer check.
-
----
-
-## Generated Runtime Template Upgrade Consistency
-
-Some generated files are both documentation and runtime input. In Trellis,
-`.trellis/workflow.md` is parsed by `get_context.py`, `workflow_phase.py`,
-SessionStart filters, and per-turn hooks. Template changes must be validated
-against both fresh init and upgrade paths.
-
-### Checklist: After Modifying A Runtime-Parsed Template
-
-- [ ] Identify every runtime parser that reads the template, not just the file
-  writer that installs it
-- [ ] Check whether relevant syntax lives outside obvious managed regions
-  such as tag blocks
-- [ ] Verify fresh `init` output and a versioned `update` scenario that writes
-  the older `.trellis/.version`
-- [ ] Add an upgrade regression using an older pristine template fixture, then
-  assert the installed file reaches the current packaged shape
-- [ ] Update the backend spec that owns the runtime contract
-
-**Real-world example**: Codex inline mode changed workflow platform markers from
-`[Codex]` / `[Kilo, Antigravity, Windsurf]` to `[codex-sub-agent]` /
-`[codex-inline, Kilo, Antigravity, Windsurf]`. Fresh init was correct, but
-`trellis update` only merged `[workflow-state:*]` blocks and preserved stale
-markers outside those blocks. Result: upgraded projects got new hook scripts
-but old workflow routing, so `get_context.py --mode phase --platform codex`
-could return empty Phase 2.1 detail.
-
----
-
-## Nested Terminal State Consistency
-
-CLI 通过 PTY 透传另一个交互式 CLI 时,子进程输出中的终端控制序列会直接改变宿主终端状态。
-这不是普通文本边界:输入模式、raw mode、光标、resize 监听都必须作为一组生命周期资源管理。
-具体实现契约见 [CLI Output](../flower-trellis/cli/cli-output.md) 的
-`Scenario: Windows ConPTY 输入模式隔离`。
-
-### Checklist: After Adding Or Changing A PTY Runner
-
-- [ ] 列出子进程可能开启的宿主终端模式,并定义对应的退出恢复序列
-- [ ] 正常退出、信号退出和 spawn 异常都执行幂等清理
-- [ ] 清理前先停止子进程输出订阅,避免迟到控制序列重新污染宿主
-- [ ] 恢复 stdin 原有 raw/flowing 状态并移除 resize / input 监听
-- [ ] CLI 新进程能自愈旧版本或崩溃进程遗留的终端状态
-- [ ] 在非目标平台和非 TTY 输出中不泄漏控制序列
-- [ ] 回归测试覆盖“PTY 交互结束后立即进入父 CLI prompt”的完整链路
-- [ ] Windows 完成页选择退出后验证父 CLI 进程真的结束，而不只断言 prompt Promise 已返回
-
-**Real-world example**: Windows Terminal 的 ConPTY 子进程开启 Win32 Input Mode
-(`CSI ? 9001 h`)后未在 Flower 的 PTY 边界关闭,导致后续更新确认框显示数字按键记录,
-完成页的回车也无法识别。单测 prompt 配置无法发现该问题;必须模拟子进程模式开启、退出清理
-和父 prompt 接管输入的连续状态变化。
-
-**Real-world example**:修复输入模式后，完成页已经能显示“退出”并接收回车，但 Windows 上
-`node-pty` 自然退出仍残留 ConPTY worker 的 `MessagePort` / `Socket`，导致 CLI Promise 返回却
-不结束进程。完成态验收必须同时检查“交互选择成功”和“宿主进程在时限内退出”；用户明确选择
-退出时应在恢复终端后显式结束 CLI，不能依赖第三方 PTY 的内部句柄生命周期。
-
----
-
-## Mode-Detection Probe Checklist
-
-When a CLI auto-detects a mode by probing a remote resource (e.g., checking if `index.json` exists to decide marketplace vs direct download):
-
-### Before implementing:
-- [ ] Probe runs in **ALL** code paths that use the result (interactive, `-y`, `--flag` combos)
-- [ ] 404 vs transient error are distinguished — don't treat both as "not found"
-- [ ] Transient errors **abort or retry**, never silently switch modes
-- [ ] Shared state (caches, prefetched data) is **reset** when context changes (e.g., user switches source)
-- [ ] **Shortcut paths** (e.g., `--template` skipping picker) must have the same error-handling quality as the probed path — check that downstream functions don't call catch-all wrappers
-
-### After implementing:
-- [ ] Trace every path from probe result to the mode-decision branch — no fallthrough
-- [ ] External format contracts (giget URI, raw URLs) are tested or at least documented as comments
-- [ ] Metadata reads consume a complete response or use a streaming parser — never parse a fixed-size prefix as full JSON
-- [ ] When reconstructing a composite identifier from parsed parts, verify **all** fields are included and in the **correct position** (e.g., `provider:repo/path#ref` not `provider:repo#ref/path`)
-- [ ] Verify that **action functions** called after a shortcut don't internally use the old catch-all fetch — they must use the probe-quality variant when error distinction matters
-
-**Real-world example**: Custom registry flow had 8 bugs across 3 review rounds: (1) probe only ran in interactive mode, (2) transient errors fell through to wrong mode, (3) giget URI had `#ref` in wrong position, (4) prefetched templates leaked across source switches, (5) `--template` shortcut bypassed probe but `downloadTemplateById` internally used catch-all `fetchTemplateIndex`, turning timeouts into "Template not found".
-
-**Real-world example**: Agent-session update hints fetched npm `latest` metadata with `response.read(4096)` and then parsed it as complete JSON. The `@mindfoldhq/trellis` package metadata exceeded 4 KB, so the JSON was truncated, parse failed silently, and the first session injection showed no update hint. Fix: read the complete response before parsing, and add a regression where `version` is followed by an 8 KB metadata tail.
-
----
-
-## When to Create Flow Documentation
-
-Create detailed flow docs when:
-- Feature spans 3+ layers
-- Multiple teams are involved
-- Data format is complex
-- Feature has caused bugs before
+## 5. 测试是否真打穿了跨层边界？
+- 单元测试里手动改状态文件模拟旧态时，是否同步维持了真实目录哈希与锁结构？
+- 仅在特定平台运行的测试（如 `win32` skip）是否随着代码演进保持同步，避免在 CI 目标平台才暴露过期路径？
