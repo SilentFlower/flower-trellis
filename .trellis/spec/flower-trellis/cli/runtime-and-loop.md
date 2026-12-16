@@ -8,6 +8,8 @@ applies_to: [src/core/runtime/**, src/core/loop/**, src/core/mem/**, src/lib/ver
 
 - **冷启动与依赖隔离**：`src/core/runtime/hook.js` 必须保持轻量零交互依赖，仅引入零依赖 `src/lib/version-compare.js` 做版本比较与通道推荐，绝不可静态导入含 `@inquirer/prompts` 的 `src/lib/update-check.js`。
 - **只读与静默容错**：`ft hook session-start` 严格只读不写盘，且不输出倒挂降级提示（遵循 `getUpdateRecommendation` 规则，尊重 `FLOWER_NO_UPDATE_CHECK`、`skip`、`snooze` 与 24h 冷却）；向上查找 `.trellis/` 遇到 `.git` 文件/目录/软链边界必须立即停止，防止 worktree 越界穿透到外层仓库。
+- **实时健康感知（告别静态噪音）**：`ft hook session-start` 与 `ft update` 结尾只读运行 `lintProjectSpecs` 与未归档已完成任务计数——全健康时静默不刷屏，存在真实 error/warn 或堆积 `completed` 任务时主动点出病灶与清理入口。
+- **任务完结自动归档**：`ft task complete` 默认按月将任务目录移入 `.trellis/tasks/archive/`（归档目标冲突时在写盘前 fail-closed 阻断，传 `--no-archive` 留原地），同时提供 `ft task archive` 清理历史堆积；`ft loop commit` 内部保持 `archive: false` 确保单任务精确回滚与 DAG 依赖查询。
 - **管道防挂起**：`readHookStdinJson` 在 TTY 或短超时（默认 200ms）后必须立刻移除监听器并 `unref`，绝不阻塞 Claude Code / Codex 启动。
 - **零插件项目缓存**：`src/lib/self-check.js` 与 `src/lib/update-check.js` 对默认零插件 1.0 项目须依托 `.trellis/.version` 正常持久化 `lastRemote` 缓存（仅非 `--dry-run` 时）。
 

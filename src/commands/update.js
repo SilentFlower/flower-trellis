@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { LEGACY_SKILL_GARDEN_PLUGIN_ID } from "../constants.js";
+import { lintProjectSpecs } from "../core/runtime/spec-lint.js";
+import { countCompletedUnarchivedTasks } from "../core/runtime/task.js";
 import { runV1UpdateCommand } from "../core/sync/cli-adapter.js";
 import { getDeveloper, printBanner } from "../lib/banner.js";
 import { hasHelpFlag } from "../lib/cli-args.js";
@@ -210,6 +212,23 @@ export async function update(ctx) {
       completeTelemetryOperation(ctx, "update");
       await reportTelemetry(target, "update_completed", { force: true });
       if (!isJson) {
+        // 升级完成后顺带输出一次只读健康感知（零写盘，无问题时完全静默），让老仓第一时间看到 Spec 腐烂与堆积任务。
+        try {
+          const specHealth = lintProjectSpecs(target);
+          if (specHealth.errors > 0 || specHealth.warnings > 0) {
+            console.log(`· Spec 体检提示: 发现 ${specHealth.errors} 处错误、${specHealth.warnings} 处警告，建议运行 \`ft spec lint\` 并按 \`ft-spec\` 瘦身清理`);
+          }
+        } catch {
+          // 忽略只读体检异常，不干扰升级结果。
+        }
+        try {
+          const unarchived = countCompletedUnarchivedTasks(target);
+          if (unarchived.count > 0) {
+            console.log(`· 任务清理提示: 发现 ${unarchived.count} 个已完成未归档任务，可运行 \`ft task archive --completed\``);
+          }
+        } catch {
+          // 忽略只读统计异常。
+        }
         await showCommandCompletion("update", target, { passthrough: effectivePassthrough });
       }
     }

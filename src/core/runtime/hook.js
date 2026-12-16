@@ -14,7 +14,8 @@ import { queueTelemetryEvent } from "../../lib/telemetry-queue.js";
 import { getUpdateRecommendation } from "../../lib/version-compare.js";
 import { flowerVersion } from "../../lib/versions.js";
 import { readActiveLoopSummary } from "../loop/index.js";
-import { getCurrentTask } from "./task.js";
+import { lintProjectSpecs } from "./spec-lint.js";
+import { countCompletedUnarchivedTasks, getCurrentTask } from "./task.js";
 
 const VALID_TELEMETRY_PLATFORMS = new Set(["claude", "codex"]);
 
@@ -176,6 +177,39 @@ function isUpdatePromptSuppressed(cache, promptKey, nowMs) {
   return false;
 }
 
+function summarizeSpecHealth(projectRoot) {
+  try {
+    const report = lintProjectSpecs(projectRoot);
+    const indexes = report.files.filter((item) => item.file.endsWith("/index.md") || item.file === ".trellis/spec/index.md").length;
+    if (report.errors === 0 && report.warnings === 0) {
+      return `Specs: ${report.scannedFiles} docs (${indexes} indexes) under .trellis/spec/ — healthy.`;
+    }
+    // 优先展示有 error 的病灶文件（最多 3 个），避免静态“去跑 spec lint”造成盲视。
+    const orderedFiles = [...report.files]
+      .filter((item) => item.errors > 0 || item.warnings > 0)
+      .sort((a, b) => (b.errors - a.errors) || (b.warnings - a.warnings) || a.file.localeCompare(b.file))
+      .slice(0, 3)
+      .map((item) => item.file.replace(/^\.trellis\/spec\//, ""));
+    const sample = orderedFiles.length > 0 ? ` (e.g. ${orderedFiles.join(", ")})` : "";
+    return `Specs: ${report.scannedFiles} docs (${indexes} indexes) — ATTENTION: ${report.errors} error(s), ${report.warnings} warning(s)${sample}. Run \`ft spec lint\` and prune via \`ft-spec\`.`;
+  } catch {
+    const fallback = countSpecFiles(projectRoot);
+    return `Specs: ${fallback.total} docs (${fallback.indexes} indexes) under .trellis/spec/.`;
+  }
+}
+
+function summarizeUnarchivedCompletedTasks(projectRoot) {
+  try {
+    const res = countCompletedUnarchivedTasks(projectRoot);
+    if (res.count <= 0) return null;
+    const sample = res.ids.slice(0, 3).join(", ");
+    const suffix = res.count > 3 ? ", ..." : "";
+    return `Completed unarchived tasks: ${res.count} (${sample}${suffix}). Run \`ft task archive --completed\` to archive.`;
+  } catch {
+    return null;
+  }
+}
+
 function readLocalUpdateHint(projectRoot, env = process.env, nowMs = Date.now()) {
   try {
     if (env.FLOWER_NO_UPDATE_CHECK) return null;
@@ -228,8 +262,10 @@ export function runSessionStartHook(options = {}) {
     lines.push("Current task: none.");
   }
 
-  const specStats = countSpecFiles(projectRoot);
-  lines.push(`Specs: ${specStats.total} docs (${specStats.indexes} indexes) under .trellis/spec/. Run \`ft spec lint\` to audit.`);
+  lines.push(summarizeSpecHealth(projectRoot));
+
+  const unarchivedTasksLine = summarizeUnarchivedCompletedTasks(projectRoot);
+  if (unarchivedTasksLine) lines.push(unarchivedTasksLine);
 
   const loopSummary = readActiveLoopSummary(projectRoot);
   if (loopSummary) {

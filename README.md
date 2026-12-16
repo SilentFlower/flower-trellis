@@ -89,7 +89,7 @@ ft channel doctor
 | `ft uninstall` | 按哈希安全卸载受管文件，保留全部用户资产（支持 `--dry-run`） |
 | `ft status \| enable \| disable` | 项目级开关：查看状态、彻底停用或恢复全部平台集成 |
 | `ft hook <session-start\|telemetry>` | 纯 Node.js 无 Python 宿主 Hook 运行时（Claude Code / Codex 共用） |
-| `ft task <new\|list\|current\|complete>` | 极简任务目录与活跃指针管理（不向业务仓拷脚本） |
+| `ft task <new\|list\|current\|complete\|archive>` | 极简任务目录与活跃指针管理（`complete` 默认按月自动归档，不向业务仓拷脚本） |
 | `ft spec lint [--json] [--strict]` | 确定性 `.trellis/spec/` 健康体检（死链、死路径、体积预算、ASCII 目录树、硬编码行号、`applies_to` 漂移） |
 | `ft channel <setup\|doctor\|run\|ls\|get\|attach\|read\|send\|wait\|interrupt\|kill\|rm\|open>` | 基于 `herdr-core (hc)` 的跨平台持久终端与多 Agent 协作通道 |
 | `ft red-team [--mode design\|diff]` | 一等公民物理只读跨端技术红队（`hc` 后台 TUI + `headless` 双轨，9 种确定性退出码） |

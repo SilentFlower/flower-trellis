@@ -119,6 +119,23 @@ test("M1 ft hook session-start 支持 Claude/Codex 双端零 Python 运行、子
     /Update available/,
   );
 
+  // 1c. Spec 存在真实病灶（死路径）与未归档已完成任务时，SessionStart 自动在上下文里主动触发清理提示；健康时静默不刷屏。
+  const healthyCtx = runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext;
+  assert.match(healthyCtx, /Specs: 1 docs \(1 indexes\) under \.trellis\/spec\/ — healthy\./);
+  assert.doesNotMatch(healthyCtx, /ATTENTION:/);
+  assert.doesNotMatch(healthyCtx, /Completed unarchived tasks:/);
+
+  fs.writeFileSync(
+    path.join(outer, ".trellis", "spec", "guides", "broken.md"),
+    "# Broken\n\nSee `src/missing-file.js`.\n",
+    "utf8",
+  );
+  const doneKeep = completeTask(outer, { archive: false, now: new Date("2026-12-15T00:00:00Z") });
+  assert.equal(doneKeep.archived, false);
+  const alertCtx = runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext;
+  assert.match(alertCtx, /ATTENTION: 1 error\(s\), 0 warning\(s\) \(e\.g\. guides\/broken\.md\)/);
+  assert.match(alertCtx, /Completed unarchived tasks: 1 \(12-15-hook-smoke\)/);
+
   // 2. 嵌套无 .trellis 的独立 git 仓库 / worktree（.git 文件）必须停在 .git 边界，不穿透到外层 .trellis。
   const nestedWorktree = path.join(outer, "nested-wt");
   fs.mkdirSync(path.join(nestedWorktree, "src"), { recursive: true });
@@ -181,7 +198,7 @@ test("M1 ft task <new|list|current|complete> 闭环与路径穿越/软链防御"
   const target = makeTempDir(t, "flower-m1-task-");
   fs.mkdirSync(path.join(target, ".trellis"), { recursive: true });
 
-  // 1. CLI 创建、查询、列出、完成完整闭环。
+  // 1. CLI 创建、查询、列出、完成（默认直接按月归档）闭环。
   const created = runCli(["task", "new", "auth-refactor", "--title", "重构鉴权", "--target", target, "--json"]);
   assert.equal(created.status, 0, created.stderr);
   const createdJson = JSON.parse(created.stdout);
@@ -198,10 +215,46 @@ test("M1 ft task <new|list|current|complete> 闭环与路径穿越/软链防御"
 
   const done = runCli(["task", "complete", "--target", target, "--json"]);
   assert.equal(done.status, 0, done.stderr);
-  assert.equal(JSON.parse(done.stdout).task.status, "completed");
+  const doneJson = JSON.parse(done.stdout);
+  assert.equal(doneJson.task.status, "completed");
+  assert.equal(doneJson.archived, true, "ft task complete 默认应自动按月归档");
+  assert.match(doneJson.archivedTo, /^\.trellis\/tasks\/archive\/\d{4}-\d{2}\/\d{2}-\d{2}-auth-refactor$/);
+  assert.equal(fs.existsSync(path.join(target, createdJson.path)), false, "归档后原任务目录应已移走");
+  assert.ok(fs.existsSync(path.join(target, doneJson.archivedTo, "task.json")));
   assert.equal(getCurrentTask(target).status, "none");
   assert.equal(listTasks(target).tasks.length, 0);
+  assert.equal(listTasks(target, { all: true }).tasks.length, 0);
+
+  // 1a. `--no-archive` 保留原地，随后通过 `ft task archive --completed` 批量归档；目标冲突时 fail-closed 不改原 task.json。
+  const keepCreated = runCli(["task", "new", "keep-first", "--title", "暂留原地", "--target", target, "--json"]);
+  assert.equal(keepCreated.status, 0, keepCreated.stderr);
+  const keepId = JSON.parse(keepCreated.stdout).id;
+  const keepDone = runCli(["task", "complete", "--no-archive", "--target", target, "--json"]);
+  assert.equal(keepDone.status, 0, keepDone.stderr);
+  assert.equal(JSON.parse(keepDone.stdout).archived, false);
   assert.equal(listTasks(target, { all: true }).tasks.length, 1);
+
+  const batchArchive = runCli(["task", "archive", "--completed", "--target", target, "--json"]);
+  assert.equal(batchArchive.status, 0, batchArchive.stderr);
+  const batchJson = JSON.parse(batchArchive.stdout);
+  assert.equal(batchJson.archived.length, 1);
+  assert.equal(batchJson.archived[0].id, keepId);
+  assert.equal(listTasks(target, { all: true }).tasks.length, 0);
+
+  // 目标归档路径已存在时 completeTask 必须在写盘前 fail-closed 抛错，不破坏原 task.json。
+  const clashTask = createTask(target, { slug: "clash-demo", now: new Date("2026-12-15T00:00:00Z") });
+  const clashDest = path.join(target, ".trellis", "tasks", "archive", "2026-12", clashTask.id);
+  fs.mkdirSync(clashDest, { recursive: true });
+  assert.throws(
+    () => completeTask(target, { id: clashTask.id, now: new Date("2026-12-15T00:00:00Z") }),
+    /归档目标已存在/,
+  );
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(target, clashTask.path, "task.json"), "utf8")).status,
+    "in_progress",
+    "归档目标冲突时绝不可半写 task.json 状态",
+  );
+  completeTask(target, { id: clashTask.id, archive: false, now: new Date("2026-12-15T00:00:00Z") });
 
   // 1b. 时区无关性（P2 #14）：UTC 零点在西八区仍稳定生成 12-15 前缀。
   const prevTz = process.env.TZ;

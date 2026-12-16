@@ -1,8 +1,10 @@
 /**
- * `ft task <new|list|current|complete>` 命令入口（纯 Node.js，零业务仓脚本）。
+ * `ft task <new|list|current|complete|archive>` 命令入口（纯 Node.js，零业务仓脚本）。
  */
 import { hasHelpFlag } from "../lib/cli-args.js";
 import {
+  archiveCompletedTasks,
+  archiveTask,
   completeTask,
   createTask,
   getCurrentTask,
@@ -16,7 +18,8 @@ function printTaskHelp(output = console) {
   flower-trellis task new <slug> [--title <text>] [--target <dir>] [--json]
   flower-trellis task list [--all] [--target <dir>] [--json]
   flower-trellis task current [--target <dir>] [--json]
-  flower-trellis task complete [id] [--target <dir>] [--json]`);
+  flower-trellis task complete [id] [--no-archive] [--target <dir>] [--json]
+  flower-trellis task archive [<id> | --completed] [--target <dir>] [--json]`);
 }
 
 function parseTaskArgs(argv) {
@@ -24,17 +27,21 @@ function parseTaskArgs(argv) {
   const positionals = [];
   let title = null;
   let all = false;
+  let noArchive = false;
+  let completed = false;
   let json = false;
   for (let i = argv[0] && !argv[0].startsWith("-") ? 1 : 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === "--title") title = argv[++i] || null;
     else if (token.startsWith("--title=")) title = token.slice("--title=".length) || null;
     else if (token === "--all" || token === "-a") all = true;
+    else if (token === "--no-archive" || token === "--keep") noArchive = true;
+    else if (token === "--completed") completed = true;
     else if (token === "--json") json = true;
     else if (token.startsWith("-")) throw new Error(`未知 task 参数:${token}`);
     else positionals.push(token);
   }
-  return { sub, positionals, title, all, json };
+  return { sub, positionals, title, all, noArchive, completed, json };
 }
 
 /**
@@ -105,9 +112,41 @@ export async function task(ctx, options = {}) {
     }
 
     if (parsed.sub === "complete") {
-      const done = completeTask(ctx.target, { id: parsed.positionals[0] || null });
+      const done = completeTask(ctx.target, {
+        id: parsed.positionals[0] || null,
+        archive: !parsed.noArchive,
+      });
       if (parsed.json) output.log(JSON.stringify(done, null, 2));
+      else if (done.archived) output.log(`✓ 已完成并归档任务: ${done.previousPath} → ${done.archivedTo}`);
       else output.log(`✓ 已完成任务: ${done.path}`);
+      return 0;
+    }
+
+    if (parsed.sub === "archive") {
+      if (parsed.completed) {
+        const batch = archiveCompletedTasks(ctx.target);
+        if (parsed.json) {
+          output.log(JSON.stringify(batch, null, 2));
+        } else if (batch.archived.length === 0 && batch.skipped.length === 0) {
+          output.log("没有待归档的已完成任务。");
+        } else {
+          for (const item of batch.archived) {
+            output.log(`✓ 已归档: ${item.from} → ${item.to}`);
+          }
+          for (const item of batch.skipped) {
+            output.log(`· 跳过 ${item.id}: ${item.reason}`);
+          }
+        }
+        return batch.skipped.length > 0 ? 1 : 0;
+      }
+      const id = parsed.positionals[0];
+      if (!id) {
+        output.error("❌ 缺少任务 ID:用法 flower-trellis task archive <id> 或 --completed");
+        return 2;
+      }
+      const res = archiveTask(ctx.target, { id });
+      if (parsed.json) output.log(JSON.stringify(res, null, 2));
+      else output.log(`✓ 已归档任务: ${res.from} → ${res.to}`);
       return 0;
     }
 

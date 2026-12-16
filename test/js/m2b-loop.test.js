@@ -78,10 +78,11 @@ test("M2b Open Questions 扫描器：识别未决问题并过滤已勾选/占位
 test("M2b DAG 拓扑与 Open Questions 门禁、脏基线隔离（含预暂存保护）、失败回滚与局部下游阻塞", (t) => {
   const { repo, git } = makeTempGitRepo(t, "flower-m2b-dag-");
 
-  // 创建外部已完成任务 dep-done 并提前提交（验证队列外已完成依赖允许通过，且不占本次脏基线）
+  // 创建外部已完成任务 dep-done（completeTask 默认自动按月归档）并提前提交，验证队列外已归档已完成依赖允许通过
   const extDone = createTask(repo, { slug: "ext-done", title: "External Done" });
-  completeTask(repo, { id: extDone.id });
-  git(["add", extDone.path]);
+  const extCompleted = completeTask(repo, { id: extDone.id });
+  assert.equal(extCompleted.archived, true);
+  git(["add", extCompleted.path]);
   git(["commit", "-m", "chore: finish external dep"]);
 
   // 连续用 ft task new 创建队列内未跟踪任务 A -> B -> C 与独立任务 D（验证不与 protectedBaseline 冲突）

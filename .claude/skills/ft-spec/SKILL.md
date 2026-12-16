@@ -30,7 +30,7 @@ description: "读取、初始化、精炼更新或瘦身清理 `.trellis/spec/` 
 4. **复核门禁**：更新后再跑一次 `ft spec lint`，确认零新增 `error`。
 
 ### 4. `prune` 瘦身清理模式
-当 `ft spec lint` 出现超预算或大面积过时文档时：
+当 `SessionStart` / `ft update` 提示 `Specs ... ATTENTION` 或 `ft spec lint` 出现超预算、死路径与大面积过时文档时（无需等人工记着手动触发）：
 1. 删除已下线模块的规范、静态目录树与重复背景叙述；
 2. 将零散同类碎文档合并为按主题归档的精炼条目；
 3. 历史参考若需保留则移至 `.trellis/spec/archive/`（`ft spec lint` 自动跳过 `archive/`）。

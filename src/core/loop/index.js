@@ -227,18 +227,41 @@ export function readActiveLoopSummary(projectRoot) {
   }
 }
 
-function readTaskMeta(realRoot, taskId) {
-  const jsonAbs = resolveSafeProjectPath(realRoot, `.trellis/tasks/${taskId}/task.json`, { expectKind: "file" });
-  if (!fs.existsSync(jsonAbs)) return null;
+function findArchivedTaskJsonRel(realRoot, taskId) {
+  const archiveRootAbs = resolveSafeProjectPath(realRoot, ".trellis/tasks/archive", { expectKind: "directory" });
+  if (!fs.existsSync(archiveRootAbs)) return null;
+  // 按月份倒序查找最新归档记录，跳过软链与非目录项。
+  const months = fs.readdirSync(archiveRootAbs, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink() && /^\d{4}-\d{2}$/.test(entry.name))
+    .map((entry) => entry.name)
+    .sort((a, b) => b.localeCompare(a));
+  for (const month of months) {
+    const candidateRel = `.trellis/tasks/archive/${month}/${taskId}/task.json`;
+    const candidateAbs = resolveSafeProjectPath(realRoot, candidateRel, { expectKind: "file" });
+    if (fs.existsSync(candidateAbs)) return candidateRel;
+  }
+  return null;
+}
+
+function readTaskMeta(realRoot, taskId, options = {}) {
+  let jsonRel = `.trellis/tasks/${taskId}/task.json`;
+  let jsonAbs = resolveSafeProjectPath(realRoot, jsonRel, { expectKind: "file" });
+  if (!fs.existsSync(jsonAbs)) {
+    if (!options.includeArchive) return null;
+    const archivedRel = findArchivedTaskJsonRel(realRoot, taskId);
+    if (!archivedRel) return null;
+    jsonRel = archivedRel;
+    jsonAbs = resolveSafeProjectPath(realRoot, jsonRel, { expectKind: "file" });
+  }
   let parsed;
   try {
     parsed = JSON.parse(fs.readFileSync(jsonAbs, "utf8"));
   } catch (error) {
     // 严禁静默吞掉损坏的 task.json，防止手写 depends_on 丢失或被默认对象覆盖。
-    throw new Error(`任务元数据 JSON 损坏（.trellis/tasks/${taskId}/task.json）:${error.message}`);
+    throw new Error(`任务元数据 JSON 损坏（${jsonRel}）:${error.message}`);
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`任务元数据格式无效（.trellis/tasks/${taskId}/task.json）`);
+    throw new Error(`任务元数据格式无效（${jsonRel}）`);
   }
   return parsed;
 }
@@ -420,7 +443,7 @@ export function startLoop(projectRoot, options) {
 
     for (const depId of mergedDeps) {
       if (!seen.has(depId)) {
-        const depMeta = readTaskMeta(realRoot, depId);
+        const depMeta = readTaskMeta(realRoot, depId, { includeArchive: true });
         if (depMeta?.status !== "completed") {
           throw new Error(`任务 ${id} 的依赖 ${depId} 不在本次队列中且尚未完成`);
         }
@@ -537,7 +560,7 @@ export function nextLoopTask(projectRoot) {
   const activeTask = state.currentTaskId ? state.tasks[state.currentTaskId] : null;
   if (activeTask && activeTask.status === "in_progress") {
     const { ownedFiles, protectedConflicts } = computeWorkspaceDiffView(state, activeTask, currentSnapshot);
-    const meta = readTaskMeta(realRoot, activeTask.id);
+    const meta = readTaskMeta(realRoot, activeTask.id, { includeArchive: true });
     const currentHead = getHeadSha(state.gitRoot);
     const headMoved = Boolean(currentHead && currentHead !== (activeTask.taskStartHead ?? state.startHead));
     if (meta?.status === "completed" && headMoved) {
@@ -1015,7 +1038,8 @@ export function commitLoopTask(projectRoot, options = {}) {
 
   try {
     // 全部准备写入纳入统一回滚区，防止 completeTask 或 git commit 任一步失败留下半写脏态。
-    completeTask(realRoot, { id: task.id });
+    // 循环内保持原地更新 task.json（archive: false），保证单任务 git commit --only 精确回滚与下游 DAG 依赖查询稳定。
+    completeTask(realRoot, { id: task.id, archive: false });
 
     if (hasHead) {
       // 全程使用 `--literal-pathspecs` 禁止 Git 展开通配符（如 `src/*.js`），杜绝绕过保护基线。

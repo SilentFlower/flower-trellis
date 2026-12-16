@@ -1,9 +1,10 @@
 /**
- * Flower Trellis 1.0 极简任务管理运行时（`ft task <new|list|current|complete>`）。
+ * Flower Trellis 1.0 极简任务管理运行时（`ft task <new|list|current|complete|archive>`）。
  *
  * 为什么取代业务仓 `.trellis/scripts/task.py` + 98 KB `task_lifecycle.py`：
  * 1.0 彻底移除重型多状态机和业务仓 Python 脚本，只在跨天大需求时按需维护轻量的
  * `.trellis/tasks/<MM-DD-slug>/{task.json,prd.md}` 与 `.trellis/.current-task` 指针；
+ * 任务完结时默认直接按月归档到 `.trellis/tasks/archive/<YYYY-MM>/<id>/`，无需人工记着单独清理；
  * 所有路径解析统一逐级拒绝软链与项目外逃逸。
  */
 import fs from "node:fs";
@@ -222,12 +223,121 @@ export function listTasks(projectRoot, options = {}) {
   return { currentId, tasks };
 }
 
+function resolveArchiveMonth(completedAt, now) {
+  const match = typeof completedAt === "string" ? completedAt.trim().match(/^(\d{4}-\d{2})\b/) : null;
+  if (match) return match[1];
+  return now.toISOString().slice(0, 7);
+}
+
+function planTaskArchiveTarget(realRoot, id, month) {
+  const monthDirRel = `${TASKS_ROOT_REL}/archive/${month}`;
+  const destRel = `${monthDirRel}/${id}`;
+  // 预先逐级校验归档目录树，防止软链逃逸；同时检查目标冲突以在写盘前 fail-closed。
+  const monthDirAbs = resolveSafeProjectPath(realRoot, monthDirRel, {
+    ensureParents: false,
+    expectKind: "directory",
+  });
+  const destAbs = resolveSafeProjectPath(realRoot, destRel, {
+    ensureParents: false,
+    expectKind: "directory",
+  });
+  if (fs.existsSync(destAbs)) {
+    throw new Error(`任务归档目标已存在:${destRel}`);
+  }
+  return { monthDirRel, monthDirAbs, destRel, destAbs };
+}
+
+function clearCurrentPointerIfMatches(realRoot, id, current = null) {
+  const resolvedCurrent = current || getCurrentTask(realRoot);
+  if (resolvedCurrent.id !== id) return false;
+  const currentAbs = resolveSafeProjectPath(realRoot, CURRENT_TASK_REL, { expectKind: "file" });
+  if (fs.existsSync(currentAbs)) {
+    fs.unlinkSync(currentAbs);
+    return true;
+  }
+  return false;
+}
+
 /**
- * 标记指定任务（默认当前任务）为已完成，并在匹配时清理 `.trellis/.current-task`。
+ * 统计 `.trellis/tasks/` 顶层仍未归档的已完成（`status === "completed"`）任务。
  *
  * @param {string} projectRoot 项目根目录
- * @param {{id?:string|null,now?:Date}} [options] 完成参数
- * @returns {{id:string,path:string,task:object,clearedCurrent:boolean}} 完成结果
+ * @returns {{count:number,ids:string[]}} 已完成但未归档的任务计数与 ID 列表
+ */
+export function countCompletedUnarchivedTasks(projectRoot) {
+  const all = listTasks(projectRoot, { all: true }).tasks;
+  const ids = all.filter((item) => item.status === "completed").map((item) => item.id);
+  return { count: ids.length, ids };
+}
+
+/**
+ * 将指定任务目录按月归档到 `.trellis/tasks/archive/<YYYY-MM>/<id>/`，并在匹配时清理活跃指针。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {{id:string,now?:Date}} options 归档参数
+ * @returns {{id:string,from:string,to:string,clearedCurrent:boolean}} 归档结果
+ */
+export function archiveTask(projectRoot, options = {}) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  if (!options?.id) {
+    throw new Error("缺少待归档任务 ID");
+  }
+  const info = resolveSafeTaskDir(realRoot, options.id);
+  if (!fs.existsSync(info.absPath)) {
+    throw new Error(`任务目录不存在:${info.relPath}`);
+  }
+  const now = options?.now instanceof Date ? options.now : new Date();
+  const meta = readTaskJsonSafe(realRoot, info.id);
+  const month = resolveArchiveMonth(meta?.completedAt, now);
+  const target = planTaskArchiveTarget(realRoot, info.id, month);
+
+  const monthDirAbs = resolveSafeProjectPath(realRoot, target.monthDirRel, {
+    ensureParents: true,
+    expectKind: "directory",
+  });
+  if (!fs.existsSync(monthDirAbs)) {
+    fs.mkdirSync(monthDirAbs, { recursive: true });
+  }
+  fs.renameSync(info.absPath, target.destAbs);
+  const clearedCurrent = clearCurrentPointerIfMatches(realRoot, info.id);
+
+  return {
+    id: info.id,
+    from: info.relPath,
+    to: target.destRel,
+    clearedCurrent,
+  };
+}
+
+/**
+ * 批量归档 `.trellis/tasks/` 顶层全部 `status === "completed"` 的历史任务。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {{now?:Date}} [options] 归档选项
+ * @returns {{archived:Array<{id:string,from:string,to:string,clearedCurrent:boolean}>,skipped:Array<{id:string,reason:string}>}} 批量归档结果
+ */
+export function archiveCompletedTasks(projectRoot, options = {}) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  const { ids } = countCompletedUnarchivedTasks(realRoot);
+  const archived = [];
+  const skipped = [];
+  for (const id of ids) {
+    try {
+      archived.push(archiveTask(realRoot, { id, now: options.now }));
+    } catch (error) {
+      skipped.push({ id, reason: error.message });
+    }
+  }
+  return { archived, skipped };
+}
+
+/**
+ * 标记指定任务（默认当前任务）为已完成，并在匹配时清理 `.trellis/.current-task`。
+ * 默认同步按月归档到 `.trellis/tasks/archive/<YYYY-MM>/<id>/`（传 `archive: false` 保留原地）。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {{id?:string|null,archive?:boolean,now?:Date}} [options] 完成参数
+ * @returns {{id:string,path:string,previousPath:string,archived:boolean,archivedTo:string|null,task:object,clearedCurrent:boolean}} 完成结果
  */
 export function completeTask(projectRoot, options = {}) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
@@ -243,34 +353,52 @@ export function completeTask(projectRoot, options = {}) {
   }
 
   const now = options?.now instanceof Date ? options.now : new Date();
+  const shouldArchive = options?.archive !== false;
   const existing = readTaskJsonSafe(realRoot, info.id) || {
     id: info.id,
     name: info.id,
     title: info.id,
     createdAt: null,
   };
+  const completedAt = now.toISOString().slice(0, 10);
   const updated = {
     ...existing,
     id: existing.id || info.id,
     status: "completed",
-    completedAt: now.toISOString().slice(0, 10),
+    completedAt,
   };
+
+  // 先预检归档目标是否冲突或含软链，失败则零写盘直接中止，避免半写脏态。
+  const archiveTarget = shouldArchive
+    ? planTaskArchiveTarget(realRoot, info.id, resolveArchiveMonth(completedAt, now))
+    : null;
 
   const jsonAbs = resolveSafeProjectPath(realRoot, `${info.relPath}/task.json`, { expectKind: "file" });
   atomicWriteFile(jsonAbs, `${JSON.stringify(updated, null, 2)}\n`, 0o644);
 
-  let clearedCurrent = false;
-  if (current.id === info.id) {
-    const currentAbs = resolveSafeProjectPath(realRoot, CURRENT_TASK_REL, { expectKind: "file" });
-    if (fs.existsSync(currentAbs)) {
-      fs.unlinkSync(currentAbs);
-      clearedCurrent = true;
+  let finalPath = info.relPath;
+  let archivedTo = null;
+  if (archiveTarget) {
+    const monthDirAbs = resolveSafeProjectPath(realRoot, archiveTarget.monthDirRel, {
+      ensureParents: true,
+      expectKind: "directory",
+    });
+    if (!fs.existsSync(monthDirAbs)) {
+      fs.mkdirSync(monthDirAbs, { recursive: true });
     }
+    fs.renameSync(info.absPath, archiveTarget.destAbs);
+    finalPath = archiveTarget.destRel;
+    archivedTo = archiveTarget.destRel;
   }
+
+  const clearedCurrent = clearCurrentPointerIfMatches(realRoot, info.id, current);
 
   return {
     id: info.id,
-    path: info.relPath,
+    path: finalPath,
+    previousPath: info.relPath,
+    archived: Boolean(archivedTo),
+    archivedTo,
     task: updated,
     clearedCurrent,
   };
