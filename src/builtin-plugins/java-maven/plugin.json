@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "java-maven",
   "name": "Flower Java Maven 验证辅助插件",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "compatibility": {
     "flower": ">=0.5.0-0 <1.0.0 || >=1.0.0-0 <2.0.0"
   },
@@ -19,7 +19,7 @@
       {
         "name": "java-maven",
         "path": "skills/java-maven",
-        "version": "1.0.0",
+        "version": "1.0.1",
         "description": "裁剪 Maven 生命周期并复用验证证据"
       }
     ],

@@ -1,27 +1,27 @@
 ---
-name: trellis-maven-verify
-description: 为 Trellis 的 Maven/Java 项目生成分层验证计划、裁剪多模块 reactor 与昂贵 lifecycle goal，并执行或复用可审计证据。用于 Java 8 或大型 Maven 多模块编译很慢、`-am` 拉起过多模块、compile/package 额外运行 sources jar、copy-dependencies、repackage、shade、assembly、javadoc、frontend 等 goal，或 implement 与 Check-All 之间需要避免重复构建时；不用于发布、deploy、修改 POM/settings/JDK 或非 Maven 构建系统。
+name: java-maven
+description: 为 Maven/Java 项目生成分层验证计划、裁剪多模块 reactor 与昂贵 lifecycle goal，并执行或复用可审计证据（兼容旧名 trellis-maven-verify）。用于 Java 8 或大型 Maven 多模块编译很慢、`-am` 拉起过多模块、compile/package 额外运行 sources jar、copy-dependencies、repackage、shade、assembly、javadoc、frontend 等 goal，或实现阶段与只读复查（Check-All / ft-red-team）之间需要避免重复构建时；不用于发布、deploy、修改 POM/settings/JDK 或非 Maven 构建系统。
 ---
 
-# Trellis Maven Verify
+# Java Maven 分层验证（`flower/java-maven`）
 
-为 Maven 验证选择最短且足够的生命周期，并让 implement 产生的结果能被 Check-All 只读复用。不要修改业务 POM、Maven settings、JDK 或本地仓库。
+为 Maven 验证选择最短且足够的生命周期，并让实现阶段产生的结果能被只读复查阶段复用。不要修改业务 POM、Maven settings、JDK 或本地仓库。
 
 ## 选择模式
 
 - `quick`：编码过程中的局部反馈。默认选择变更模块并加 `-am` 覆盖必要上游；compile 且 compiler plugin 兼容时使用 source-stale，避免陈旧 SNAPSHOT 和无变化整模块重编。不得把结果宣称为最终消费者覆盖。
-- `final`：implement 收口。覆盖变更模块、必要上游和已确认消费者，默认使用 conservative 编译并生成可复用 evidence。只有任务材料已确认模块内部低风险变化时，才显式选择 source-stale。
-- `reuse`：Check-All 或复查阶段。只运行 `check`，不得运行会写 `target/`、本地仓库或缓存的 Maven goal。
+- `final`：实现收口。覆盖变更模块、必要上游和已确认消费者，默认使用 conservative 编译并生成可复用 evidence。只有任务材料已确认模块内部低风险变化时，才显式选择 source-stale。
+- `reuse`：只读复查阶段（Check-All / `ft-red-team`）。只运行 `check`，不得运行会写 `target/`、本地仓库或缓存的 Maven goal。
 
 没有 `pom.xml` 时报告 `N/A` 并返回原工作流。需要决定业务测试、消费者或制品验收范围时，先从 PRD、design、implement、项目 spec 或用户输入获取，不要猜测。
 
 ## 工作流
 
 1. 读取 [references/lifecycle-policy.md](references/lifecycle-policy.md)，确定需要的最低 lifecycle、测试和附属制品。
-2. 生成计划。优先把计划写入 gitignored runtime 目录：
+2. 生成计划。优先把计划写入 gitignored runtime 目录（Windows 环境无 `python3` 时将命令前缀替换为 `python` 或 `py -3`）：
 
    ```bash
-   python3 ./.trellis/scripts/maven_verify.py plan \
+   python3 ./.flower/content/flower/java-maven/scripts/maven_verify.py plan \
      --mode quick \
      --goal compile \
      --output .trellis/.runtime/maven-verification/quick-plan.json
@@ -31,39 +31,39 @@ description: 为 Trellis 的 Maven/Java 项目生成分层验证计划、裁剪�
    - quick 的 `compileStrategy.effective=source-stale` 只证明局部源码 stale 编译，不覆盖公共 API/ABI、常量内联、注解处理器、POM或资源契约风险。
    - `fallbackArgv` 存在时，它保留 reactor 范围但恢复 conservative 编译；source-stale 结果异常时可按该 argv 重跑。
    - 是否使用并行由模型结合 reactor 范围、依赖拓扑、插件线程安全、测试共享资源和机器资源自行决定；不得为了选择并行度额外重复构建。
-4. 只有 implement 或具备正常构建写权限的主会话可以执行计划：
+4. 只有实现阶段或具备正常构建写权限的主会话可以执行计划：
 
    ```bash
-   python3 ./.trellis/scripts/maven_verify.py run \
+   python3 ./.flower/content/flower/java-maven/scripts/maven_verify.py run \
      --plan-json .trellis/.runtime/maven-verification/quick-plan.json
    ```
 
 5. 交付前用 `final` 重做计划。显式传入已确认消费者；不要用全仓 `-amd` 代替影响分析：
 
    ```bash
-   python3 ./.trellis/scripts/maven_verify.py plan \
+   python3 ./.flower/content/flower/java-maven/scripts/maven_verify.py plan \
      --mode final \
      --goal test \
      --consumer api-app \
      --output .trellis/.runtime/maven-verification/final-plan.json
-   python3 ./.trellis/scripts/maven_verify.py run \
+   python3 ./.flower/content/flower/java-maven/scripts/maven_verify.py run \
      --plan-json .trellis/.runtime/maven-verification/final-plan.json
    ```
 
    只有任务材料明确确认没有公共 API/DTO/常量、注解处理器、POM、资源契约或跨模块协议变化时，才可把 final 改为：
 
    ```bash
-   python3 ./.trellis/scripts/maven_verify.py plan \
+   python3 ./.flower/content/flower/java-maven/scripts/maven_verify.py plan \
      --mode final \
      --goal compile \
      --compile-strategy source-stale \
      --output .trellis/.runtime/maven-verification/final-plan.json
    ```
 
-6. Check-All 只读复用 evidence：
+6. 只读复查阶段复用 evidence：
 
    ```bash
-   python3 ./.trellis/scripts/maven_verify.py check \
+   python3 ./.flower/content/flower/java-maven/scripts/maven_verify.py check \
      --latest \
      --require-plan .trellis/.runtime/maven-verification/final-plan.json
    ```

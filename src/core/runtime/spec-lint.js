@@ -201,8 +201,15 @@ function lintSingleSpecFile(realRoot, fileSpec, budget) {
       let pathOnly = token;
       const hashIdx = pathOnly.indexOf("#");
       if (hashIdx > 0) pathOnly = pathOnly.slice(0, hashIdx);
-      const lineSuffixMatch = pathOnly.match(HARDCODED_LINE_SUFFIX_RE);
+      // 先提取尾部 `:行号`（兼容 `file::symbol:42`），再剥离 `::symbol`，避免截断吞掉行号告警。
+      let lineSuffixMatch = pathOnly.match(HARDCODED_LINE_SUFFIX_RE);
       if (lineSuffixMatch) pathOnly = pathOnly.slice(0, -lineSuffixMatch[0].length);
+      const doubleColonIdx = pathOnly.indexOf("::");
+      if (doubleColonIdx > 0) pathOnly = pathOnly.slice(0, doubleColonIdx);
+      if (!lineSuffixMatch) {
+        lineSuffixMatch = pathOnly.match(HARDCODED_LINE_SUFFIX_RE);
+        if (lineSuffixMatch) pathOnly = pathOnly.slice(0, -lineSuffixMatch[0].length);
+      }
       pathOnly = pathOnly.replace(JSON_FIELD_SUFFIX_RE, "$1").replace(/[,.;:]+$/, "");
 
       if (!pathOnly || PLACEHOLDER_CHARS_RE.test(pathOnly) || DOT_PAIR_SHORTHAND_RE.test(pathOnly)) continue;

@@ -607,7 +607,7 @@ export async function buildSelfCheck(target, options = {}) {
   };
 
   const persistRemoteCache = (patch) => {
-    if (!writeCache || (!manifest && !pluginLock)) return base;
+    if (!writeCache || !projectEvidence) return base;
     writeUpdateCheck(absoluteTarget, patch);
     return { ...base, updateCheck: readUpdateCheck(absoluteTarget) };
   };

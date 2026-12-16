@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { readUpdateCheck } from "../../lib/manifest.js";
 import { queueTelemetryEvent } from "../../lib/telemetry-queue.js";
+import { getUpdateRecommendation } from "../../lib/version-compare.js";
 import { flowerVersion } from "../../lib/versions.js";
 import { readActiveLoopSummary } from "../loop/index.js";
 import { getCurrentTask } from "./task.js";
@@ -158,15 +159,35 @@ function countSpecFiles(projectRoot) {
   return { total, indexes };
 }
 
-function readLocalUpdateHint(projectRoot) {
+const UPDATE_PROMPT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+function isUpdatePromptSuppressed(cache, promptKey, nowMs) {
+  if (cache.promptSuppressedKey === promptKey) {
+    if (cache.promptSuppressionReason === "skip") return true;
+    if (cache.promptSuppressionReason === "snooze") {
+      const untilMs = Date.parse(String(cache.promptSuppressedUntil || ""));
+      if (Number.isFinite(untilMs) && untilMs > nowMs) return true;
+    }
+  }
+  if (cache.lastPromptedKey === promptKey) {
+    const lastMs = Date.parse(String(cache.lastPromptedAt || ""));
+    if (Number.isFinite(lastMs) && lastMs + UPDATE_PROMPT_COOLDOWN_MS > nowMs) return true;
+  }
+  return false;
+}
+
+function readLocalUpdateHint(projectRoot, env = process.env, nowMs = Date.now()) {
   try {
+    if (env.FLOWER_NO_UPDATE_CHECK) return null;
     const cache = readUpdateCheck(projectRoot);
     if (!cache.enabled || cache.policy === "off") return null;
-    const latest = cache.lastRemote?.latest;
     const current = flowerVersion();
-    if (latest && latest !== current) {
-      return `Update available (cached): flower-trellis ${current} -> ${latest}. Run \`ft self-update\` when ready.`;
-    }
+    // 复用 semver 与通道推荐规则，避免 1.0 prerelease 读取旧缓存时反向提示降级到 0.6.x。
+    const recommendation = getUpdateRecommendation(current, cache.lastRemote);
+    if (!recommendation?.version) return null;
+    const promptKey = `update:${recommendation.tag}:${recommendation.version}`;
+    if (isUpdatePromptSuppressed(cache, promptKey, nowMs)) return null;
+    return `Update available (cached): flower-trellis ${current} -> ${recommendation.version}. Run \`ft self-update\` when ready.`;
   } catch {
     // 缓存不可读时静默跳过。
   }
@@ -217,7 +238,7 @@ export function runSessionStartHook(options = {}) {
     );
   }
 
-  const updateHint = readLocalUpdateHint(projectRoot);
+  const updateHint = readLocalUpdateHint(projectRoot, env);
   if (updateHint) lines.push(updateHint);
 
   const additionalContext = [

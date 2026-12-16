@@ -930,13 +930,12 @@ export async function plugin(ctx, options = {}) {
     if (parsed.command === "list") {
       result = { ok: true, command: "list", ...service.list(), diagnostics: [] };
     } else if (parsed.command === "add") {
+      const bundledVersion = parseCanonicalPluginId(canonicalId).sourceId === "flower"
+        ? registry.listCandidates(canonicalId)[0]?.version
+        : null;
       const addOptions = {
         id: canonicalId,
-        version: parsed.version || (
-          parseCanonicalPluginId(canonicalId).sourceId === "flower"
-            ? registry.listCandidates(canonicalId)[0]?.version || "*"
-            : "*"
-        ),
+        version: parsed.version || (bundledVersion ? `^${bundledVersion}` : "*"),
         platforms: parsed.platforms,
         ...(parsed.contentSelection ? { contentSelection: parsed.contentSelection } : {}),
         dryRun: parsed.dryRun,
@@ -978,6 +977,7 @@ export async function plugin(ctx, options = {}) {
         platforms: parsed.platforms,
         dryRun: parsed.dryRun,
         preserveIds: options.preserveIds || [],
+        refreshBuiltins: Boolean(options.refreshBuiltins),
         onPreflight: options.onPreflight,
       });
     } else {

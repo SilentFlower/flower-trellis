@@ -51,7 +51,7 @@ runtime evidence 位于 `.trellis/.runtime/maven-verification/`，不得提交�
 Check-All 调用：
 
 ```bash
-python3 ./.trellis/scripts/maven_verify.py check --latest --require-plan <plan.json>
+python3 ./.flower/content/flower/java-maven/scripts/maven_verify.py check --latest --require-plan <plan.json>
 ```
 
 `check` 只读取 Git、POM、evidence 和工具链指纹。普通已安装 Maven 可做只读版本探测；项目 wrapper 只复用冻结版本并校验 wrapper 文件与配置指纹，不执行可能下载发行包的 wrapper。它不执行 Maven goal、不创建 target、不下载依赖、不写本地仓库。

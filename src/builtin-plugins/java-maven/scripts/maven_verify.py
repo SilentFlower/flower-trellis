@@ -1139,7 +1139,7 @@ def _changed_modules(
         if root_prefix and not changed.startswith(root_prefix):
             continue
         relative = changed[len(root_prefix):] if root_prefix else changed
-        if relative.startswith((".trellis/", ".agents/", ".claude/")):
+        if relative.startswith((".trellis/", ".agents/", ".claude/", ".codex/", ".flower/")):
             continue
         relative_path = Path(relative)
         match = next(

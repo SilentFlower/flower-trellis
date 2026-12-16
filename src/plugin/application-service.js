@@ -1,4 +1,5 @@
 import path from "node:path";
+import semver from "semver";
 import { ProjectStore } from "./state/project-store.js";
 import { isSemVerRange, parseCanonicalPluginId } from "./schemas/shared.js";
 import { validatePluginsFile } from "./schemas/project-files.js";
@@ -316,18 +317,56 @@ export class PluginApplicationService {
 
   /**
    * 按现有 lock-first 身份重放完整 Plugin 图，并可冻结指定节点的 mutation/state。
+   * 当 `refreshBuiltins` 为 true（`ft update` 随包升级场景）时，内置随包 `builtin` 插件允许同步更新到
+   * 当前 CLI 自带版本并按需放宽历史精确版本锁，外部插件继续严格保持 lock-first。
    *
-   * @param {{platforms?:string[],dryRun?:boolean,preserveIds?:string[],nonInteractive?:boolean,onPreflight?:(result:object)=>void}} [options] 重放选项
+   * @param {{platforms?:string[],dryRun?:boolean,preserveIds?:string[],refreshBuiltins?:boolean,nonInteractive?:boolean,onPreflight?:(result:object)=>void}} [options] 重放选项
    * @returns {object} 生命周期结果
    */
   replay(options = {}) {
     const pluginsFile = this.store.readPlugins();
     if (pluginsFile.plugins.length === 0) return unchangedLifecycleResult("update");
+    const preserved = new Set(options.preserveIds || []);
+    const builtinUpdateSet = new Set();
+    let nextPlugins = pluginsFile;
+
+    if (options.refreshBuiltins) {
+      const updatedDeclarations = pluginsFile.plugins.map((declaration) => {
+        if (preserved.has(declaration.id)) return declaration;
+        let candidates = [];
+        try {
+          candidates = this.registry.listCandidates(declaration.id);
+        } catch {
+          return declaration;
+        }
+        const bundled = candidates.find((candidate) => candidate.source?.type === "builtin");
+        if (!bundled) return declaration;
+        builtinUpdateSet.add(declaration.id);
+        // 仅自动迁移早期 CLI 写入的精确版本锁（如 "1.0.0"），绝不覆写用户显式指定的 SemVer 范围（如 "<=1.0.0"）。
+        if (
+          semver.valid(declaration.version, { loose: false }) &&
+          !semver.satisfies(bundled.version, declaration.version, { loose: false })
+        ) {
+          return { ...declaration, version: `^${bundled.version}` };
+        }
+        return declaration;
+      });
+      // 同时纳入既有 lock 中的传递内置插件，让随包更新的间接内置依赖在上游约束内平滑刷新而不触发 TARGET_DRIFT。
+      const lock = this.store.readLock();
+      for (const locked of lock?.plugins || []) {
+        if (preserved.has(locked.id) || locked.source?.type !== "builtin") continue;
+        builtinUpdateSet.add(locked.id);
+      }
+      if (builtinUpdateSet.size > 0) {
+        nextPlugins = { ...pluginsFile, plugins: updatedDeclarations };
+      }
+    }
+
     return this.#applyLifecycle("update", {
-      plugins: pluginsFile,
+      plugins: nextPlugins,
       platforms: options.platforms || [],
       dryRun: Boolean(options.dryRun),
-      update: [],
+      update: [...builtinUpdateSet],
       approvals: [],
       approvedDigests: null,
       nonInteractive: options.nonInteractive ?? true,

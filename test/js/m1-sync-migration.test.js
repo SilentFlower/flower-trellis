@@ -28,8 +28,8 @@ import {
 import { flowerVersion } from "../../src/lib/versions.js";
 import { ProjectStore } from "../../src/plugin/state/project-store.js";
 import {
+  buildLegacy0614FixtureBaseline as buildFixtureBaseline,
   loadLegacy0614ScenarioManifest,
-  loadLegacy0614Snapshot,
   materializeLegacy0614Fixture,
 } from "../helpers/migration-0614-fixture.js";
 
@@ -55,40 +55,6 @@ function snapshotDirectoryFingerprint(root) {
   };
   walk(root);
   return out;
-}
-
-/**
- * 为 100% MIT 合成 fixture 构造测试用基线视图：把 fixture 内未修改的 MIT stub 哈希合并进
- * 冻结基线副本（绝不包含 3 处用户魔改样本），以在离线环境验证全量 286 文件迁移同时保持生产代码零后门。
- *
- * @returns {object} 测试用基线对象
- */
-function buildFixtureBaseline() {
-  const base = structuredClone(loadLegacyBaseline());
-  const snapshot = loadLegacy0614Snapshot();
-  const scenario = loadLegacy0614ScenarioManifest();
-  const modifiedSet = new Set(scenario.expectations.mustArchiveToLegacyPreservedEvenWithForce);
-
-  for (const [rel, content] of Object.entries(snapshot.files)) {
-    if (modifiedSet.has(rel)) continue;
-    if (!content.includes("MIT synthetic fixture stub")) continue;
-    const h = computeNormalizedSha256(content);
-    if (Object.prototype.hasOwnProperty.call(base.files, rel)) {
-      if (!base.files[rel].hashes.includes(h)) base.files[rel].hashes.push(h);
-      continue;
-    }
-    for (const rootSpec of base.canonicalSkillRoots) {
-      const prefix = `${rootSpec.root}/`;
-      if (rel.startsWith(prefix)) {
-        const sub = rel.slice(prefix.length);
-        const bucket = base.skills[rootSpec.source];
-        if (bucket?.[sub] && !bucket[sub].hashes.includes(h)) {
-          bucket[sub].hashes.push(h);
-        }
-      }
-    }
-  }
-  return base;
 }
 
 function makeTemplatesFixture(t) {

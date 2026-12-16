@@ -125,3 +125,37 @@ export function materializeLegacy0614Fixture(targetDir, options = {}) {
     scenario,
   };
 }
+
+/**
+ * 为 100% MIT 合成 fixture 构造测试用基线视图：把 fixture 内未修改的 MIT stub 哈希合并进
+ * 冻结基线副本（绝不包含用户魔改样本），供 M1/M3 迁移回归共用。
+ *
+ * @returns {object} 测试用基线对象
+ */
+export function buildLegacy0614FixtureBaseline() {
+  const base = structuredClone(loadLegacyBaseline());
+  const snapshot = loadLegacy0614Snapshot();
+  const scenario = loadLegacy0614ScenarioManifest();
+  const modifiedSet = new Set(scenario.expectations.mustArchiveToLegacyPreservedEvenWithForce);
+
+  for (const [rel, content] of Object.entries(snapshot.files)) {
+    if (modifiedSet.has(rel)) continue;
+    if (!content.includes("MIT synthetic fixture stub")) continue;
+    const h = hashNormalizedLf(content);
+    if (Object.prototype.hasOwnProperty.call(base.files, rel)) {
+      if (!base.files[rel].hashes.includes(h)) base.files[rel].hashes.push(h);
+      continue;
+    }
+    for (const rootSpec of base.canonicalSkillRoots) {
+      const prefix = `${rootSpec.root}/`;
+      if (rel.startsWith(prefix)) {
+        const sub = rel.slice(prefix.length);
+        const bucket = base.skills[rootSpec.source];
+        if (bucket?.[sub] && !bucket[sub].hashes.includes(h)) {
+          bucket[sub].hashes.push(h);
+        }
+      }
+    }
+  }
+  return base;
+}

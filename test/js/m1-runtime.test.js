@@ -73,6 +73,52 @@ test("M1 ft hook session-start 支持 Claude/Codex 双端零 Python 运行、子
     assert.match(ctx, /9\.9\.9/);
   }
 
+  // 1b. 旧缓存 latest 低于当前版本（如 0.6.14）绝不反向提示降级；且尊重 FLOWER_NO_UPDATE_CHECK / skip / snooze / cooldown。
+  fs.writeFileSync(
+    path.join(outer, ".flower", "update-check.tmp"),
+    `${JSON.stringify({ lastRemote: { latest: "0.6.14" }, lastStatus: "ok" })}\n`,
+    "utf8",
+  );
+  const olderHook = runSessionStartHook({ target: outer, env: {} });
+  assert.ok(olderHook);
+  assert.doesNotMatch(olderHook.hookSpecificOutput.additionalContext, /Update available/);
+
+  fs.writeFileSync(
+    path.join(outer, ".flower", "update-check.tmp"),
+    `${JSON.stringify({
+      lastRemote: { latest: "9.9.9" },
+      lastStatus: "ok",
+      promptSuppressedKey: "update:latest:9.9.9",
+      promptSuppressionReason: "skip",
+    })}\n`,
+    "utf8",
+  );
+  assert.doesNotMatch(runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext, /Update available/);
+
+  const futureIso = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  fs.writeFileSync(
+    path.join(outer, ".flower", "update-check.tmp"),
+    `${JSON.stringify({
+      lastRemote: { latest: "9.9.9" },
+      lastStatus: "ok",
+      promptSuppressedKey: "update:latest:9.9.9",
+      promptSuppressionReason: "snooze",
+      promptSuppressedUntil: futureIso,
+    })}\n`,
+    "utf8",
+  );
+  assert.doesNotMatch(runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext, /Update available/);
+
+  fs.writeFileSync(
+    path.join(outer, ".flower", "update-check.tmp"),
+    `${JSON.stringify({ lastRemote: { latest: "9.9.9" }, lastStatus: "ok" })}\n`,
+    "utf8",
+  );
+  assert.doesNotMatch(
+    runSessionStartHook({ target: outer, env: { FLOWER_NO_UPDATE_CHECK: "1" } }).hookSpecificOutput.additionalContext,
+    /Update available/,
+  );
+
   // 2. 嵌套无 .trellis 的独立 git 仓库 / worktree（.git 文件）必须停在 .git 边界，不穿透到外层 .trellis。
   const nestedWorktree = path.join(outer, "nested-wt");
   fs.mkdirSync(path.join(nestedWorktree, "src"), { recursive: true });
@@ -205,8 +251,11 @@ test("M1 ft spec lint 覆盖死链、死路径、预算、腐烂味、applies_to
       "# Clean Spec",
       "",
       "- Valid symbol ref: `src/constants.js#OWN_FLAGS`",
+      "- Valid double-colon symbol ref: `src/cli.js::main`",
       "- Existing file with line ref: `src/cli.js:1-10`",
       "- Existing file with line+anchor ref: `src/cli.js:42#main`",
+      "- Existing file with symbol+line ref: `src/cli.js::main:42`",
+      "- Existing file with line+symbol ref: `src/cli.js:42::main`",
       "- Inline code link example ignored: `[x.y.z](compare)`",
       "- Percent-encoded relative link: [spaced](./with%20space.md)",
       "- Runtime / shorthand / json field ignored: `.trellis/.runtime/x.json` `.agents/.claude` `src/cli.js`",
@@ -225,7 +274,7 @@ test("M1 ft spec lint 覆盖死链、死路径、预算、腐烂味、applies_to
 
   const cleanReport = lintProjectSpecs(target);
   assert.equal(cleanReport.errors, 0, JSON.stringify(cleanReport.findings));
-  assert.equal(cleanReport.warnings, 2);
+  assert.equal(cleanReport.warnings, 4);
   assert.ok(cleanReport.findings.every((f) => f.rule === "hardcoded-line-ref"));
   assert.equal(cleanReport.ok, true);
   assert.equal(lintProjectSpecs(target, { strict: true }).ok, false);

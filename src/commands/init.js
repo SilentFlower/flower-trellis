@@ -103,7 +103,8 @@ export async function init(ctx) {
     }
   }
 
-  if (updateCheck && !isJson) await checkForUpdate(ctx, "init");
+  // --dry-run 严格零写盘，跳过可能刷新 .flower/update-check.tmp 的版本探测。
+  if (updateCheck && !isJson && !isDryRun) await checkForUpdate(ctx, "init");
   if (!isDryRun) beginTelemetryOperation(ctx);
 
   runV1InitCommand({ ...ctx, passthrough: effectivePassthrough });

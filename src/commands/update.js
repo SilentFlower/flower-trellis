@@ -118,39 +118,104 @@ export async function update(ctx) {
   if (!isJson && !isDryRun && !passthrough.includes("-y") && !passthrough.includes("--yes") && process.stdin.isTTY && process.stdout.isTTY) {
     printBanner(getDeveloper(passthrough, target));
   }
-  if (updateCheck && !isJson) await checkForUpdate(ctx, "update");
+  // --dry-run 严格零写盘，跳过可能落盘 .flower/update-check.tmp 的版本探测。
+  if (updateCheck && !isJson && !isDryRun) await checkForUpdate(ctx, "update");
   if (!isDryRun) beginTelemetryOperation(ctx);
 
-  runV1UpdateCommand({ ...ctx, passthrough: effectivePassthrough });
+  const report = runV1UpdateCommand(
+    { ...ctx, passthrough: effectivePassthrough },
+    isJson ? { log() {} } : console,
+  );
+  let fatalReplayError = null;
 
   if (!isDryRun) {
     // 仅对旧名（aliyun-dms-query/aliyun-sls-query）或旧目录执行无损迁名，绝不覆盖用户改过的既有垂直工具。
     migrateLegacyRenamedCommonSkillsSafely(target);
-    // 若项目中保留了外部第三方插件且未指定 --no-enhance，尝试重放（离线/未授权远端仅告警不阻断核心升级）。
+    // 若项目中安装了内置或外部第三方插件且未指定 --no-enhance，尝试重放（内置插件随包刷新，外部插件保持 lock-first）。
     if (enhance !== false && hasExternalPlugins(target)) {
+      const replayChunks = [];
       try {
         const code = await plugin(
-          { ...ctx, passthrough: ["replay"] },
-          { output: { log() {}, error() {} } },
+          { ...ctx, passthrough: ["replay", "--json"] },
+          {
+            refreshBuiltins: true,
+            output: {
+              log(msg) { replayChunks.push(String(msg)); },
+              error() {},
+            },
+          },
         );
-        if (code !== 0 && !isJson) {
-          console.warn(`· 警告: 外部 Plugin 重放返回非零退出码 (${code})，可稍后手动执行 ft plugin replay`);
+        let replayPayload = null;
+        if (replayChunks.length > 0) {
+          try {
+            replayPayload = JSON.parse(replayChunks.join("\n"));
+          } catch {
+            replayPayload = null;
+          }
+        }
+        const diagnostics = Array.isArray(replayPayload?.diagnostics) ? replayPayload.diagnostics : [];
+        const repairDiag = diagnostics.find((d) => d?.code === "PLUGIN_TRANSACTION_REPAIR_REQUIRED");
+        if (repairDiag) {
+          // 事务回滚不完整时绝不能向外报告成功，保留错误码与修复证据路径并置非零退出码。
+          fatalReplayError = `${repairDiag.code}: ${repairDiag.message}`;
+          report.status = "failed";
+          report.warnings.push(fatalReplayError);
+          process.exitCode = 1;
+          if (!isJson) console.error(`❌ Plugin 重放事务未完全恢复（${fatalReplayError}）`);
+        } else if (code !== 0) {
+          const detail = diagnostics.map((d) => (d?.code ? `${d.code}: ${d.message}` : d?.message)).filter(Boolean).join("; ");
+          const msg = detail
+            ? `Plugin 重放返回非零退出码 (${code}): ${detail}`
+            : `Plugin 重放返回非零退出码 (${code})，可稍后手动执行 ft plugin replay`;
+          report.warnings.push(msg);
+          if (!isJson) console.warn(`· 警告: ${msg}`);
+        } else if (replayPayload) {
+          const replayChanged = Array.isArray(replayPayload.transaction?.changed)
+            ? replayPayload.transaction.changed.length
+            : 0;
+          if (replayChanged > 0 && typeof report.changed === "number") {
+            report.changed += replayChanged;
+          }
+          for (const diag of diagnostics) {
+            if (diag?.severity === "warning" && diag.message) {
+              report.warnings.push(diag.message);
+              if (!isJson) console.warn(`· 警告: ${diag.message}`);
+            }
+          }
         }
       } catch (err) {
-        if (!isJson) console.warn(`· 警告: 外部 Plugin 重放跳过 (${err.message})`);
+        const isRepair = err?.code === "PLUGIN_TRANSACTION_REPAIR_REQUIRED";
+        const msg = isRepair
+          ? `${err.code}: ${err.message}`
+          : `Plugin 重放跳过 (${err.message})`;
+        report.warnings.push(msg);
+        if (isRepair) {
+          fatalReplayError = msg;
+          report.status = "failed";
+          process.exitCode = 1;
+          if (!isJson) console.error(`❌ Plugin 重放事务未完全恢复（${msg}）`);
+        } else if (!isJson) {
+          console.warn(`· 警告: ${msg}`);
+        }
       }
     }
 
-    await maybeInstallHcDuringInit({
-      installExplicit: installHcExplicit,
-      skipExplicit: noInstallHcExplicit,
-      isJson,
-    });
+    if (!fatalReplayError) {
+      await maybeInstallHcDuringInit({
+        installExplicit: installHcExplicit,
+        skipExplicit: noInstallHcExplicit,
+        isJson,
+      });
 
-    completeTelemetryOperation(ctx, "update");
-    await reportTelemetry(target, "update_completed", { force: true });
-    if (!isJson) {
-      await showCommandCompletion("update", target, { passthrough: effectivePassthrough });
+      completeTelemetryOperation(ctx, "update");
+      await reportTelemetry(target, "update_completed", { force: true });
+      if (!isJson) {
+        await showCommandCompletion("update", target, { passthrough: effectivePassthrough });
+      }
     }
+  }
+
+  if (isJson) {
+    console.log(JSON.stringify(report, null, 2));
   }
 }

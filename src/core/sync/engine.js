@@ -569,6 +569,30 @@ export function initProject(projectRoot, options = {}) {
 }
 
 /**
+ * 判断项目是否包含 Maven 工程特征（根目录或一层子目录存在 `pom.xml`）。
+ *
+ * 为什么不能仅凭 0.6 基线中存在未修改的 `trellis-maven-verify` 或历史 `.runtime/maven-verification` 目录就提示装回：
+ * 1. 0.6.14 曾把 `trellis-maven-verify` 全量灌入所有技术栈仓库（含 JS/Python/Rust）；
+ * 2. 非 Java 仓若曾试跑带 `--output` 的探测，也会创建 `.runtime/maven-verification` 目录。
+ *
+ * @param {string} realRoot 项目根规范路径
+ * @returns {boolean} 是否具备 Maven 工程特征
+ */
+function hasMavenProject(realRoot) {
+  if (fs.existsSync(path.join(realRoot, "pom.xml"))) return true;
+  try {
+    for (const entry of fs.readdirSync(realRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      if (fs.existsSync(path.join(realRoot, entry.name, "pom.xml"))) return true;
+    }
+  } catch {
+    // 忽略目录遍历异常，回退为 false。
+  }
+  return false;
+}
+
+/**
  * 升级项目至 1.0.0（自动识别 `0.5.x` / `0.6.x` 执行 5 步事务迁移，支持 `--dry-run` 与注错原子回滚）。
  *
  * @param {string} projectRoot 目标项目根目录
@@ -623,8 +647,9 @@ export function updateProject(projectRoot, options = {}) {
   const pluginHints = new Set();
   const warnings = [];
 
-  // 检查是否需要给出 flower/java-maven 可选插件装回提示。
-  if (fs.existsSync(path.join(realRoot, "pom.xml"))) {
+  const mavenProject = hasMavenProject(realRoot);
+  // 检查是否需要给出 flower/java-maven 可选插件装回提示（仅 Maven 仓或魔改过旧 maven 验证文件时提示）。
+  if (mavenProject) {
     pluginHints.add("flower/java-maven");
   }
 
@@ -657,8 +682,6 @@ export function updateProject(projectRoot, options = {}) {
       );
       if (!isKnownLegacy) continue;
 
-      if (baselineEntry?.pluginHint) pluginHints.add(baselineEntry.pluginHint);
-
       const abs = resolveSafeProjectPath(realRoot, rel, { expectKind: "file" });
       const buf = fs.readFileSync(abs);
       const actualHash = hashFileBuffer(buf);
@@ -669,6 +692,12 @@ export function updateProject(projectRoot, options = {}) {
       const matchesBaseline = Boolean(baselineEntry?.hashes?.includes(actualHash.prefixed));
       const matchesUnpatchedSgPath = sgPathHashes.get(rel) === actualHash.prefixed && !sgPatchTargets.has(rel);
       const isTrustedUnmodified = matchesBaseline || matchesUnpatchedSgPath;
+
+      if (baselineEntry?.pluginHint) {
+        if (baselineEntry.pluginHint !== "flower/java-maven" || mavenProject || !isTrustedUnmodified) {
+          pluginHints.add(baselineEntry.pluginHint);
+        }
+      }
 
       if (isTrustedUnmodified) {
         if (rel === ".trellis/workflow.md") {
@@ -811,6 +840,15 @@ export function updateProject(projectRoot, options = {}) {
     } else if (!addedOrUpdated.includes(mw.path)) {
       addedOrUpdated.push(mw.path);
     }
+  }
+
+  // 已安装的可选插件不再重复给出安装提示。
+  const installedPluginIds = new Set([
+    ...(retirementPlan.keptExternalPlugins || []),
+    ...(store.readPlugins()?.plugins || []).map(({ id }) => id),
+  ]);
+  for (const id of installedPluginIds) {
+    pluginHints.delete(id);
   }
 
   // 计算结果对象（--dry-run 与真实执行统一口径）。
