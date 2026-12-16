@@ -4,521 +4,251 @@
 [![node](https://img.shields.io/node/v/flower-trellis.svg)](https://nodejs.org)
 [![license](https://img.shields.io/npm/l/flower-trellis.svg)](./LICENSE)
 
-> 一条命令装好 [Trellis](https://docs.trytrellis.app/) 工程框架,并自动融合 **skill-garden** 强化包。
+> **100% MIT 净室自研、零原生编译、核心零 Python 依赖**的轻量高杠杆 AI 工程协作框架（面向 Claude Code 与 Codex）。
 
-`flower-trellis` 是 Trellis 的 npm 封装 CLI,把原本要分两步的工作合并为一键完成:安装/升级 Trellis 本体,并在其上叠加 skill-garden 的强化包(一组 `trellis-*` 技能与统一 Patch catalog)。强化包以快照形式随包发布,安装过程**零网络依赖**。
+`flower-trellis`（简称 `ft` / `ftl`）在 `1.0` 大版本完成了全面净室独立化，彻底移除停更的上游 `@mindfoldhq/trellis`、`node-pty` 原生 C++ 编译依赖、`postinstall` 钩子、外部 `skill-garden` 子模块，以及业务仓内 ~2.6 MB 的框架 Python 脚本。核心工作流与运行时能力全部收敛为纯 Node.js CLI 与 14 个按需懒加载的 `ft-*` Skill，业务仓 `.trellis/scripts/` 保持 **`0 B`**。
 
-底层调用官方 `@mindfoldhq/trellis` 的 `init` / `update`,并按目标项目的 Trellis 版本自动选择匹配的强化包变体(`old` / `0.5` / `0.6`)。
+> **从 `0.5.x` / `0.6.x` 升级？** 支持通过 `ft self-update --yes` 或 `ft update` 一键执行五步事务迁移与原子回滚，魔改文件自动归档至 `.trellis/.legacy-preserved/` 绝不静默丢失。详见 **[《0.5.x / 0.6.x 升级 1.0.0 指南》](./doc/migration-0.6-to-1.0.md)**。
 
-> **命名由来**:`flower-` 是这一系列 AI 工程工具的统一前缀(flower 系列),`trellis` 表示本工具负责包装 Trellis 框架。
+---
+
+## 核心特性
+
+- **100% MIT 净室与零环境包袱**：零 `@mindfoldhq/trellis`（零 AGPL）、零 `node-pty` 原生编译、零 `package.json postinstall`、核心运行零 Python 依赖，Node.js ≥ 18.17.0 即装即用。
+- **三尺度按需分层 + 动前 3~5 行轻护栏**：
+  - **尺度一 · 日常改动**：改法唯一直接改；多方案或范围未对齐时，动代码前发 3~5 行人话意图预告，零文件仪式、无倒计时。
+  - **尺度二 · 单任务双红队门禁**：高风险改动（状态机/防重、迁移/索引、生产代码 >150 行、跨层协议）走写前设计红队（`ft-design` + `ft red-team --mode design`）与写后只读红队（`ft red-team --mode diff` + 跨层实测）。
+  - **尺度三 · 整版本规划与自动循环**：`ft-plan` 逐字保真拆包 → `ft loop` 显式 DAG 队列推进 + 脏基线隔离 + 精确本地 `commit-only`。
+- **物理只读跨端技术红队（`ft red-team`）与持久终端通道（`ft channel`）**：
+  - 默认自动安装跨平台单二进制 `herdr-core (hc)`（Apache-2.0，支持 Linux / macOS / Windows ConPTY），后台零弹窗运行原版只读 Claude / Codex TUI，运行中随时 `ft channel attach --last` 实时围观（`Ctrl+\` 退围观绝不杀后台）；
+  - 未安装 `hc`、离线环境或传 `--headless` 时自动平滑降级为零依赖流式管道（`claude -p --output-format stream-json` / `codex exec --json` + `stdin`）；
+  - 叠加轮次前后工作区 SHA-256 指纹核验（`exit 13`）与 9 种确定性 Fail-Closed 退出码。
+- **活规范体检（`ft spec lint`）与无 Python Hook（`ft hook`）**：
+  - 纯 Node.js 巡检 `.trellis/spec/**/*.md` 的死链、死路径、体积预算（提醒 200 行/10 KB，红线 400 行/20 KB）、静态 ASCII 目录树与硬编码行号；
+  - `ft hook session-start` / `ft hook telemetry` 取代旧版 6 个 Python Hook，彻底告别 Windows `python3 -X utf8` 兼容坑。
+- **核心 vs 插件清晰分界**：核心 14 个 `ft-*` Skill 语言无关（总预算 ≤ 140 KB）；语言专属工具（如 `flower/java-maven`）、6 个垂直工具（`flower/common-skills`）与团队 GitHub/GitLab 外部插件均按需安装、默认零灌入。
+
+---
 
 ## 安装
 
 ```bash
-# 全局安装(推荐),之后可用 flower-trellis 或简写 ftl / ft
+# 全局安装（推荐），安装后 flower-trellis / ftl / ft 三者等价
 npm i -g flower-trellis
 
-# 升级到最新版
+# 升级到最新稳定版
 npm i -g flower-trellis@latest
 
-# 体验 beta 预发布版(显式 opt-in)
+# 体验 1.0 beta 预发布版（显式 opt-in）
 npm i -g flower-trellis@beta
 ```
 
-也可**免安装**通过 `npx flower-trellis <命令>` 直接运行(每次执行拉取最新版,适合临时试用)。
+也可免安装通过 `npx flower-trellis <命令>` 临时运行。
 
-**环境要求**:Node.js ≥ 18.17.0。
+- **环境要求**：Node.js ≥ 18.17.0（Linux / macOS / Windows 均支持）。
+- **关于 `herdr-core (hc)`**：执行 `ft init`、`ft update` 或首次使用 `ft channel` / `ft red-team` 时会自动安装 `hc`（支持传 `--no-install-hc` 跳过，离线自动进入 24h 冷却并平滑降级至零依赖 `headless` 轨道）。
+- **与旧版共存**：`1.0` 不在 `bin` 中抢占全局 `trellis` / `tl` 命令，确保老用户全局升级零 `EEXIST` 冲突；迁移完成后可按需执行 `npm uninstall -g @mindfoldhq/trellis` 清理旧上游包。
 
-全局安装 / 升级 `flower-trellis` 时会同步全局 `@mindfoldhq/trellis` 到当前捆绑版本,因此直接运行 `trellis ...` 也会与 `flower-trellis -v` 中的 `trellis (bundled)` 保持一致。若全局 npm 目录权限不足导致同步失败,安装会中止并提示手动执行的命令,例如:
+---
 
-```bash
-npm install -g @mindfoldhq/trellis@<版本号>
-```
-
-`npx flower-trellis ...` 属于临时免安装运行,不会改写本机全局 `trellis`。
-
-## 用法
+## 快速上手
 
 ```bash
-# 交互安装:平台多选菜单 → Trellis 原生模板/monorepo 菜单
-flower-trellis init -u <your-name>
+# 1. 在项目根目录初始化 1.0 精简骨架（默认 Claude Code + Codex 双平台）
+ft init
 
-# 指定平台,跳过平台菜单(透传给 trellis)
-flower-trellis init -u <your-name> --claude
+# 非交互初始化，或仅启用单平台
+ft init -y --claude
+ft init -y --codex
 
-# 完全非交互(平台默认 codex + claude)
-flower-trellis init -u <your-name> -y
+# 2. 存量 0.5.x / 0.6.x 项目：先零写盘预览，再执行事务升级
+ft update --dry-run
+ft update
 
-# 升级 Trellis 并按新版本重新叠加强化包
-flower-trellis update
+# 3. 巡检 .trellis/spec/ 文档健康度
+ft spec lint
 
-# 真正关闭整个项目中全部平台的 Trellis 集成
-flower-trellis disable --target .
+# 4. 发起一轮物理只读跨端红队审查（默认 Claude ↔ Codex 异构互审）
+ft red-team --mode diff "审查当前工作区改动与测试覆盖"
 
-# 查看项目级开关和入口漂移状态
-flower-trellis status --target .
+# 运行中随时实时围观（Ctrl+\ 退围观绝不杀后台）
+ft channel attach --last
 
-# 恢复 Trellis，并规范化到当前 Flower/Trellis 版本
-flower-trellis enable --target .
-
-# 临时保留最近 5 份升级备份；传 0 可关闭本次自动清理
-flower-trellis update --backup-retention 5
-
-# 检查当前项目是否需要更新(稳定 JSON,供 AI / hook 使用)
-flower-trellis self-check --json --target .
-
-# 执行受控自更新:升级 flower-trellis,再默认 --force 重叠加当前项目
-flower-trellis self-update --target . --yes
-
-# 管理启动更新检查策略
-flower-trellis update-check get --target .
-
-# 查看或修改匿名安装遥测开关
-flower-trellis telemetry status
-
-# 卸载:移除 Trellis 本体并清理强化包残留
-flower-trellis uninstall
-
-# 查看版本(flower-trellis 自身 + 捆绑的 Trellis)
-flower-trellis -v
+# 5. 检查本机 hc / claude / codex 运行环境
+ft channel doctor
 ```
 
-> 已全局安装时可直接写 `flower-trellis`、`ftl` 或 `ft`(三者等价);未安装则在命令前加 `npx`。
+---
 
-默认启用安装与使用遥测：远程版本检查及 `init` / `update` 成功后保留原安装快照；新版还记录 Claude Code / Codex（0.6 full 集成）的 UTC 每日活动，以及 `init`、`update`、`self-update`、`plugin add` 的可观测终态。帮助、预览、菜单和未执行的自更新不计操作。
-
-载荷包含随机安装/事件 ID、观测时间、操作系统/架构、明确的 AI 平台、Flower 和捆绑/项目 Trellis/已装强化包版本；操作另含结果、有限错误分类和耗时口径。强化包版本沿用安装时 Flower 发布版本。开发者名称优先取项目 `.trellis/.developer`，其次 Git `user.name` 和缓存，可为空；不采集提示词、对话、session ID、错误原文、命令参数、外部插件 ID、Git 邮箱、MAC、主机名、系统用户名、项目路径或仓库地址。
-
-事件先进入用户配置目录下的 `telemetry-v2/`，后台独立进程一次最多发送 20 条，不等待网络即可结束主命令。本地最多保留 200 条、72 小时，失败退避重试；完全离线、强杀或关闭遥测可能造成样本缺口。`flower-trellis telemetry status` 只读展示待发数、丢弃数和最近诊断；`telemetry disable` 持久停用并清待发记录，已发出的请求无法撤回；`FLOWER_NO_TELEMETRY=1` 临时停用采集和发送且不写本地状态。旧版进程不具备新版共锁协议，不承诺与所有历史二进制之间的并发强一致。
-
-### 命令
+## CLI 命令一览
 
 | 命令 | 说明 |
-|------|------|
-| `init` | 安装 Trellis 并叠加强化包(默认命令,裸跑等同 `init`) |
-| `update` | 升级 Trellis,并按新版本重新叠加强化包 |
-| `trellis` | 项目级关闭、恢复或检查全部平台中的 Trellis 集成 |
-| `self-check` | 输出启动更新检查 JSON,供 Codex / Claude Code hook 和 AI 自动化读取 |
-| `self-update` | 受控升级 flower-trellis 并对目标项目执行完整 `flower-trellis update` 重叠加 |
-| `update-all` | 扫描指定父目录并组合显式项目，批量追平 Flower/Trellis 版本 |
-| `update-check` | 管理 `.flower/settings.json` 内的启动更新策略和提示节流 |
-| `telemetry` | 查询、启用或停用用户级匿名安装遥测 |
-| `plugin` | 管理 Flower Plugin、Marketplace 来源、GitLab 授权和作者校验 |
-| `uninstall` | 移除 Trellis 本体并清理强化包残留(支持 `-y` / `--dry-run`) |
-| `<其它命令>` | 原样透传给 Trellis,覆盖其现有及未来子命令 |
-| `-v` / `-h` | 打印版本 / 帮助 |
+| --- | --- |
+| `ft [init]` | 初始化 1.0 精简工程骨架（`.trellis/workflow.md`、`.trellis/agents/red-team.md`、14 个 `ft-*` Skill 与无 Python Hook） |
+| `ft update` | 升级受管骨架；检测到 `0.5.x` / `0.6.x` 时自动执行五步事务迁移（支持 `--dry-run`、`--force`、`--enhance-only`、`--backup-retention <n>`） |
+| `ft uninstall` | 按哈希安全卸载受管文件，保留全部用户资产（支持 `--dry-run`） |
+| `ft status \| enable \| disable` | 项目级开关：查看状态、彻底停用或恢复全部平台集成 |
+| `ft hook <session-start\|telemetry>` | 纯 Node.js 无 Python 宿主 Hook 运行时（Claude Code / Codex 共用） |
+| `ft task <new\|list\|current\|complete>` | 极简任务目录与活跃指针管理（不向业务仓拷脚本） |
+| `ft spec lint [--json] [--strict]` | 确定性 `.trellis/spec/` 健康体检（死链、死路径、体积预算、ASCII 目录树、硬编码行号、`applies_to` 漂移） |
+| `ft channel <setup\|doctor\|run\|ls\|get\|attach\|read\|send\|wait\|interrupt\|kill\|rm\|open>` | 基于 `herdr-core (hc)` 的跨平台持久终端与多 Agent 协作通道 |
+| `ft red-team [--mode design\|diff]` | 一等公民物理只读跨端技术红队（`hc` 后台 TUI + `headless` 双轨，9 种确定性退出码） |
+| `ft loop <start\|next\|status\|red-team\|commit\|fail\|stop>` | 极简原生显式 DAG 任务循环状态机（状态存 `.trellis/.runtime/loop/`，精确本地 `commit-only`） |
+| `ft mem <search\|recent\|note>` | 跨会话记忆检索（本地扫描 Claude / Codex 历史会话 JSONL）与决策笔记 |
+| `ft plugin [add\|list\|update\|remove\|verify\|replay\|source\|auth\|search\|init\|validate]` | 可选内置插件、第三方 GitHub/GitLab/本地插件管理与作者脚手架 |
+| `ft skill` | 交互式管理主仓内置 6 个可选垂直工具技能 |
+| `ft self-check --json [--manual]` | 输出结构化更新检查 JSON（供 Hook 与 AI 自动化消费） |
+| `ft self-update --target <dir> --yes` | 受控自更新全局 CLI 并同步当前项目（支持 `--dry-run`、`--project-only`） |
+| `ft update-all --root <dir>` | 批量扫描并升级多个项目 |
+| `ft update-check <get\|set\|enable\|disable\|snooze\|skip\|reset>` | 管理 `.flower/settings.json` 中的更新检查策略与提示节流 |
+| `ft telemetry <status\|enable\|disable>` | 查询、启用或停用匿名遥测 |
+| `ft -v` / `ft -h` | 显示版本号 / 帮助 |
 
-### 选项
+**常用通用选项**：`--target <dir>`（指定目标项目目录）、`--claude` / `--codex`（显式指定平台）、`--install-hc` / `--no-install-hc`（控制自动安装 `hc`）、`--backup-retention <n>`（保留最近 n 份备份，默认 1，0 表示不自动清理）、`--no-update-check`、`--json`。
 
-| 选项 | 说明 |
-|------|------|
-| `--no-enhance` | 只安装 Trellis,不叠加强化包 |
-| `--enhance-only` | 跳过 Trellis,仅叠加强化包(用于已有项目) |
-| `--skills <a,b,...>` | 只安装指定技能(可省略 `trellis-` 前缀) |
-| `--variant <old\|0.5\|0.6>` | 强制指定强化包变体(默认按 `.trellis/.version` 自动选) |
-| `--target <dir>` | 目标目录(默认当前目录) |
-| `--root <dir>` | `update-all` 扫描的父目录，可重复传入 |
-| `--no-update-check` | 本次跳过 flower-trellis 新版本检测(等价环境变量 `FLOWER_NO_UPDATE_CHECK=1`) |
-| `--backup-retention <n>` | `update` 成功后保留最近 n 份 `.trellis/.backup-<timestamp>` 快照(默认 1，`0` 表示本次不清理) |
+---
 
-未指定平台时,交互模式会弹出多选菜单(默认勾选 Claude Code + Codex);也可直接传 `--claude` / `--codex` / `--cursor` / `--devin` / `--zcode` / `--trae` / `--omp` / `--grok` / `--kimi` / `--snow` 等指定,或用 `-y` 跳过菜单。`--windsurf` 仍作为 Devin 的旧别名透传给 Trellis。其余未识别的 flag(如 `-u`、`-f`、`--template`、`--with-statusline`)一律透传给 Trellis。
+## 14 个核心 `ft-*` Skill
 
-## 并行工作区
+统一渲染到已启用平台目录（`.claude/skills/` 与 `.agents/skills/`），全部按需懒加载，总预算严格控制在 **≤ 140 KB**（`workflow.md ≤ 6 KB`）：
 
-直接使用原生 `git worktree` 或 Claude Code / Codex 宿主内置 worktree 即可（旧 `flower-trellis worktree` 编排命令与 `trellis-worktree` Skill 已下线）：
+| 分组 | Skill | 职责 |
+| --- | --- | --- |
+| **规范** | `ft-spec` | 读取、初始化、覆盖精炼与 `prune` 瘦身 `.trellis/spec/`（配合 `ft spec lint`） |
+| **需求规划** | `ft-plan` | 需求拆包、逐字保真提取 PRD 与双向原文核对修正 |
+| **技术设计** | `ft-design` | 高风险单任务最简方案对比与写前砍复杂度 |
+| **只读红队** | `ft-red-team` | 直连 `ft red-team`：写前砍过度设计，写后查全路径/跨层/并发/测试真实性/反膨胀 |
+| **多端协作** | `ft-channel` | 直连 `ft channel`：跨窗口持久终端查看与多轮实时通信 |
+| **自动循环** | `ft-loop` | 直连 `ft loop`：显式 DAG 队列推进、脏基线隔离、压缩续跑与本地精确提交 |
+| **跨层实测** | `ft-full-chain` | 语言无关的 UI + API + DB 跨层端到端验证与 `e2e-playbook.md` 沉淀 |
+| **质量核验** | `ft-check` | 轻量规范、单测与跨层校验 |
+| **改动摘要** | `ft-diff-brief` | 按需输出当前 `git diff` 的人话摘要 |
+| **精确提交** | `ft-push` | 按精确文件范围执行本地 `git commit`（兼容旧触发词 `trellis-push`） |
+| **破局排查** | `ft-break-loop` | 顽固 Bug 陷入死循环时的根因分析与破局工具 |
+| **跨会话记忆** | `ft-mem` | 直连 `ft mem` 检索历史会话决策与改动 |
+| **可视化图解** | `ft-visualize` | 生成纯离线单文件 HTML/SVG 架构/流程/状态图解 |
+| **框架升级** | `ft-update` | 口头触发单项目或批量升级 `flower-trellis` |
 
-- 各 worktree 独立加载当前分支入库的 `.trellis/`、平台目录与 `.flower/plugin-lock.json`；根 `.gitignore` 的 Flower 受管块自动忽略 `/.claude/worktrees/`。
-- 脚本与 Hook 在嵌套 worktree 内遇到 `.git` 边界即停止，不穿透读写父仓 `.trellis/`；linked worktree 缺少本地 `.trellis/.developer` 时只读回退主 worktree 的开发者身份。
-- 若切到尚未安装 Trellis 的历史分支，可按需在该 worktree 中运行 `flower-trellis init`。
+---
 
-## 项目级关闭与恢复
-
-`flower-trellis disable` 是整个项目的真正关闭，不是只跳过一次 Hook。它会在一次事务中移除全部已配置平台可发现的 Trellis Skills、Agents、Commands、Workflows、Hooks、Extensions、平台配置入口，以及 `AGENTS.md` 中的 Trellis 管理块。开关始终作用于整个项目，不提供平台级参数，也不会留下不同平台一开一关的混合状态。
-
-关闭不会删除 `.trellis/tasks/`、`.trellis/spec/`、`.trellis/workspace/`、当前任务或 `.flower/plugins.json` / `plugin-lock.json` / `state.json`。恢复材料保存在 gitignored 的 `.flower/trellis-control.json` 和 `.flower/trellis-detached/`；它们记录原始字节、文件 mode、所有权和关闭前后摘要。当前会话已经加载的上下文无法被命令撤回，因此 disable 或 enable 完成后都需要重启 AI 会话。
-
-```bash
-# 只读预演，显示将 detach 的全部入口
-flower-trellis disable --dry-run --json --target .
-
-# 真正关闭；修改过的独占受管文件默认会在写盘前阻断
-flower-trellis disable --target .
-
-# 查看 enabled / disabled / drifted / repair-required / not-initialized
-flower-trellis status --json --target .
-
-# 精确恢复关闭前现场，再运行当前版本的 update 和 Plugin replay
-flower-trellis enable --target .
-```
-
-共享 JSON 与 `AGENTS.md` 采用结构化恢复，关闭期间新增的无关用户配置会保留。无法安全拆分的修改默认冲突并保持零写入；`--force` 只处理恢复证据完整时的独占文件冲突、共享 JSON 恢复冲突或 drifted 重收敛，用户现场会先保存到 detached 恢复证据中。`repair-required` 表示控制状态或恢复材料已经不可信，disable/enable 即使带 `--force` 也会拒绝覆盖，必须先依据诊断修复证据。
-
-项目处于 disabled 时，`flower-trellis update`、`self-update` 的项目更新链，以及 `plugin add/update/remove/replay` 会临时恢复必要入口，完成写操作后再次 detach，并校验最终仍为 disabled；外部 Plugin 内容不会被当作 Trellis 入口删除。直接运行上游 `trellis update` 不经过这一控制面，可能重新生成入口，此时 `flower-trellis status` 会报告 `drifted`。`disable` 也不等同于 `uninstall`：历史数据和恢复能力会继续保留。
-
-## GPT 模型工作流提示
-
-Codex 的 SessionStart 在 `startup`、`clear`、`compact` 时，为事件输入中合法的 `gpt-…` 模型名称追加一份英文工作流提示，覆盖 GPT 5.x、6.x、版本后缀及未来型号。名称以小写 `gpt-` 开头，后接字母或数字，其余字符允许 ASCII 字母、数字、点、下划线和连字符。缺失模型、非法名称及非 GPT 模型保持原有上下文。普通用户轮次沿用原有注入频率。
-
-全部 GPT 模型共用工作流正文；Astra、Sol 和 Sol 6.1 保留既有标签，其他 GPT 型号使用 `trellis-gpt-workflow-hint`。提示用于辅助遵循技能、工作流、模板和证据陈述，效果仍需行为对照验证。会话内切换模型后，下次 SessionStart 重新判断当前模型。宿主指令及历史上下文继续按原有优先级生效。
-
-编码提示同时要求限制、兜底和超时具备需求、具体故障、资源或依赖依据；规模处理优先考虑流式、分批及进展判断，校验聚焦实际相关输入，错误与恢复保持清晰。验证同时覆盖正常场景完成及危险输入拒绝，身份、授权、资料完整性和单次执行保护按实际合同保留。注入与分发测试核对工程交付；生成代码的误拒绝和返工是否减少，需要独立的同题行为对照。
-
-默认开启 GPT 提示。在项目 `.trellis/config.yaml` 已有的 `codex` 配置下合并总开关，保留原有字段：
-
-```yaml
-codex:
-  gpt_workflow_hint: false
-```
-
-总开关为 `false` 时停止全部 GPT 模型后续新增提示。设置 `true` 或删除字段可恢复默认值。Astra、Sol 和 Sol 6.1 的既有独立开关继续生效：
-
-```yaml
-codex:
-  astra_workflow_hint: false
-  sol_workflow_hint: false
-  sol_6_1_workflow_hint: false
-```
-
-三个独立开关只控制对应的精确型号，其余 GPT 型号由总开关控制。总开关关闭时优先返回。配置值只接受布尔值或不区分大小写的 `true` / `false` 字符串。开关影响后续新增提示；做历史无干扰的对照时应使用新会话。Trellis 全局禁用、resume、非交互跳过及 `no-trellis` 沿用原有行为。
-
-## Flower Plugin
-
-Flower Plugin 是 flower-trellis 的标准运行时格式。GitHub 公共仓库可自动识别 Flower、Codex、Claude Code 与 Skill-only 包，并先规范化为标准 Flower package，再进入同一套来源解析、依赖锁定、能力校验、内容投影、事务写入和卸载所有权。外部 `skills/` 与 Claude legacy `commands/*.md` 可导入；hooks、agents、MCP、LSP、monitor、bin、settings、themes、output styles 和 apps 只展示兼容性诊断，不会执行。
-
-完整 `flower-trellis init` 会安装 Trellis,并默认声明和应用内置 `flower/skill-garden`。普通用户只需打开 Plugin 管理器:
+## 物理只读红队（`ft red-team`）与终端通道（`ft channel`）
 
 ```bash
-flower-trellis plugin
+# 写前设计红队（--hc 默认后台跑原版只读 TUI，传 --open 可自动开右侧分屏围观）
+ft red-team --mode design --file .trellis/tasks/01-demo/design.md "审查方案是否过度设计"
+
+# 写后 diff 红队（传 --headless 强制走零依赖流式管道）
+ft red-team --mode diff --headless "核查未提交改动与测试真实性"
+
+# 续接上一轮红队会话
+ft red-team --mode diff --resume last "已修复 P1 问题，请复审"
+
+# 通用持久终端协作（跨窗口查看与多轮通信）
+ft channel run --bg --name reviewer --provider codex --read-only "分析当前目录结构"
+ft channel ls
+ft channel read reviewer --lines 60
+ft channel send reviewer "再检查一下超时处理" --wait
+ft channel attach reviewer --observe   # 纯只读围观，Ctrl+\ 退出不杀后台
+ft channel kill reviewer
 ```
 
-交互管理器采用 `发现 / 已安装 / 来源 / 问题` 四个页签。Trellis 项目的 `发现` 页会展示 `flower/skill-garden` 内置入口，按 Enter 直接管理工作流强化与可选通用技能；原 `flower-trellis skill` 命令继续保留为高级兼容入口。`发现` 同时合并全部已启用来源的 Plugin，并保留来源标签和即时搜索；未登录 GitLab 来源会直接进入 Device Flow，GitHub 公共来源无需登录。`来源` 页的“新增来源”可选择 GitHub 公共仓库或 GitLab Marketplace；GitHub 会先在临时缓存中下载固定快照、检测格式、展示可导入与忽略组件，确认后才保存。ref 留空时使用仓库默认分支；出现多个格式入口时会要求选择，公开 GitHub 跨仓 Marketplace 条目和 `plugins/*` 多 Plugin 仓库也可识别。
+**`ft red-team` 确定性退出码（严格 Fail-Closed）**：
 
-可选通用技能包含 `aliyun-ops`，统一提供阿里云 DMS、SLS、MSE 与 ACK 查询和受控变更能力；ACK 支持通过短期 KubeConfig 直连（`--direct`）或经 Workbench 查询与受控变更 Kubernetes 资源（覆盖 `set-image`、`set-env`、`set-strategy`、`rollout-restart`、`scale`、排除 Secret 的单对象 `patch` 及三级显式单次授权边界，内置写命令均默认预览、显式 `--yes` 才执行，可通过 ENV 白名单限定命名空间与镜像仓库），DMS 支持 `inspect` 前置管控模式探测、`query` 纯只读查询、自由操作模式（`NONE_CONTROL`）实例 `exec` 预览确认直写以及受控实例（`COMMON`/`STABLE`）`order` 数据变更工单。通用技能需手动选择启用，不会复制用户私有 AK/SK 或 Workbench 配置。Codex 通用技能安装到 `.agents/skills`，Claude 安装到 `.claude/skills`；已有 `.codex` 或 `.agents` 时使用共享目标，已有 `.claude` 时使用 Claude 目标，三个目录都不存在时默认同时安装两份。空目录也可通过 Skill Garden 入口管理通用技能，无需初始化 Trellis。
+| 退出码 | 含义 |
+| --- | --- |
+| `0` | `VERDICT: PASS`（或带 `--allow-revise` 正常产出 `REVISE`） |
+| `2` | `VERDICT: REVISE`（存在必须修复的 P0/P1 问题） |
+| `3` | `--interactive` 已移交人工交互接管（不可作自动门禁通过） |
+| `10` | 双端 Provider 均不可用或鉴权失败（绝不静默跳过） |
+| `11` | 子进程崩溃 / 提前异常退出 |
+| `12` | 回复为空或缺失合法 `VERDICT`（自动追问 1 次后仍无效） |
+| `13` | 只读越界 / 工作区 SHA-256 指纹漂移拦截 |
+| `124` | `hard_timeout` 超过总时长预算 |
+| `125` | `stall_timeout` 长时间无新事件早退 |
 
-安装、更新和卸载都会先展示 dry-run、依赖、capability 和目标文件变化，确认后才写入项目。Plugin 作者使用的 `plugin init`、`plugin validate` 继续保留在高级命令中，不占用普通用户的管理器首页。
+---
 
-独立的 `plugin add` 只建立最小 Plugin Runtime,安装目标 Plugin 及其显式依赖,不会隐式安装 `skill-garden`,因此交互管理器也可以在没有 `.trellis/` 的普通项目中使用。
+## 可选插件生态（`ft plugin`）
 
-项目状态分为可提交期望与本机应用结果:
+`1.0` 默认零灌入任何语言专属或垂直场景工具，均按需通过 `ft plugin`（或 `ft skill`）管理。
 
-| 路径 | 边界 |
-|------|------|
-| `.flower/plugins.json` | 可提交;只记录用户直接声明的 Plugin |
-| `.flower/plugin-lock.json` | 可提交;记录固定版本、完整依赖图、来源与完整性摘要 |
-| `.flower/.gitignore` | 可提交;保护本机数据并放开共享记录 |
-| `.flower/state.json` | 本机;记录实际平台、生成路径、ownership 与 Patch provenance |
-| `.flower/settings.json` | 本机;保存个人更新偏好 |
-| `.flower/cache/`、`.flower/transactions/` | 本机;可清理缓存与事务恢复证据 |
+### 内置可选插件（随包提供，离线可用）
 
-安装或升级内置 Skill-Garden 时，已有根 `.gitignore` 会幂等维护 Flower 共享规则，允许正常提交上述声明、锁和局部忽略文件；重复升级不会重复添加。状态、个人设置和缓存仍被忽略，不会自动暂存或提交。根 `.gitignore` 不存在时不额外创建它。
+- **`flower/java-maven`**：大型/多模块 Maven 项目分层增量验证与只读证据复用（脚本投影至 `.flower/content/flower/java-maven/scripts/maven_verify.py`，不污染 `.trellis/scripts/`）。
+- **`flower/common-skills`**：原 6 个垂直工具（`aliyun-ops`、`craft-rpa`、`craft-slides`、`humanize-writing`、`open-idea`、`torrent-analyze`），也可通过 `ft skill` 按单个技能启停。
+- **`flower/flower-plugin-author`**：插件作者脚手架与清单规范指南。
 
-`rd-guide` 是随包预注册、默认启用但惰性访问的 GitLab Marketplace。它的 GitLab 地址、项目和 ref 随 Flower 包升级，用户配置只保存启用或停用偏好，避免旧的用户级完整副本静默遮蔽包内修复；需要其它地址或分支时应新增独立 source ID。打开管理器后，`发现` 页会在已有凭据时读取远程目录；未登录时只展示授权入口，不会尝试读取仓库内容。普通交互默认使用 Device Flow，PKCE 浏览器登录保留为来源详情中的高级选项。OAuth 只申请 `read_api read_repository`，Application Secret 和 token 都不会写入项目文件。
-
-GitHub 首版只支持 `github.com` 公共仓库和匿名 REST，不保存 PAT 或其它凭据。来源会固定确认后的格式入口；安装 lock 固定完整 commit 与 canonical digest，通过 Marketplace 发现时还会固定索引仓库和索引 commit。匿名 API 可能受每小时 60 次/IP 的主要限额影响，限流会显示为 GitHub 诊断，不会转成登录提示。
-
-能力分为 `standard`、`integration`、`system`:外部 Plugin 不能获得 `system`;`integration` 的首次 Patch 需要项目确认,批准摘要随锁文件冻结,版本、内容或权限变化后必须重新确认。所有 Patch 在统一 preflight 后进入事务 writer,任一 required operation 失败都应保持零写入。
-
-### 高级与自动化接口
-
-显式子命令主要供 CI、高级调试和不可交互环境使用。完整参数以 `flower-trellis plugin --help` 为准:
+### 插件命令面
 
 ```bash
-flower-trellis plugin list --json
-flower-trellis plugin add local/example --source plugins/example --platform codex
-flower-trellis plugin verify local/example --json
-flower-trellis plugin update local/example --dry-run --json
-flower-trellis plugin remove local/example --dry-run --json
-flower-trellis plugin source list --json
-flower-trellis plugin source add public-guides --type github --repo owner/repository --ref main --format auto --json
-flower-trellis plugin auth login rd-guide
-flower-trellis plugin search --source rd-guide --json
-flower-trellis plugin add rd-guide/example --platform codex --dry-run --json
-```
+# 查看项目已安装 Plugin、安装/更新/移除/校验
+flower-trellis plugin list --target .
+flower-trellis plugin add flower/java-maven --target .
+flower-trellis plugin update flower/java-maven --target .
+flower-trellis plugin remove flower/java-maven --target .
+flower-trellis plugin verify --target .
 
-维护 Plugin 或 Marketplace 时使用高级作者命令；这些命令复用 Runtime 的 manifest、完整性、依赖和 capability 真源:
+# 管理第三方来源、认证与检索（支持 GitHub / GitLab / 本地路径）
+flower-trellis plugin source list
+flower-trellis plugin source add <source-id> --type gitlab --host <host> --project <group/repo>
+flower-trellis plugin auth login <source-id>
+flower-trellis plugin search <keyword> --source <source-id>
 
-```bash
-flower-trellis plugin init --id rd-guide/example --name "示例规范" --profile standard --non-interactive
+# 插件作者脚手架与 CI 校验
+flower-trellis plugin init --id rd-guide/example --name "示例规范" --version 1.0.0 --profile standard --non-interactive
 flower-trellis plugin validate .flower-plugin --subject plugin --json
-flower-trellis plugin add flower/flower-plugin-author --platform codex --json
 ```
 
-旧 `.trellis/.flower-manifest.json` 在下一次增强安装或升级时完成一次迁移：保留必要的更新策略和缓存，写入现代记录后事务性删除旧文件，失败恢复。现代配置优先；显式 `--no-enhance` 不提前删除未经迁移的旧记录。普通 `flower-trellis update` 重放已锁定版本，只有显式 `plugin update` 才解析外部 Plugin 新版本。
+**外部插件安全边界**：
 
-### 升级备份保留
+- `plugin add` 支持自动识别 Flower、Codex、Claude Code 与 Skill-only 仓库格式，并在项目 `.flower/plugin-lock.json` 中记录精确版本与内容树 SHA-256 摘要，升级时保持 lock-first 可重放。
+- 对于第三方仓库中的 `hooks、agents、MCP` 等可执行扩展，当前版本只展示兼容性诊断，不会执行。
+- 独立的 `plugin add` 仅安装目标插件并写入 `.flower/plugin-lock.json`，不会隐式安装 `skill-garden` 或覆盖核心工作流模板。
 
-上游 `trellis update` 会在写入前创建 `.trellis/.backup-<timestamp>/` 完整快照。
-`flower-trellis update` 在 Trellis 更新、强化包叠加和本地配置恢复流程完成后，默认只保留最近 1 份：
+---
 
-- 只有名称严格符合时间戳格式的直接子目录会参与清理；`.trellis/.backup-flower/`、普通文件、
-  软链接和相似名称目录不会被删除。
-- 更新失败时不清理，并保留本轮上游已经创建的备份。
-- 本轮新建的备份始终受保护；若一次更新新建多份，可能临时超过默认保留数量。
-- `--dry-run` 只展示预计保留和删除的备份，不修改文件系统。
-- `--backup-retention 0` 可关闭本次自动清理；该设置只影响当前命令，不写入项目配置。
-- `self-update` 可通过 `--` 传入覆盖值，例如
-  `flower-trellis self-update --target . --yes -- --backup-retention 5`。
+## 匿名遥测说明
 
-### 自动版本检测
+默认启用轻量匿名安装与使用遥测：远程版本检查及 `init` / `update` / `self-update` / `plugin add` 完成后记录操作终态与耗时口径，并在 Claude Code / Codex 会话启动时通过 `ft hook telemetry` 记录 UTC 每日活动。帮助、预览（`--dry-run`）与交互菜单不计操作。
 
-运行 `init` / `update` 时,flower-trellis 会顺带检测**自身**在 npm 上是否有新版本:
+- **采集范围**：随机安装/事件 ID、观测时间、OS/架构、AI 平台、Flower 版本、操作结果与有限错误分类，以及可选的开发者名称（优先取 `.trellis/.developer`，其次 Git `user.name`，可为空）。
+- **严格不采集**：提示词、对话正文、session ID、错误原文、命令参数、外部插件 ID、Git 邮箱、MAC、主机名、系统用户名、项目路径或仓库地址。
+- **可控与退出**：事件落盘用户配置目录 `telemetry-v2/`，后台独立进程异步发送、绝不阻塞主命令；随时可通过 `ft telemetry status` 查看、`ft telemetry disable` 永久停用并清空待发队列，或设 `FLOWER_NO_TELEMETRY=1` 临时关闭且零落盘。
 
-- **缓存与轻量查询**:复用有效的远程检查缓存；需要联网时先读取版本标签，只有新版摘要需要时才补拉完整发布说明。两次读取共用 5s 网络预算（含响应体），失败不阻断安装/升级。
-- **稳定版安装**:只跟随 npm `latest` 通道;发现稳定新版时安装已确认的精确版本,并使用 `--prefer-online` 避免旧 metadata 缓存。
-- **beta 版安装**:版本号形如 `0.3.0-beta.1`,会同时检查 `beta` 与 `latest`;若 `latest` 已高于当前 beta,优先回归稳定版,否则安装已确认的精确 beta 版本。
-- **发现新版**(交互终端):提示并询问是否立即升级;同意则执行推荐的安装命令,成功后请按提示重新运行命令(升级后强化包随新版更新,可再跑一次 `ft update` 重新叠加)。
-- **非交互**(`-y` 或非 TTY):仅打印一行升级提示,不弹确认、不阻塞。
-- **跳过检测**:经 `npx` 运行(本就是最新版)、或显式 `--no-update-check` / `FLOWER_NO_UPDATE_CHECK=1` 时不检测。
+---
 
-### 更新耗时诊断
-
-更新慢时可用 `FLOWER_TIMING=1` 输出本地阶段耗时，定位版本检查、全局安装、全局 Trellis 同步、快照、上游更新、Plugin 重放或清理中的等待：
+## 开发与发布
 
 ```bash
-FLOWER_TIMING=1 ftl update
-FLOWER_TIMING=1 ftl self-update --target . --yes
+# 安装依赖（零原生 C++ 编译、零 postinstall）
+npm install
+
+# 运行完整测试套件（含 430+ JS 回归、MIT 许可证与零上游门禁、1.0 体积预算门禁）
+npm test
+
+# 单独运行门禁检查
+npm run check:licenses
+npm run check:budget
+
+# 本地试跑 CLI（勿直接对非预期目录写盘，推荐用临时目录）
+node bin/flower-trellis.js init -y --target /tmp/ft-demo
 ```
 
-PowerShell：
-
-```powershell
-$env:FLOWER_TIMING = "1"
-ftl update
-Remove-Item Env:FLOWER_TIMING
-```
-
-计时写入 stderr，默认关闭，不增加遥测，也不输出参数、项目路径或配置内容；`self-check --json` 的 stdout 仍是 JSON。父阶段包含子阶段，不能把它们相加：`update` 总计在完成菜单前结束，上游阶段可能包含冲突处理等待；`self-update` 流程总计还包含子进程交互等待。全局安装阶段包含 npm 下载、解包、原生模块准备和 postinstall，具体慢在哪里需结合 npm 输出判断。
-
-Flower 驱动的更新会跳过捆绑 Trellis 的独立 npm 新版提示查询；独立运行 `trellis` 仍按上游行为检查。标准全局安装通过实际包与启动器证据读取版本，无法证明归属时继续执行兼容探测。
-
-开发者可运行 `node scripts/benchmark-update.mjs <优化前提交>`：在临时项目中以 0/200/1000ms 受控延迟对比至少五轮检查，并运行完整 `update --dry-run` 对照。脚本不联网、不执行全局安装；结果用于比较该环境的阶段成本，不代表真实 npm 下载速度。
-
-### 启动更新检查
-
-运行 `flower-trellis init` / `flower-trellis update` 后,目标项目会安装轻量启动 hook:
-
-- Codex:向 `.codex/hooks.json` 的 `SessionStart` 追加 `.trellis/scripts/flower_update_hook.py`。
-- Claude Code:只向 `.claude/settings.json` 的 `SessionStart` `startup` matcher 追加该 hook,不挂 `clear` / `compact`。
-
-启动 hook 不会直接安装 npm 包，也不会直接改项目文件。它先检查本机 CLI；CLI 可用时继续调用：
+**发布流程**（本地把关 + GitHub Actions OIDC Trusted Publishing）：
 
 ```bash
-flower-trellis self-check --json --target .
-```
+# 预览版本与 CHANGELOG（零写盘）
+npm run release:dry
 
-团队成员克隆已提交升级文件的项目后，即使没装 Flower CLI，同一 Python hook 也会读取项目锁并注入 `<flower-cli-bootstrap>`。助手先展示锁定版本和 `npm install -g flower-trellis@<版本>`，成员确认后才安装，验证 CLI 后继续原请求。全局安装沿用现有的本机 Trellis 命令同步，不隐式升级项目内容。版本未知、缺少 Node/npm 或安装失败时会说明原因，不猜 latest、不自动提权、不循环安装。
+# 稳定版或 beta 预发布版定版、生成 CHANGELOG 与 package.json.flowerReleaseNotes 并打 tag
+npm run release
+npm run release -- --prerelease beta
 
-自动入口需要 Python 可用且 Codex/Claude 启用 hooks；其他平台可通过 `trellis-flower-update` 调用同一检测脚本的 `--bootstrap-only` 模式。成员拒绝安装后，本次对话不重复追问。
-
-发现可更新或项目已铺版本不一致时,向 AI 注入 `<flower-update>` 上下文。无更新、离线、关闭检查、npx 临时运行时默认不打扰;同一更新提示会按本机提示节流状态降噪。
-
-检查分两层:
-
-- **本地一致性检查**:每次启动都会比对当前安装的 `flower-trellis` / 捆绑 Trellis 版本与项目 `.flower/plugin-lock.json` / `.trellis/.flower-manifest.json` / `.trellis/.version`;不受 `intervalHours` 限制。
-- **远程版本探测**:访问 npm registry 读取 `flower-trellis` dist-tags;受 `intervalHours` 节流,带超时,失败静默。
-- **提示节流**:同一更新提示默认 24 小时内只注入一次;用户选择稍后时默认 7 天不再提示,选择跳过时同一版本不再提示。
-
-策略保存在 `.flower/settings.json` 的 `updateCheck`;运行缓存保存在 gitignored 的 `.flower/update-check.tmp`,避免 `lastCheckedAt` / `lastPromptedAt` 等字段反复污染 git。旧 `.trellis/.flower-manifest.json` 和 `.trellis/.flower-update-check.tmp` 只作为兼容 fallback 读取。
-
-settings 中只保留用户策略:
-
-```json
-{
-  "updateCheck": {
-    "enabled": true,
-    "policy": "ask",
-    "intervalHours": 8
-  }
-}
-```
-
-tmp 中保存本地运行缓存:
-
-```json
-{
-    "lastCheckedAt": "2026-07-07T00:00:00.000Z",
-    "lastRemote": { "latest": "0.4.2", "beta": null },
-    "lastReleaseNotes": null,
-    "lastStatus": "update_available",
-    "lastErrorCode": null,
-    "lastPromptedAt": "2026-07-07T00:05:00.000Z",
-    "lastPromptedKey": "update:latest:0.4.2",
-    "promptSuppressedUntil": null,
-    "promptSuppressedKey": null,
-    "promptSuppressionReason": null
-}
-```
-
-旧项目 manifest 的 `updateCheck` 在升级前仍可兼容读取；增强迁移成功后必要配置转入现代位置，旧 manifest 文件删除。
-
-`policy` 可选:
-
-| policy | 行为 |
-|--------|------|
-| `off` | 不做启动更新检查,也不联网 |
-| `notify` | 只注入提示和手动命令,AI 不主动询问或执行 |
-| `ask` | 默认值;AI 发现可更新后先询问用户 |
-| `auto` | 安全条件满足时 AI 可执行 `self-update`;dirty 工作区或活跃任务等情况会降级为 `ask` |
-
-管理策略:
-
-```bash
-flower-trellis update-check get --target .
-flower-trellis update-check set --policy auto --interval-hours 12 --target .
-flower-trellis update-check disable --target .  # 只设置 enabled=false,不改 policy
-flower-trellis update-check enable --target .   # 只设置 enabled=true,沿用原 policy
-flower-trellis update-check snooze --target .   # 延后当前提示,默认 7 天
-flower-trellis update-check snooze --days 3 --target .
-flower-trellis update-check skip --target .     # 跳过当前提示 key
-flower-trellis update-check reset --target .    # 清空提示节流状态
-```
-
-执行更新:
-
-```bash
-# 预览,不写入
-flower-trellis self-update --target . --dry-run
-
-# 执行:先升级全局 flower-trellis,再对项目执行完整 update
-flower-trellis self-update --target . --yes
-```
-
-批量更新集中目录和零散项目时，可重复组合 `--root` 与 `--target`，真实路径会去重：
-
-```bash
-flower-trellis update-all --root ~/projects --target /work/other-project --dry-run
-flower-trellis update-all --root ~/projects --target /work/other-project --yes
-```
-
-`--dry-run` 只读列出各项目预检结果，不安装 CLI，也不写项目或更新缓存；真实执行必须加 `--yes`。命令先检查每个项目的 Git clean 状态、活动任务和版本证据；脏工作区、活动任务及无法安全比较版本的项目会跳过并标明原因。远端版本无法确认时只追平到本机已安装版本。全局 Flower CLI 最多安装一次，随后按项目顺序执行完整 `update`；某项目失败仍继续后续项目。末尾汇总逐项结果，有跳过或失败时退出码为 `1`。命令不修改应用版本，也不自动提交或推送；更新后需按各 Git 仓库分别确认变更。
-
-项目重叠加阶段默认等价于 Trellis 交互里的 **Apply Overwrite to all**:
-
-```bash
-flower-trellis update --target . --no-update-check --force
-```
-
-如需改用其它上游冲突策略,在 `--` 后透传:
-
-```bash
-flower-trellis self-update --target . --yes -- --skip-all
-flower-trellis self-update --target . --yes -- --create-new
-```
-
-## 工作原理
-
-`init` 的执行流程:
-
-```
-flower banner → 平台多选菜单 → Trellis 原生交互(模板 / monorepo / 冲突)→ 叠加强化包 → 平台后处理
-```
-
-- **统一品牌头部**:Trellis 子进程在伪终端(`node-pty`)中运行,其原生的模板 / monorepo / 冲突等交互完整保留,但重复打印的启动 banner 被过滤,全程只呈现一个 flower banner。
-- **按平台铺设技能**:Claude 铺到 `.claude/skills`,Codex / Gemini 等铺到 `.agents/skills`;并做平台后处理:Codex 保留用户的 `multi_agent` / `multi_agent_v2` 配置,在保留上游 hooks 的基础上补全 `SessionStart`;Claude Code 只在 `startup` SessionStart 挂载启动更新检查。
-- **幂等执行**:0.6 Patch 使用受管 marker 原位升级，完整预检通过后只写 changed 文件；技能资产和现代 `.flower/state.json` 记录进入同一插件事务，通过路径 ownership 与摘要精确清理淘汰内容。0.5/old 继续使用兼容注入路径，旧 manifest 只用于迁移识别。
-- **结构化 Patch**:Trellis 0.6 的 workflow、skill、hook 与平台配置统一通过 `insert / replace / remove` 预检后应用；selector/baseline 或已知最终协议冲突时在写入前停止。
-- **上线事项账本**:强化包通过 Finish-Work Patch 在归档前智能识别 SQL、配置、批处理 / 部署脚本 / 数据修复、外部系统 / 依赖平台等上线事项,必要时写入任务 `release.md`;`trellis-release` 可在正式上线前核对任务文档、`release.md` 和 git 证据,生成 `YYYY-MM-DD-<release-slug>.md` 格式的版本 / 批次操作单。
-- **安全中止**:`Ctrl+C` 取消后不会继续叠加。
-
-Codex 的实际多 agent 版本由客户端配置、模型元数据与会话状态共同决定；`multi_agent_v2=false` 不能保证使用 v1。Flower 保留用户的版本设置，0.5/old 兼容入口也保留配置原文。`agents.max_depth` 仅限制 v1 的递归深度，v2 忽略该值；`codex.dispatch_mode:auto` 负责 Trellis 上下文准备，版本选择仍由 Codex 处理。
-
-## 强化包与更新
-
-强化包以**快照**形式打包在 `enhancements/`(由 `npm run sync` 从 skill-garden 同步),随 npm 发布。因此两者更新节奏不同:
-
-- **Trellis 本体**:`update` 实时升级(由 Trellis 自身拉取最新)。
-- **强化包**:使用当前安装版本内置的快照。要跟进 skill-garden 的迭代,需升级 flower-trellis 本身:
-
-  ```bash
-  npm i -g flower-trellis@latest && flower-trellis update
-  ```
-
-- **0.6 兼容门禁**:当前强化快照已登记 Trellis `0.6.14`。未登记的同一 `0.6.x` 会显示 `untested-upstream` 警告，并在完整 Patch/冲突检查通过后继续；`0.7+` / `1.x` 不会自动复用 0.6 baseline。遇到未支持的新版本时，先升级 flower-trellis，或使用 `--no-enhance` 只运行纯上游 Trellis。
-
-- **通用技能**:`flower-trellis update` 会用新版快照覆盖仓库中已经启用的 common skill,
-  未启用项不会自动安装;若某个已安装 common skill 已从新版快照移除,更新会精确删除其
-  `.agents/skills` / `.claude/skills` 或历史 `.codex/skills` 副本。安装或更新对应技能时，
-  旧 `.codex/skills` 会迁移到 `.agents/skills`，兼容旧技能名称；新副本写入成功后才清理旧目录。
-  新旧同名技能仍按随包快照替换，不合并自定义内容；停用会清理该技能的新旧精确目录。
-
-## 开发
-
-skill-garden 强化包源以 **git submodule** 形式挂在 `vendor/skill-garden`,克隆时需一并拉取:
-
-```bash
-# 首次克隆(连同 submodule)
-git clone --recurse-submodules https://github.com/SilentFlower/flower-trellis.git
-
-# 已普通克隆过、vendor/skill-garden 为空时补拉
-git submodule update --init --recursive
-```
-
-```bash
-npm install                                    # 安装依赖
-npm run sync                                   # 从 vendor/skill-garden 同步强化包快照到 enhancements/
-node bin/flower-trellis.js init -u you --target /tmp/test-project   # 本地试跑(勿在本仓库根直接 init)
-```
-
-> `npm run sync` 默认从 submodule `vendor/skill-garden` 读取;可用环境变量 `SKILL_GARDEN_DIR=/path/to/skill-garden` 覆盖到外部副本(旧布局逃生通道)。
-
-**更新强化包**(skill-garden 有新提交时,先动 pin 再重建快照):
-
-```bash
-cd vendor/skill-garden && git fetch && git checkout origin/main && cd ../..
-git add vendor/skill-garden            # 登记新的 submodule pin
-npm run sync                           # 重建 enhancements/ 快照(sourceCommit 跟随新 pin)
-git add enhancements && git commit -m "chore: 更新强化包快照到 <sha>"
-```
-
-> **维护约束**:`workflow.md` 的旧块清理依赖 `src/lib/workflow-inject.js` 中硬编码的 sentinel 名单。修改现有块的内容无需改动名单;但当 skill-garden **新增一种 workflow 块类型**(新的 `BEGIN/END` 名)时,必须同步更新该名单,否则旧块无法被清除。
-
-## 发布
-
-采用「本地把关 + CI 发布」的混合流程,版本更新内容以 `CHANGELOG.md`(由 Conventional Commits 自动生成)为唯一来源:
-
-```bash
-# 1) 本地:按约定式提交自动定版本号 + 写 CHANGELOG + 打 tag(不 push、不 publish)
-npm run release          # = check-snapshot(校验快照一致)+ commit-and-tag-version
-npm run release:dry      # 仅预览版本号与 CHANGELOG,不落盘
-
-# 2) 检查 CHANGELOG / package.json 版本 diff,确认无误后连 tag 一起推送
+# 核对 diff 后推送分支与 tag，触发 .github/workflows/release.yml 自动发布至 npm
 git push --follow-tags origin main
 ```
 
-### 稳定版发布
-
-推送 `vX.Y.Z` tag 后,GitHub Actions(`.github/workflows/release.yml`)自动完成:
-
-- **`npm publish`** —— 发布到 npm `latest` dist-tag,经 npm **OIDC Trusted Publishing** 发布,自动带 provenance 来源证明,**无需** `NPM_TOKEN`。
-- **`gh release create`** —— 创建 GitHub Release,notes 取自 `CHANGELOG.md` 对应版本段(与 CHANGELOG 同源)。
-
-### Beta 发布
-
-beta 版本必须使用 semver prerelease,例如 `0.3.0-beta.1`,并发布到 npm `beta` dist-tag:
-
-```bash
-# 方式一:让 commit-and-tag-version 生成下一个 beta 版本
-npm run release -- --prerelease beta
-
-# 方式二:明确指定 beta 版本
-npm run release -- --release-as 0.3.0-beta.1
-
-# 确认 diff 后推送发布分支与 tag
-git push --follow-tags origin <branch>
-```
-
-推送 `vX.Y.Z-beta.N` tag 后,同一个 GitHub Actions(`.github/workflows/release.yml`)会自动执行 `npm publish --tag beta`,并创建 GitHub prerelease。workflow 会根据 tag 是否包含 `-beta.` 选择 `latest` 或 `beta` 通道,避免 beta 误发到 `latest`。
-
-> **一次性前置**:首次发布前需在 [npmjs.com](https://www.npmjs.com) 的本包设置里配置 **Trusted Publisher**,绑定 `SilentFlower/flower-trellis` 仓库与唯一 workflow `release.yml`,否则 OIDC 发布会失败。
->
-> **发布前自检**:`npm run release` 会先跑 `scripts/check-snapshot.mjs`,确保 `enhancements/` 快照与 `vendor/skill-garden` 当前 pin 一致且已提交,杜绝发布陈旧快照。
-
-## 相关项目
-
-| 项目 | 作用 |
-|------|------|
-| [Trellis](https://docs.trytrellis.app/)(`@mindfoldhq/trellis`) | AI 编程工程框架本体,本包作为 wrapper 调用其 `init` / `update` / `uninstall` |
-| skill-garden | 强化包来源,提供 `old` / `0.5` / `0.6` 各变体 |
+---
 
 ## 许可证
 
