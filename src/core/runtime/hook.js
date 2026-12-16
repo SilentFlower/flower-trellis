@@ -12,6 +12,7 @@ import path from "node:path";
 import { readUpdateCheck } from "../../lib/manifest.js";
 import { queueTelemetryEvent } from "../../lib/telemetry-queue.js";
 import { flowerVersion } from "../../lib/versions.js";
+import { readActiveLoopSummary } from "../loop/index.js";
 import { getCurrentTask } from "./task.js";
 
 const VALID_TELEMETRY_PLATFORMS = new Set(["claude", "codex"]);
@@ -208,6 +209,13 @@ export function runSessionStartHook(options = {}) {
 
   const specStats = countSpecFiles(projectRoot);
   lines.push(`Specs: ${specStats.total} docs (${specStats.indexes} indexes) under .trellis/spec/. Run \`ft spec lint\` to audit.`);
+
+  const loopSummary = readActiveLoopSummary(projectRoot);
+  if (loopSummary) {
+    lines.push(
+      `Active loop: ${loopSummary.completed}/${loopSummary.total} completed; active=${loopSummary.currentTaskId || "none"}; run \`ft loop next\` to resume.`,
+    );
+  }
 
   const updateHint = readLocalUpdateHint(projectRoot);
   if (updateHint) lines.push(updateHint);

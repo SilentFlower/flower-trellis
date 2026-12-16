@@ -66,6 +66,7 @@ function printHelp() {
   ft spec lint [--json] [--strict]                      Spec 活规范确定性健康体检
   ft channel <create|spawn|send|wait|status|watch|...>  多 Agent 纯 Node 协作通道
   ft red-team [--mode design|diff]                      物理只读跨端技术红队审查
+  ft loop <start|next|status|red-team|commit|fail|stop> 极简显式 DAG 任务循环与本地提交
   ft mem <search|recent|note>                           跨会话记忆检索与决策记录
   ft plugin [add|update|remove|list|verify|...]         可选内置与外部 Plugin 管理
   ft skill [--target <dir>]                             交互管理内置可选垂直工具技能
@@ -103,6 +104,11 @@ async function main() {
   if (argv[0] === "red-team") {
     const { redTeam } = await import("./commands/red-team.js");
     await redTeam(argv.slice(1));
+    return;
+  }
+  if (argv[0] === "loop") {
+    const { loop } = await import("./commands/loop.js");
+    await loop(argv.slice(1));
     return;
   }
   if (argv[0] === "mem") {
