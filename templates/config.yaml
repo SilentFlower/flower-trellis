@@ -5,6 +5,8 @@
 session_auto_commit: false
 
 red_team:
+  # 默认优先在右侧分屏弹原版只读 TUI 并自动回收 VERDICT；无分屏环境自动降级为 headless（-p / codex exec）
+  transport: tui
   max_rounds: 2
   by_host:
     claude:

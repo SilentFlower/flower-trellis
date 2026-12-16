@@ -9,10 +9,17 @@
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { PKG_ROOT } from "../../lib/paths.js";
 import { assertOrdinaryProjectRoot, resolveSafeProjectPath } from "../sync/hash.js";
-import { SUPPORTED_PROVIDERS } from "./adapters.js";
+import {
+  buildInteractiveProviderInvocation,
+  detectInheritedHostModel,
+  resolveProviderExecutablePath,
+  SUPPORTED_PROVIDERS,
+} from "./adapters.js";
 import { isPidAlive, killProcessTree, registerParentCleanup } from "./process-tree.js";
 import {
   appendChannelEvent,
@@ -21,8 +28,10 @@ import {
   createChannelStore,
   deleteChannelStore,
   getChannelDir,
+  getChannelsRoot,
   listChannelStores,
   loadChannelMeta,
+  loadLastRedTeamSession,
   pruneChannelStores,
   readChannelAndRedTeamConfig,
   readChannelEvents,
@@ -33,6 +42,140 @@ import {
 import { captureWorkspaceFingerprint } from "./worker-host.mjs";
 
 const WORKER_HOST_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "worker-host.mjs");
+const CLI_ENTRY_SCRIPT = path.join(PKG_ROOT, "bin", "flower-trellis.js");
+
+/**
+ * 根据当前终端环境构造右侧分屏启动命令及失败降级新窗口规格（支持 tmux、原生 Windows Terminal 与 WSL2 + Windows Terminal）。
+ *
+ * 优先级策略：
+ * 1. 默认优先在原窗口分屏打开（tmux 带 `-t $TMUX_PANE` 锁原窗格，Windows Terminal 默认 `-w 0 split-pane`）；
+ * 2. 原窗口打不开/分屏失败时自动降级为新窗口（`tmux new-window` 或 `wt.exe -w new new-tab`）；
+ * 3. 可通过 `FLOWER_WT_WINDOW=new`（或窗口名）显式指定 Windows Terminal 目标窗口。
+ *
+ * @param {string} realRoot 项目根规范路径
+ * @param {string[]} cliArgs 传给 `flower-trellis` 的子命令参数列表
+ * @param {{env?:NodeJS.ProcessEnv,platform?:string,execPath?:string,cliEntry?:string,username?:string,title?:string}} [ctx] 运行时上下文
+ * @returns {{kind:"tmux"|"tmux-window"|"wt"|"wt-new"|"wt-wsl"|"wt-wsl-new",command:string,args:string[],windowsHide?:boolean,fallback?:{kind:string,command:string,args:string[],windowsHide?:boolean}|null}|null} 分屏命令规格；不支持时返回 null
+ */
+export function buildSplitPaneCommand(realRoot, cliArgs, ctx = {}) {
+  const env = ctx.env || process.env;
+  const platform = ctx.platform || process.platform;
+  const execPath = ctx.execPath || process.execPath;
+  const cliEntry = ctx.cliEntry || CLI_ENTRY_SCRIPT;
+  const title = ctx.title || "ft channel";
+  // 直接使用当前 node 与 CLI 绝对路径，避免新分屏未加载 nvm/PATH 或误命中旧版全局 ft。
+  if (env.TMUX) {
+    const splitArgs = ["split-window", "-h"];
+    if (env.TMUX_PANE) splitArgs.push("-t", env.TMUX_PANE);
+    splitArgs.push(execPath, cliEntry, ...cliArgs);
+    return {
+      kind: "tmux",
+      command: "tmux",
+      args: splitArgs,
+      fallback: {
+        kind: "tmux-window",
+        command: "tmux",
+        args: ["new-window", "-n", title, execPath, cliEntry, ...cliArgs],
+      },
+    };
+  }
+  if (platform === "win32" && env.WT_SESSION) {
+    const wtWindow = String(env.FLOWER_WT_WINDOW || "0").trim() || "0";
+    const targetCmd = [execPath, cliEntry, ...cliArgs];
+    const newWindowSpec = {
+      kind: "wt-new",
+      command: "wt.exe",
+      args: ["-w", "new", "new-tab", "--title", title, "--", ...targetCmd],
+      windowsHide: true,
+    };
+    if (wtWindow === "new" || wtWindow === "-1") {
+      return { ...newWindowSpec, fallback: null };
+    }
+    return {
+      kind: "wt",
+      command: "wt.exe",
+      // 使用 `--` 终止 wt.exe 自身选项解析，防止子命令参数被 wt.exe 吞掉。
+      args: ["-w", wtWindow, "split-pane", "--title", title, "--", ...targetCmd],
+      windowsHide: true,
+      fallback: newWindowSpec,
+    };
+  }
+  if (platform === "linux" && env.WT_SESSION && env.WSL_DISTRO_NAME) {
+    let username = ctx.username;
+    if (username === undefined) {
+      try {
+        username = os.userInfo().username;
+      } catch {
+        username = "";
+      }
+    }
+    const wslArgs = ["wsl.exe", "-d", env.WSL_DISTRO_NAME];
+    if (username) wslArgs.push("-u", username);
+    wslArgs.push("--cd", realRoot, "--", execPath, cliEntry, ...cliArgs);
+    const wtWindow = String(env.FLOWER_WT_WINDOW || "0").trim() || "0";
+    const newWindowSpec = {
+      kind: "wt-wsl-new",
+      command: "wt.exe",
+      args: ["-w", "new", "new-tab", "--title", title, "--", ...wslArgs],
+      windowsHide: true,
+    };
+    if (wtWindow === "new" || wtWindow === "-1") {
+      return { ...newWindowSpec, fallback: null };
+    }
+    return {
+      kind: "wt-wsl",
+      command: "wt.exe",
+      args: ["-w", wtWindow, "split-pane", "--title", title, "--", ...wslArgs],
+      windowsHide: true,
+      fallback: newWindowSpec,
+    };
+  }
+  return null;
+}
+
+/**
+ * 执行终端窗口启动命令：优先在原窗口分屏打开，失败时自动降级弹新窗口。
+ *
+ * @param {ReturnType<typeof buildSplitPaneCommand>} spec 分屏及降级规格
+ * @param {typeof spawnSync} [spawnImpl] 进程启动函数（测试可注入）
+ * @returns {{ok:boolean,kind:string|null}} 启动结果
+ */
+export function launchTerminalWindow(spec, spawnImpl = spawnSync) {
+  if (!spec) return { ok: false, kind: null };
+  const primary = spawnImpl(spec.command, spec.args, {
+    stdio: "ignore",
+    windowsHide: Boolean(spec.windowsHide),
+  });
+  if (primary && !primary.error && primary.status === 0) {
+    return { ok: true, kind: spec.kind };
+  }
+  // 可执行程序本身缺失时无需用同一命令重试降级分支。
+  if (primary?.error?.code === "ENOENT" && spec.fallback?.command === spec.command) {
+    return { ok: false, kind: null };
+  }
+  if (spec.fallback) {
+    const fb = spawnImpl(spec.fallback.command, spec.fallback.args, {
+      stdio: "ignore",
+      windowsHide: Boolean(spec.fallback.windowsHide),
+    });
+    if (fb && !fb.error && fb.status === 0) {
+      return { ok: true, kind: spec.fallback.kind };
+    }
+  }
+  return { ok: false, kind: null };
+}
+
+/**
+ * 构造 `ft channel watch --open-window` 分屏启动命令。
+ *
+ * @param {string} realRoot 项目根规范路径
+ * @param {string[]} watchArgs 传给 `flower-trellis` 的 watch 参数列表
+ * @param {{env?:NodeJS.ProcessEnv,platform?:string,execPath?:string,cliEntry?:string,username?:string}} [ctx] 运行时上下文
+ * @returns {ReturnType<typeof buildSplitPaneCommand>} 分屏命令规格；不支持时返回 null
+ */
+export function buildWatchWindowCommand(realRoot, watchArgs, ctx = {}) {
+  return buildSplitPaneCommand(realRoot, watchArgs, { ...ctx, title: "ft channel watch" });
+}
 
 function buildWorkerStatusSnapshot(realRoot, channelId, worker) {
   const runnerAlive = isPidAlive(worker.runnerPid);
@@ -185,6 +328,7 @@ export function spawnWorker(projectRoot, channelId, options) {
   const willRun = prompt.length > 0;
   const now = new Date().toISOString();
 
+  const resolvedModel = options.model ?? detectInheritedHostModel(provider, { env: options.env || process.env });
   const reserved = reserveWorkerSlot(
     realRoot,
     channelId,
@@ -192,7 +336,7 @@ export function spawnWorker(projectRoot, channelId, options) {
     {
       name: workerName,
       provider,
-      model: options.model || null,
+      model: resolvedModel || null,
       readOnly: Boolean(options.readOnly),
       runnerPid: willRun ? process.pid : null,
       providerPid: null,
@@ -367,32 +511,40 @@ export async function watchChannel(projectRoot, options = {}) {
     const watchArgs = ["channel", "watch", "--target", realRoot];
     if (options.followLatest) watchArgs.push("--follow-latest");
     else if (options.channelId) watchArgs.push(options.channelId);
+    if (options.verbose) watchArgs.push("--verbose");
 
-    if (process.env.TMUX) {
-      const res = spawnSync("tmux", ["split-window", "-h", "ft", ...watchArgs], { stdio: "ignore" });
-      if (res.status === 0) return { openedWindow: "tmux", observedChannels: [], eventCount: 0 };
-    } else if (process.platform === "win32" && process.env.WT_SESSION) {
-      const res = spawnSync("wt.exe", ["-w", "0", "split-pane", "ft", ...watchArgs], { stdio: "ignore", windowsHide: true });
-      if (res.status === 0) return { openedWindow: "wt", observedChannels: [], eventCount: 0 };
-    }
-    // 无 tmux / Windows Terminal 环境时静默降级为当前终端内联跟播。
+    const spec = buildWatchWindowCommand(realRoot, watchArgs);
+    const launched = launchTerminalWindow(spec);
+    if (launched.ok) return { openedWindow: launched.kind, observedChannels: [], eventCount: 0 };
+    // 无 tmux / Windows Terminal（含 WSL2）环境或拉起失败时静默降级为当前终端内联跟播。
   }
+
+  options.onStart?.({ realRoot, channelId: options.channelId || null, followLatest: Boolean(options.followLatest) });
 
   const pollMs = options.pollMs ?? 100;
   const deadline = options.maxDurationMs ? (Date.now() + options.maxDurationMs) : Infinity;
   const cursorByChannel = new Map();
   const observedChannels = new Set();
   let activeId = options.channelId || null;
+  let announcedId = null;
   let eventCount = 0;
+  let lastTickMs = 0;
 
   while (Date.now() < deadline && !options.signal?.aborted) {
+    let switchedMeta = null;
     if (options.followLatest || !activeId) {
       const latest = listChannelStores(realRoot)[0];
       if (latest && latest.id !== activeId) {
         activeId = latest.id;
+        switchedMeta = latest;
       }
     }
     if (activeId) {
+      if (activeId !== announcedId) {
+        announcedId = activeId;
+        const meta = switchedMeta || loadChannelMeta(realRoot, activeId);
+        options.onChannelSwitch?.({ channelId: activeId, createdAt: meta?.createdAt || null });
+      }
       observedChannels.add(activeId);
       const afterLine = cursorByChannel.get(activeId) || 0;
       const { events, totalLines } = readChannelEvents(realRoot, activeId, { afterLine });
@@ -401,11 +553,20 @@ export async function watchChannel(projectRoot, options = {}) {
         eventCount += 1;
         options.onEvent?.(ev);
       }
+      const nowMs = Date.now();
+      const tickDue = Boolean(options.onTick) && (nowMs - lastTickMs) >= 180;
+      const meta = (options.stopWhenIdle || tickDue) ? loadChannelMeta(realRoot, activeId) : null;
+      if (tickDue) {
+        lastTickMs = nowMs;
+        options.onTick({ channelId: activeId, meta });
+      }
       if (options.stopWhenIdle) {
-        const meta = loadChannelMeta(realRoot, activeId);
         const workers = Object.values(meta?.workers || {});
         if (workers.length > 0 && workers.every((w) => w.state !== "running")) break;
       }
+    } else if (options.onTick && (Date.now() - lastTickMs) >= 180) {
+      lastTickMs = Date.now();
+      options.onTick({ channelId: null, meta: null });
     }
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
@@ -553,4 +714,262 @@ export function listChannels(projectRoot) {
  */
 export function pruneChannels(projectRoot, options = {}) {
   return pruneChannelStores(projectRoot, options);
+}
+
+function buildInteractiveChildEnv(baseEnv, extraPathDirs = []) {
+  const env = { ...baseEnv };
+  // 清理外层 Claude Code 宿主标记，防止在子分屏启动独立原版 claude TUI 时触发嵌套拦截。
+  delete env.CLAUDECODE;
+  delete env.CLAUDE_CODE_ENTRYPOINT;
+  const pathKey = process.platform === "win32" && !("PATH" in env) && "Path" in env ? "Path" : "PATH";
+  const currentEntries = String(env[pathKey] || "").split(path.delimiter).filter(Boolean);
+  const merged = [];
+  for (const dir of [...extraPathDirs, ...currentEntries]) {
+    if (dir && !merged.includes(dir)) merged.push(dir);
+  }
+  if (merged.length > 0) env[pathKey] = merged.join(path.delimiter);
+  return env;
+}
+
+function buildInteractiveLaunchContext(spec, baseEnv = process.env) {
+  const extraDirs = [path.dirname(process.execPath), ...(spec.extraPathDirs || [])];
+  const childEnv = buildInteractiveChildEnv(baseEnv, extraDirs);
+  if (spec.binaryPath) {
+    if (spec.provider === "codex") childEnv.FLOWER_CHANNEL_CODEX_BIN = spec.binaryPath;
+    if (spec.provider === "claude") childEnv.FLOWER_CHANNEL_CLAUDE_BIN = spec.binaryPath;
+  }
+  const invocation = buildInteractiveProviderInvocation({
+    provider: spec.provider,
+    cwd: spec.cwd,
+    readOnly: Boolean(spec.readOnly),
+    model: spec.model || null,
+    sessionId: spec.sessionId || null,
+    resumeSessionId: spec.resumeSessionId || null,
+    prompt: spec.prompt || "",
+    env: childEnv,
+  });
+  return { childEnv, invocation };
+}
+
+function runInteractiveSpecInline(spec, baseEnv = process.env) {
+  const { childEnv, invocation } = buildInteractiveLaunchContext(spec, baseEnv);
+  const res = spawnSync(invocation.command, invocation.args, {
+    cwd: spec.cwd,
+    env: childEnv,
+    stdio: "inherit",
+  });
+  if (res.error) throw res.error;
+  return { exitCode: res.status ?? (res.signal ? 130 : 1) };
+}
+
+function writeTuiStatusSafe(statusFile, payload) {
+  if (!statusFile) return;
+  try {
+    fs.writeFileSync(statusFile, `${JSON.stringify(payload)}\n`, "utf8");
+  } catch {
+    // 状态文件仅用于父进程提前感知窗格关闭，写失败不阻断 TUI 运行。
+  }
+}
+
+/**
+ * 读取并销毁临时 TUI 启动描述文件，在当前终端 TTY 中原地启动原版 `codex` / `claude` TUI，
+ * 若存在 `statusFile` 则同步记录子进程存活与退出状态供主进程感知。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {string} launchFile 位于 `.trellis/.runtime/channels/.tui-launch-*.json` 的启动文件
+ * @returns {Promise<{exitCode:number,provider:string}>} 子进程退出码
+ */
+export async function execTuiLaunchFile(projectRoot, launchFile) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  const channelsRoot = path.resolve(getChannelsRoot(realRoot));
+  const resolved = path.resolve(launchFile);
+  const baseName = path.basename(resolved);
+  // 严格限定仅读取/清理频道运行态目录下的 .tui-launch-*.json，防止误删任意文件。
+  if (path.dirname(resolved) !== channelsRoot || !/^\.tui-launch-[a-f0-9]+\.json$/.test(baseName)) {
+    throw new Error(`非法 TUI 启动文件路径:${launchFile}`);
+  }
+  const spec = JSON.parse(fs.readFileSync(resolved, "utf8"));
+  try {
+    fs.rmSync(resolved, { force: true });
+  } catch {
+    // 清理失败不影响原版 TUI 启动。
+  }
+
+  // 限定 statusFile 同样位于运行态目录内，避免异常路径写入项目文件。
+  let safeStatusFile = null;
+  if (typeof spec.statusFile === "string" && spec.statusFile) {
+    const resolvedStatus = path.resolve(spec.statusFile);
+    if (path.dirname(resolvedStatus) === channelsRoot && /^\.tui-status-[a-f0-9]+\.json$/.test(path.basename(resolvedStatus))) {
+      safeStatusFile = resolvedStatus;
+    }
+  }
+
+  const { childEnv, invocation } = buildInteractiveLaunchContext(spec, process.env);
+  const exitCode = await new Promise((resolve, reject) => {
+    const child = spawn(invocation.command, invocation.args, {
+      cwd: spec.cwd,
+      env: childEnv,
+      stdio: "inherit",
+    });
+    writeTuiStatusSafe(safeStatusFile, { pid: child.pid || null, state: "running", provider: spec.provider });
+    child.on("error", (err) => {
+      writeTuiStatusSafe(safeStatusFile, { pid: null, state: "exited", exitCode: 1, error: err.message });
+      reject(err);
+    });
+    child.on("close", (code, signal) => {
+      const finalCode = code ?? (signal ? 130 : 1);
+      writeTuiStatusSafe(safeStatusFile, { pid: null, state: "exited", exitCode: finalCode });
+      resolve(finalCode);
+    });
+  });
+
+  return { exitCode, provider: spec.provider };
+}
+
+/**
+ * 打开原版交互式 `codex` / `claude` TUI 供人类直接接管（默认优先右侧分屏，不支持分屏或 `--inline` 时原地启动）。
+ *
+ * 支持两种模式：
+ * 1. 新开会话：`--provider codex|claude` + 可选 `--model` / `--read-only` / `--resume` / `--file` / prompt；
+ * 2. 接管频道：`channelId`（+ 可选 `worker`）自动继承频道内该 worker 的 provider、model、readOnly 与 sessionId。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {{channelId?:string|null,worker?:string|null,last?:boolean,provider?:string|null,model?:string|null,readOnly?:boolean,sessionId?:string|null,resumeSessionId?:string|null,statusFile?:string|null,fallbackToInline?:boolean,prompt?:string,files?:string[],jsonlFiles?:string[],inline?:boolean,env?:NodeJS.ProcessEnv}} [options] 启动选项
+ * @returns {{openedWindow:"tmux"|"tmux-window"|"wt"|"wt-new"|"wt-wsl"|"wt-wsl-new"|null,inline:boolean,exitCode:number,provider:string,model:string|null,readOnly:boolean,resumeSessionId:string|null}} 启动结果
+ */
+export function openInteractiveAgent(projectRoot, options = {}) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  const env = options.env || process.env;
+  let provider = options.provider || null;
+  let model = options.model ?? null;
+  let readOnly = options.readOnly;
+  let resumeSessionId = options.resumeSessionId || null;
+
+  if (options.last && !options.channelId) {
+    // 优先接管最近一次红队会话（即便其临时频道已清理），其次回退最近频道里的 worker。
+    const lastRt = loadLastRedTeamSession(realRoot);
+    if (lastRt) {
+      provider = provider || lastRt.provider;
+      if (model === null) model = lastRt.model || null;
+      if (readOnly === undefined) readOnly = true;
+      if (!resumeSessionId) resumeSessionId = lastRt.sessionId;
+    } else {
+      const latestChannel = listChannelStores(realRoot)[0];
+      const latestWorker = Object.values(latestChannel?.workers || {}).find((w) => w.sessionId)
+        || Object.values(latestChannel?.workers || {})[0];
+      if (!latestWorker) {
+        throw new Error("暂无可接管的最近会话（请先运行 ft red-team 或 ft channel spawn）");
+      }
+      provider = provider || latestWorker.provider;
+      if (model === null) model = latestWorker.model || null;
+      if (readOnly === undefined) readOnly = Boolean(latestWorker.readOnly);
+      if (!resumeSessionId) resumeSessionId = latestWorker.sessionId || null;
+    }
+  }
+
+  if (options.channelId) {
+    assertValidChannelId(options.channelId);
+    const meta = loadChannelMeta(realRoot, options.channelId);
+    if (!meta) throw new Error(`频道不存在:${options.channelId}`);
+    const workerMap = meta.workers || {};
+    let targetWorker = null;
+    if (options.worker) {
+      targetWorker = workerMap[assertValidWorkerName(options.worker)] || null;
+      if (!targetWorker) throw new Error(`频道 ${options.channelId} 中不存在 worker:${options.worker}`);
+    } else {
+      const workers = Object.values(workerMap);
+      if (workers.length === 0) throw new Error(`频道 ${options.channelId} 尚无 worker 可接管`);
+      targetWorker = workers[0];
+    }
+    provider = provider || targetWorker.provider;
+    if (model === null) model = targetWorker.model || null;
+    if (readOnly === undefined) readOnly = Boolean(targetWorker.readOnly);
+    if (!resumeSessionId) resumeSessionId = targetWorker.sessionId || null;
+  }
+
+  if (!provider || !SUPPORTED_PROVIDERS.includes(provider)) {
+    throw new Error(`请通过 --provider <codex|claude> 或传入已有 <channelId> 指定要打开的交互终端`);
+  }
+  const binaryPath = resolveProviderExecutablePath(provider, env);
+  if (!binaryPath) {
+    throw new Error(`未找到可用的 ${provider} CLI，请确认已安装并在 PATH 中`);
+  }
+  if (model === null) {
+    model = detectInheritedHostModel(provider, { env });
+  }
+
+  const prompt = assembleWorkerPrompt(realRoot, options);
+  const extraPathDirs = [path.dirname(process.execPath)];
+  if (path.isAbsolute(binaryPath)) extraPathDirs.push(path.dirname(binaryPath));
+
+  const spec = {
+    provider,
+    cwd: realRoot,
+    readOnly: Boolean(readOnly),
+    model,
+    sessionId: options.sessionId || null,
+    resumeSessionId,
+    statusFile: options.statusFile || null,
+    prompt,
+    binaryPath,
+    extraPathDirs: [...new Set(extraPathDirs)],
+  };
+
+  if (!options.inline) {
+    const channelsRoot = getChannelsRoot(realRoot);
+    fs.mkdirSync(channelsRoot, { recursive: true });
+    const launchFile = path.join(channelsRoot, `.tui-launch-${crypto.randomBytes(6).toString("hex")}.json`);
+    const title = `ft ${provider}${spec.readOnly ? " [RO]" : ""}${resumeSessionId ? " (resume)" : ""}`;
+    const splitSpec = buildSplitPaneCommand(
+      realRoot,
+      ["channel", "open", "--target", realRoot, "--launch-file", launchFile],
+      { env, title },
+    );
+    if (splitSpec) {
+      // 通过临时 JSON 承载多行 prompt 与参数，彻底规避 Windows Terminal / WSL 命令行转义与长度截断。
+      fs.writeFileSync(launchFile, JSON.stringify(spec), { encoding: "utf8", mode: 0o600 });
+      const launched = launchTerminalWindow(splitSpec);
+      if (launched.ok) {
+        return {
+          openedWindow: launched.kind,
+          inline: false,
+          exitCode: 0,
+          provider,
+          model,
+          readOnly: spec.readOnly,
+          resumeSessionId,
+        };
+      }
+      try {
+        fs.rmSync(launchFile, { force: true });
+      } catch {
+        // 清理失败不影响后续降级。
+      }
+    }
+    if (options.fallbackToInline === false) {
+      return {
+        openedWindow: null,
+        inline: false,
+        exitCode: 1,
+        provider,
+        model,
+        readOnly: spec.readOnly,
+        resumeSessionId,
+      };
+    }
+    if (!process.stdin.isTTY) {
+      throw new Error("当前环境不支持分屏且标准输入非交互 TTY，无法启动原版交互 TUI（请改用默认流式模式或在终端中传 --inline）");
+    }
+  }
+
+  const inlineRes = runInteractiveSpecInline(spec, env);
+  return {
+    openedWindow: null,
+    inline: true,
+    exitCode: inlineRes.exitCode,
+    provider,
+    model,
+    readOnly: spec.readOnly,
+    resumeSessionId,
+  };
 }

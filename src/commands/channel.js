@@ -5,11 +5,13 @@ import fs from "node:fs";
 import { hasHelpFlag } from "../lib/cli-args.js";
 import {
   createChannel,
+  execTuiLaunchFile,
   getChannelStatus,
   interruptWorker,
   killChannel,
   listChannels,
   listMessages,
+  openInteractiveAgent,
   pruneChannels,
   readWorkerLogs,
   sendToWorker,
@@ -17,6 +19,9 @@ import {
   waitChannel,
   watchChannel,
 } from "../core/channel/runner.js";
+import { loadChannelMeta } from "../core/channel/store.js";
+import { assertOrdinaryProjectRoot } from "../core/sync/hash.js";
+import { createWatchRenderer, summarizeToolAction } from "../core/channel/watch-renderer.js";
 
 function printChannelHelp(output = console) {
   output.log(`flower-trellis channel — 纯 Node.js 多 Agent 协作通道（零 node-pty）
@@ -28,7 +33,10 @@ function printChannelHelp(output = console) {
   ft channel send <id> <worker> [--file <path>...] [--jsonl <path>...] [--resume <sid>] [--wait] [<prompt>]
   ft channel wait <id> [--worker <w>] [--stream] [--heartbeat <sec>] [--json]
   ft channel status <id> [--json]
-  ft channel watch [<id>] [--follow-latest] [--open-window]
+  ft channel watch [<id>] [--follow-latest] [--open-window] [--verbose]
+  ft channel open [<id> [<worker>]] [--last] [--provider <codex|claude>] [--model <m>]
+                        [--read-only | --writable] [--resume <sid>]
+                        [--file <path>...] [--jsonl <path>...] [--inline] [<prompt>]
   ft channel messages <id> [--worker <w>] [--json]
   ft channel logs <id> <worker> [--lines <n>]
   ft channel interrupt <id> [<worker>] [--json]
@@ -49,6 +57,7 @@ function parseChannelArgs(argv) {
     worker: null,
     model: null,
     readOnly: false,
+    readOnlyExplicit: undefined,
     resume: null,
     files: [],
     jsonlFiles: [],
@@ -57,6 +66,10 @@ function parseChannelArgs(argv) {
     heartbeatSec: 0,
     followLatest: false,
     openWindow: false,
+    last: false,
+    inline: false,
+    launchFile: null,
+    verbose: false,
     lines: 100,
     all: false,
     force: false,
@@ -80,8 +93,13 @@ function parseChannelArgs(argv) {
     else if (arg === "--name") opts.name = argv[++i];
     else if (arg === "--worker") opts.worker = argv[++i];
     else if (arg === "--model") opts.model = argv[++i];
-    else if (arg === "--read-only") opts.readOnly = true;
-    else if (arg === "--resume") opts.resume = argv[++i];
+    else if (arg === "--read-only") {
+      opts.readOnly = true;
+      opts.readOnlyExplicit = true;
+    } else if (arg === "--writable") {
+      opts.readOnly = false;
+      opts.readOnlyExplicit = false;
+    } else if (arg === "--resume") opts.resume = argv[++i];
     else if (arg === "--file") opts.files.push(argv[++i]);
     else if (arg === "--jsonl") opts.jsonlFiles.push(argv[++i]);
     else if (arg === "--wait") opts.wait = true;
@@ -89,6 +107,10 @@ function parseChannelArgs(argv) {
     else if (arg === "--heartbeat") opts.heartbeatSec = Number(argv[++i]);
     else if (arg === "--follow-latest") opts.followLatest = true;
     else if (arg === "--open-window") opts.openWindow = true;
+    else if (arg === "--last") opts.last = true;
+    else if (arg === "--inline") opts.inline = true;
+    else if (arg === "--launch-file") opts.launchFile = argv[++i];
+    else if (arg === "--verbose" || arg === "-v") opts.verbose = true;
     else if (arg === "--lines") opts.lines = Number(argv[++i]);
     else if (arg === "--all") opts.all = true;
     else if (arg === "--force") opts.force = true;
@@ -112,9 +134,12 @@ function readOptionalStdinText() {
   }
 }
 
-function formatEventLine(ev) {
+function formatEventLine(ev, projectRoot = "") {
   if (ev.type === "worker_start") return `[${ev.worker}] start (${ev.provider}${ev.readOnly ? ", read-only" : ""})`;
-  if (ev.type === "tool_use") return `[${ev.worker}] tool: ${ev.tool}${ev.detail ? ` (${ev.detail})` : ""}`;
+  if (ev.type === "tool_use") {
+    const info = summarizeToolAction(ev.tool, ev.detail, { projectRoot, maxLen: 88 });
+    return `[${ev.worker}] ${info.icon} ${info.label}: ${info.summary}`;
+  }
   if (ev.type === "turn_done") return `[${ev.worker}] done (${ev.chars} chars, session=${ev.sessionId || "-"})`;
   if (ev.type === "error") return `[${ev.worker}] error: ${ev.error}`;
   if (ev.type === "interrupted") return `[${ev.worker}] interrupted`;
@@ -173,7 +198,7 @@ export async function channel(argv = []) {
           worker: worker.name,
           killOnParentExit: true,
           heartbeatMs: opts.heartbeatSec > 0 ? opts.heartbeatSec * 1000 : 0,
-          onEvent: opts.stream && !opts.json ? (ev) => { const line = formatEventLine(ev); if (line) console.error(line); } : undefined,
+          onEvent: opts.stream && !opts.json ? (ev) => { const line = formatEventLine(ev, opts.target); if (line) console.error(line); } : undefined,
         });
         if (opts.json) console.log(JSON.stringify(waited, null, 2));
         else console.log(waited.workers[0]?.lastOutput || "");
@@ -202,7 +227,7 @@ export async function channel(argv = []) {
           worker: workerName,
           killOnParentExit: true,
           heartbeatMs: opts.heartbeatSec > 0 ? opts.heartbeatSec * 1000 : 0,
-          onEvent: opts.stream && !opts.json ? (ev) => { const line = formatEventLine(ev); if (line) console.error(line); } : undefined,
+          onEvent: opts.stream && !opts.json ? (ev) => { const line = formatEventLine(ev, opts.target); if (line) console.error(line); } : undefined,
         });
         if (opts.json) console.log(JSON.stringify(waited, null, 2));
         else console.log(waited.workers[0]?.lastOutput || "");
@@ -252,16 +277,97 @@ export async function channel(argv = []) {
 
     if (sub === "watch") {
       const [channelId] = opts.positionals;
-      const res = await watchChannel(opts.target, {
-        channelId: channelId || undefined,
-        followLatest: opts.followLatest,
-        openWindow: opts.openWindow,
-        onEvent: (ev) => {
-          const line = formatEventLine(ev);
-          if (line) console.log(line);
-        },
+      const renderer = createWatchRenderer({
+        projectRoot: opts.target,
+        verbose: opts.verbose,
       });
-      if (res.openedWindow) console.log(`已在 ${res.openedWindow} 分屏打开频道观察台`);
+      const onSignal = () => {
+        renderer.dispose();
+        process.exit(0);
+      };
+      process.on("SIGINT", onSignal);
+      process.on("SIGTERM", onSignal);
+      try {
+        const res = await watchChannel(opts.target, {
+          channelId: channelId || undefined,
+          followLatest: opts.followLatest,
+          openWindow: opts.openWindow,
+          verbose: opts.verbose,
+          onStart: (info) => renderer.onStart(info),
+          onChannelSwitch: (info) => renderer.onChannelSwitch(info),
+          onEvent: (ev) => renderer.onEvent(ev),
+          onTick: (info) => renderer.onTick(info),
+        });
+        if (res.openedWindow) {
+          const place = /(?:new|window)$/.test(res.openedWindow) ? "新窗口" : "分屏";
+          console.log(`已在 ${res.openedWindow} ${place}打开频道观察台`);
+        }
+      } finally {
+        process.off("SIGINT", onSignal);
+        process.off("SIGTERM", onSignal);
+        renderer.dispose();
+      }
+      return;
+    }
+
+    if (sub === "open") {
+      if (opts.launchFile) {
+        const res = await execTuiLaunchFile(opts.target, opts.launchFile);
+        process.exitCode = res.exitCode;
+        return;
+      }
+
+      let channelId = null;
+      let workerName = opts.worker || null;
+      let promptParts = opts.positionals;
+
+      if (!opts.last && opts.positionals.length > 0) {
+        const realRoot = assertOrdinaryProjectRoot(opts.target);
+        const firstArg = opts.positionals[0];
+        let matchedMeta = null;
+        try {
+          matchedMeta = loadChannelMeta(realRoot, firstArg);
+        } catch {
+          matchedMeta = null;
+        }
+        // 未指定 --provider，或首参明确命中已有频道 ID 时，均按接管频道处理（支持 `--provider` 覆写）。
+        if (!opts.provider || matchedMeta) {
+          channelId = firstArg;
+          promptParts = opts.positionals.slice(1);
+          if (!workerName && promptParts.length > 0 && matchedMeta?.workers) {
+            if (Object.prototype.hasOwnProperty.call(matchedMeta.workers, promptParts[0])) {
+              workerName = promptParts[0];
+              promptParts = promptParts.slice(1);
+            }
+          }
+        }
+      }
+
+      const prompt = promptParts.join(" ").trim() || readOptionalStdinText();
+      const res = openInteractiveAgent(opts.target, {
+        channelId,
+        worker: workerName,
+        last: opts.last,
+        provider: opts.provider,
+        model: opts.model,
+        readOnly: opts.readOnlyExplicit,
+        resumeSessionId: opts.resume,
+        prompt,
+        files: opts.files,
+        jsonlFiles: opts.jsonlFiles,
+        inline: opts.inline,
+      });
+
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (res.openedWindow) {
+        const modelTag = res.model ? ` (${res.model})` : "";
+        const modeTag = res.readOnly ? " [只读]" : "";
+        const resumeTag = res.resumeSessionId ? ` (resume ${String(res.resumeSessionId).slice(0, 8)})` : "";
+        const place = /(?:new|window)$/.test(res.openedWindow) ? "新窗口" : "分屏";
+        console.log(`已在 ${res.openedWindow} ${place}打开原版 ${res.provider}${modelTag}${modeTag}${resumeTag} 交互终端`);
+      }
+      process.exitCode = res.exitCode;
       return;
     }
 

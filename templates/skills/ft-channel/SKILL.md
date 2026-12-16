@@ -26,8 +26,10 @@ ft channel status "$CH" --json
 ft channel wait "$CH" --heartbeat 30 --json
 ft channel interrupt "$CH" worker1
 
-# 5. 人类独立分屏跟播（关窗不影响后台执行）
+# 5. 人类独立分屏跟播（关窗不影响后台执行）或右侧弹原版交互 TUI 人工接管
 ft channel watch --follow-latest --open-window
+ft channel open --last --writable "接管最近一次红队并直接修复"
+ft channel open --provider codex --resume <session-id> "继续排查"
 
 # 6. 清理回收（释放进程树与临时频道）
 ft channel kill "$CH"

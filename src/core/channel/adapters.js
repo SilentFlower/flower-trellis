@@ -51,6 +51,20 @@ function findExecutableInPath(bin, env = process.env) {
 }
 
 /**
+ * 解析指定 Provider 在 PATH 中的实际可执行路径（用于在新分屏环境中补齐 PATH 并定位二进制）。
+ *
+ * @param {"codex"|"claude"} provider Provider 名称
+ * @param {NodeJS.ProcessEnv} [env] 环境变量
+ * @returns {string|null} 命中的可执行文件路径，未找到返回 null
+ */
+export function resolveProviderExecutablePath(provider, env = process.env) {
+  if (!SUPPORTED_PROVIDERS.includes(provider)) return null;
+  if (env[`FLOWER_CHANNEL_DISABLE_${provider.toUpperCase()}`] === "1") return null;
+  const bin = resolveProviderBinary(provider, env);
+  return findExecutableInPath(bin, env);
+}
+
+/**
  * 探测指定 Provider 在当前环境是否可用。
  *
  * @param {"codex"|"claude"} provider Provider 名称
@@ -58,10 +72,155 @@ function findExecutableInPath(bin, env = process.env) {
  * @returns {boolean} 是否可用
  */
 export function probeProviderAvailability(provider, env = process.env) {
-  if (!SUPPORTED_PROVIDERS.includes(provider)) return false;
-  if (env[`FLOWER_CHANNEL_DISABLE_${provider.toUpperCase()}`] === "1") return false;
-  const bin = resolveProviderBinary(provider, env);
-  return Boolean(findExecutableInPath(bin, env));
+  return Boolean(resolveProviderExecutablePath(provider, env));
+}
+
+function matchesProviderCommand(provider, argv) {
+  if (!Array.isArray(argv) || argv.length === 0) return false;
+  const base0 = path.basename(String(argv[0] || "")).toLowerCase();
+  const base1 = path.basename(String(argv[1] || "")).toLowerCase();
+  if (provider === "claude") {
+    return /^claude(?:\.(?:exe|cmd|bat))?$/.test(base0)
+      || ((base0 === "node" || base0 === "bun") && /claude/i.test(String(argv[1] || "")))
+      || /^claude(?:\.(?:exe|cmd|bat))?$/.test(base1);
+  }
+  if (provider === "codex") {
+    return /^codex(?:\.(?:exe|cmd|bat))?$/.test(base0)
+      || ((base0 === "node" || base0 === "bun") && /codex/i.test(String(argv[1] || "")))
+      || /^codex(?:\.(?:exe|cmd|bat))?$/.test(base1);
+  }
+  return false;
+}
+
+function extractModelFlagFromArgv(provider, argv) {
+  const shortAllowed = provider === "codex";
+  for (let i = 1; i < argv.length; i += 1) {
+    const token = String(argv[i] || "");
+    if (token === "--") break;
+    if (token === "--model" || (shortAllowed && token === "-m")) {
+      const next = String(argv[i + 1] || "").trim();
+      if (next && !next.startsWith("-")) return next;
+    }
+    if (token.startsWith("--model=")) {
+      const val = token.slice("--model=".length).trim();
+      if (val) return val;
+    }
+    if (shortAllowed && token.startsWith("-m=")) {
+      const val = token.slice("-m=".length).trim();
+      if (val) return val;
+    }
+  }
+  return null;
+}
+
+function readLinuxProcessInfo(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  try {
+    const rawCmd = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
+    const argv = rawCmd.split("\0").filter(Boolean);
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const closeIdx = stat.lastIndexOf(")");
+    const ppid = closeIdx >= 0 ? Number.parseInt(stat.slice(closeIdx + 2).split(" ")[1], 10) : 0;
+    return { argv, ppid: Number.isInteger(ppid) ? ppid : 0 };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 探测当前宿主窗口正在使用的同厂模型（用于同厂唤起时默认继承同窗口模型，跨厂返回 null 保持对端默认）。
+ *
+ * 探测顺序：
+ * 1. 同厂环境变量（Claude：`ANTHROPIC_MODEL` / `CLAUDE_MODEL`；Codex：`CODEX_MODEL` / `OPENAI_MODEL`）；
+ * 2. 沿父进程链（Linux/WSL `/proc/<pid>/cmdline`，最多 8 层）读取外层同厂 CLI 的 `--model` / `-m` 参数。
+ *
+ * @param {"codex"|"claude"} provider 目标 Provider
+ * @param {{env?:NodeJS.ProcessEnv,startPid?:number,readProcessInfo?:(pid:number)=>{argv:string[],ppid:number}|null}} [options] 探测选项
+ * @returns {string|null} 继承的模型名；未检测到返回 null
+ */
+export function detectInheritedHostModel(provider, options = {}) {
+  const env = options.env || process.env;
+  if (provider === "claude") {
+    const fromEnv = (env.ANTHROPIC_MODEL || env.CLAUDE_MODEL || "").trim();
+    if (fromEnv) return fromEnv;
+  } else if (provider === "codex") {
+    const fromEnv = (env.CODEX_MODEL || env.OPENAI_MODEL || "").trim();
+    if (fromEnv) return fromEnv;
+  } else {
+    return null;
+  }
+
+  const readProc = options.readProcessInfo || (process.platform === "linux" ? readLinuxProcessInfo : null);
+  if (!readProc) return null;
+
+  let pid = options.startPid ?? process.ppid;
+  const visited = new Set();
+  for (let depth = 0; depth < 8 && Number.isInteger(pid) && pid > 1 && !visited.has(pid); depth += 1) {
+    visited.add(pid);
+    const info = readProc(pid);
+    if (!info) break;
+    if (matchesProviderCommand(provider, info.argv)) {
+      const model = extractModelFlagFromArgv(provider, info.argv);
+      if (model) return model;
+    }
+    pid = info.ppid;
+  }
+  return null;
+}
+
+/**
+ * 构造原版交互式 TUI 的 Provider 调用命令与参数（供 `ft channel open` 与 `ft red-team --interactive` 人工接管）。
+ *
+ * 为什么在位置参数前显式加 `--`：
+ * 角色卡（如 `red-team.md`）常以 YAML frontmatter `---` 开头，不加 `--` 会被 CLI 解析器误判为未知选项。
+ *
+ * @param {{provider:"codex"|"claude",cwd:string,readOnly?:boolean,model?:string|null,sessionId?:string|null,resumeSessionId?:string|null,prompt?:string,env?:NodeJS.ProcessEnv}} spec 启动规格
+ * @returns {{command:string,args:string[]}} `spawn` 参数
+ */
+export function buildInteractiveProviderInvocation(spec) {
+  const {
+    provider,
+    cwd,
+    readOnly = false,
+    model = null,
+    sessionId = null,
+    resumeSessionId = null,
+    prompt = "",
+    env = process.env,
+  } = spec;
+  const rawBin = resolveProviderBinary(provider, env);
+  const resolvedBin = findExecutableInPath(rawBin, env) || rawBin;
+  const cleanPrompt = typeof prompt === "string" ? prompt.trim() : "";
+  let args;
+
+  if (provider === "codex") {
+    args = [];
+    if (resumeSessionId) args.push("resume");
+    if (readOnly) args.push("-s", "read-only");
+    args.push("-C", cwd);
+    if (model) args.push("-m", model);
+    if (resumeSessionId || cleanPrompt) {
+      args.push("--");
+      if (resumeSessionId) args.push(resumeSessionId);
+      if (cleanPrompt) args.push(cleanPrompt);
+    }
+  } else if (provider === "claude") {
+    args = [];
+    if (readOnly) {
+      args.push("--tools", CLAUDE_READONLY_TOOLS, "--disallowedTools", CLAUDE_WRITE_TOOLS);
+    }
+    if (model) args.push("--model", model);
+    if (resumeSessionId) args.push("--resume", resumeSessionId);
+    else if (sessionId) args.push("--session-id", sessionId);
+    if (cleanPrompt) args.push("--", cleanPrompt);
+  } else {
+    throw new Error(`不支持的 Provider:${provider}`);
+  }
+
+  if (/\.(?:m?js|cjs)$/i.test(rawBin)) {
+    return { command: process.execPath, args: [rawBin, ...args] };
+  }
+  return { command: resolvedBin, args };
 }
 
 /**

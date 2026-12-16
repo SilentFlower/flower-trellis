@@ -4,6 +4,7 @@
  * 确定性退出码契约（严格 fail-closed，绝不静默跳过或误放行）：
  * - `0`：`VERDICT: PASS`（或传 `--allow-revise` 时正常产出 `REVISE`）
  * - `2`：`VERDICT: REVISE`
+ * - `3`：`--interactive` 已交由人工在交互 TUI 中接管（未产出自动 `VERDICT`，严禁当作门禁放行）
  * - `10`：双端 Provider 均不可用或鉴权失败
  * - `11`：worker 崩溃 / 幽灵 PID
  * - `12`：空回复或缺失/非法 `VERDICT`（自动追问 1 次后仍无效）
@@ -11,19 +12,39 @@
  * - `124`：`hard_timeout`
  * - `125`：`stall_timeout`
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { PKG_ROOT } from "../../lib/paths.js";
 import { assertOrdinaryProjectRoot, resolveSafeProjectPath } from "../sync/hash.js";
-import { probeProviderAvailability, SUPPORTED_PROVIDERS } from "./adapters.js";
 import {
+  detectInheritedHostModel,
+  probeProviderAvailability,
+  resolveProviderBinary,
+  SUPPORTED_PROVIDERS,
+} from "./adapters.js";
+import {
+  buildSplitPaneCommand,
   createChannel,
   killChannel,
+  openInteractiveAgent,
   sendToWorker,
   spawnWorker,
   waitChannel,
 } from "./runner.js";
-import { readChannelAndRedTeamConfig } from "./store.js";
+import {
+  getChannelsRoot,
+  loadLastRedTeamSession,
+  readChannelAndRedTeamConfig,
+  saveLastRedTeamSession,
+} from "./store.js";
+import {
+  countFileLines,
+  findCodexRolloutBySessionId,
+  getClaudeSessionFilePath,
+  waitForTuiTurnCompletion,
+} from "./tui-session-watcher.js";
+import { captureWorkspaceFingerprint, diffWorkspaceFingerprints } from "./worker-host.mjs";
 
 const VERDICT_LINE_RE = /^VERDICT:\s*(PASS|REVISE)\s*$/;
 
@@ -55,7 +76,12 @@ export function detectCurrentHost(explicitHost, env = process.env) {
   return "claude";
 }
 
-function loadRedTeamRolePrompt(realRoot) {
+function loadRedTeamRolePrompt(realRoot, roleFile = null) {
+  if (roleFile) {
+    const customPath = resolveSafeProjectPath(realRoot, roleFile, { expectKind: "file" });
+    if (!fs.existsSync(customPath)) throw new Error(`指定的临时红队角色文件不存在:${roleFile}`);
+    return fs.readFileSync(customPath, "utf8").trim();
+  }
   const projectRole = path.join(realRoot, ".trellis", "agents", "red-team.md");
   if (fs.existsSync(projectRole)) return fs.readFileSync(projectRole, "utf8").trim();
   const bundledRole = path.join(PKG_ROOT, "templates", "agents", "red-team.md");
@@ -76,15 +102,26 @@ function resolveContextText(realRoot, contextArg) {
 }
 
 function buildRedTeamPrompt(realRoot, options) {
-  const roleText = loadRedTeamRolePrompt(realRoot);
   const mode = options.mode === "design" ? "design" : "diff";
-  const parts = [
-    roleText,
-    "---",
-    mode === "design"
-      ? "# Audit Task (`--mode design`)\n\nPerform a Mode 1 pre-code design review. Focus on over-engineering, realistic failure modes, and cross-layer contract alignment."
-      : "# Audit Task (`--mode diff`)\n\nPerform a Mode 2 post-code diff review. Verify real behavior, contracts, rollback safety, test authenticity, and proportionality (flag harmful fallbacks and defensive bloat).",
-  ];
+  const isResuming = Boolean(options.resumeSessionId);
+  const parts = [];
+
+  if (!isResuming || options.roleFile) {
+    parts.push(loadRedTeamRolePrompt(realRoot, options.roleFile), "---");
+  }
+
+  if (isResuming) {
+    // 续接同一会话时不再重复灌整份角色卡，保持多轮上下文清爽，并明确要求继续遵守只读与终行 VERDICT 契约。
+    parts.push(
+      `# Follow-Up Review (\`--mode ${mode}\`, resuming prior session)\n\nStay strictly read-only. Re-check only the updated areas or follow-up questions below, respect prior triage decisions, and end the final line strictly with \`VERDICT: PASS\` or \`VERDICT: REVISE\`.`,
+    );
+  } else {
+    parts.push(
+      mode === "design"
+        ? "# Audit Task (`--mode design`)\n\nPerform a Mode 1 pre-code design review. Focus on over-engineering, realistic failure modes, and cross-layer contract alignment."
+        : "# Audit Task (`--mode diff`)\n\nPerform a Mode 2 post-code diff review. Verify real behavior, contracts, rollback safety, test authenticity, and proportionality (flag harmful fallbacks and defensive bloat).",
+    );
+  }
 
   const contextText = resolveContextText(realRoot, options.context);
   if (contextText) {
@@ -109,6 +146,13 @@ export function resolveRedTeamCandidates(realRoot, options = {}) {
   const host = detectCurrentHost(options.host, env);
   const hostCfg = redTeam.byHost[host] || redTeam.byHost.claude;
 
+  const resolveModelFor = (provider, isFallback) => {
+    const configured = options.model ?? (isFallback ? null : (hostCfg?.model ?? null));
+    if (configured) return configured;
+    // 同厂唤起（显式指定同厂或降级同厂）且未配显式模型时，自动继承当前宿主窗口模型。
+    return provider === host ? detectInheritedHostModel(provider, { env }) : null;
+  };
+
   if (options.provider) {
     if (!SUPPORTED_PROVIDERS.includes(options.provider)) {
       throw new Error(`不支持的红队 Provider:${options.provider}`);
@@ -116,7 +160,7 @@ export function resolveRedTeamCandidates(realRoot, options = {}) {
     return {
       host,
       maxRounds: redTeam.maxRounds,
-      candidates: [{ provider: options.provider, model: options.model ?? hostCfg?.model ?? null, isFallback: false }],
+      candidates: [{ provider: options.provider, model: resolveModelFor(options.provider, false), isFallback: false }],
     };
   }
 
@@ -127,7 +171,7 @@ export function resolveRedTeamCandidates(realRoot, options = {}) {
     seen.add(provider);
     ordered.push({
       provider,
-      model: options.model ?? (isFallback ? null : (hostCfg?.model ?? null)),
+      model: resolveModelFor(provider, isFallback),
       isFallback,
     });
   };
@@ -150,7 +194,22 @@ export async function runRedTeam(projectRoot, options = {}) {
   const mode = options.mode === "design" ? "design" : "diff";
   const retryDelayMs = options.retryDelayMs ?? 1500;
 
-  const { host, candidates } = resolveRedTeamCandidates(realRoot, { ...options, env });
+  // 支持 `--resume last` 自动续接最近一次红队的原 Provider 与 sessionId，无需手工复制 UUID。
+  let effectiveOptions = options;
+  if (options.resumeSessionId === "last") {
+    const last = loadLastRedTeamSession(realRoot);
+    if (!last) {
+      throw new Error("暂无可续接的最近一次红队会话（请先运行一次 ft red-team，或显式传入 --resume <session-id>）");
+    }
+    effectiveOptions = {
+      ...options,
+      resumeSessionId: last.sessionId,
+      provider: options.provider || last.provider,
+      model: options.model ?? last.model,
+    };
+  }
+
+  const { host, candidates } = resolveRedTeamCandidates(realRoot, { ...effectiveOptions, env });
   const available = candidates.filter((item) => probeProviderAvailability(item.provider, env));
 
   if (available.length === 0) {
@@ -173,7 +232,95 @@ export async function runRedTeam(projectRoot, options = {}) {
     };
   }
 
-  const prompt = buildRedTeamPrompt(realRoot, options);
+  const prompt = buildRedTeamPrompt(realRoot, effectiveOptions);
+
+  // 交互接管模式（--interactive）：优先右侧弹出原版只读 codex/claude 交互 TUI 交给人类直接深度评审。
+  // 为什么返回退出码 3 且 ok=false：人工接管尚未产出自动 VERDICT，严禁返回 0 被门禁误判为 PASS。
+  if (effectiveOptions.interactive) {
+    const primary = available[0];
+    const opened = openInteractiveAgent(realRoot, {
+      provider: primary.provider,
+      model: primary.model,
+      readOnly: true,
+      resumeSessionId: effectiveOptions.resumeSessionId || null,
+      prompt,
+      files: effectiveOptions.files,
+      jsonlFiles: effectiveOptions.jsonlFiles,
+      inline: Boolean(effectiveOptions.inline),
+      env,
+    });
+    return {
+      ok: false,
+      exitCode: opened.exitCode === 0 ? 3 : opened.exitCode,
+      verdict: null,
+      transport: "interactive",
+      interactive: true,
+      openedWindow: opened.openedWindow,
+      inline: opened.inline,
+      mode,
+      host,
+      provider: primary.provider,
+      model: primary.model,
+      fallbackUsed: primary.isFallback,
+      sessionId: opened.resumeSessionId,
+      channelId: null,
+      output: "",
+      error: null,
+      currentTool: null,
+      stderrTail: "",
+      durationMs: Date.now() - startedMs,
+    };
+  }
+
+  // 默认优先 TUI 自动闭环模式：在可分屏终端右侧弹出原版只读 TUI 并监听官方落盘自动回收 VERDICT；
+  // 无分屏宿主 / 拉起失败 / 显式 `--headless` / 配置 `transport: headless` 时自动降级走 `-p` / `codex exec`。
+  const { channel: channelCfg, redTeam: redTeamCfg } = readChannelAndRedTeamConfig(realRoot);
+  const requestedTransport = effectiveOptions.transport
+    || env.FLOWER_RED_TEAM_TRANSPORT
+    || redTeamCfg.transport
+    || "tui";
+  const primaryCandidate = available[0];
+  const isStubBinary = /\.(?:m?js|cjs)$/i.test(resolveProviderBinary(primaryCandidate.provider, env));
+  const splitAvailable = Boolean(effectiveOptions.tuiLauncher)
+    || (!isStubBinary && Boolean(buildSplitPaneCommand(realRoot, [], { env })));
+
+  if (requestedTransport === "tui" && splitAvailable) {
+    const tuiResult = await runRedTeamViaTui({
+      realRoot,
+      startedMs,
+      mode,
+      host,
+      candidate: primaryCandidate,
+      prompt,
+      options: effectiveOptions,
+      hardTimeoutSec: effectiveOptions.hardTimeoutSec ?? channelCfg.hardTimeoutSec,
+      env,
+    });
+    if (tuiResult) return tuiResult;
+    // 分屏拉起失败时静默平滑降级为 headless（-p / codex exec）。
+    effectiveOptions.onEvent?.({
+      type: "transport_fallback",
+      from: "tui",
+      to: "headless",
+      reason: "分屏拉起未成功，自动降级为流式模式（-p / exec）",
+    });
+  } else if (requestedTransport === "tui" && !splitAvailable && !isStubBinary) {
+    effectiveOptions.onEvent?.({
+      type: "transport_fallback",
+      from: "tui",
+      to: "headless",
+      reason: "当前终端无分屏宿主（tmux / Windows Terminal），自动降级为流式模式（-p / exec）",
+    });
+  }
+
+  const drainMs = options.cleanupDrainMs ?? 220;
+  const cleanupEphemeralChannel = async (channelId) => {
+    if (options.keepChannel) return;
+    // 为 100ms 轮询的 `ft channel watch` 留出排空窗口，确保终态 turn_done 与 VERDICT 卡片被读出后再删目录。
+    if (drainMs > 0) await new Promise((resolve) => setTimeout(resolve, drainMs));
+    await killChannel(realRoot, channelId, { removeDir: true });
+  };
+
   let lastResult = null;
 
   for (let idx = 0; idx < available.length; idx += 1) {
@@ -191,11 +338,11 @@ export async function runRedTeam(projectRoot, options = {}) {
           model: candidate.model,
           readOnly: true,
           prompt,
-          files: options.files,
-          jsonlFiles: options.jsonlFiles,
-          resumeSessionId: options.resumeSessionId || null,
-          stallTimeoutSec: options.stallTimeoutSec,
-          hardTimeoutSec: options.hardTimeoutSec,
+          files: effectiveOptions.files,
+          jsonlFiles: effectiveOptions.jsonlFiles,
+          resumeSessionId: effectiveOptions.resumeSessionId || null,
+          stallTimeoutSec: effectiveOptions.stallTimeoutSec,
+          hardTimeoutSec: effectiveOptions.hardTimeoutSec,
           env,
         });
 
@@ -236,7 +383,7 @@ export async function runRedTeam(projectRoot, options = {}) {
             stderrTail: worker.stderrTail || "",
             durationMs: Date.now() - startedMs,
           };
-          if (!options.keepChannel) await killChannel(realRoot, channel.id, { removeDir: true });
+          await cleanupEphemeralChannel(channel.id);
           return result;
         }
 
@@ -260,7 +407,7 @@ export async function runRedTeam(projectRoot, options = {}) {
           worker = waitRes.workers[0];
           if (worker.exitCode !== 0) {
             const failCode = worker.exitCode || 11;
-            if (!options.keepChannel) await killChannel(realRoot, channel.id, { removeDir: true });
+            await cleanupEphemeralChannel(channel.id);
             return {
               ok: false,
               exitCode: failCode,
@@ -284,7 +431,17 @@ export async function runRedTeam(projectRoot, options = {}) {
           output = output ? `${output}\n\n${followUp}`.trim() : followUp;
         }
 
-        if (!options.keepChannel) await killChannel(realRoot, channel.id, { removeDir: true });
+        if (worker.sessionId) {
+          saveLastRedTeamSession(realRoot, {
+            provider: candidate.provider,
+            model: candidate.model,
+            sessionId: worker.sessionId,
+            mode,
+            verdict,
+          });
+        }
+
+        await cleanupEphemeralChannel(channel.id);
 
         if (!verdict) {
           return {
@@ -311,6 +468,7 @@ export async function runRedTeam(projectRoot, options = {}) {
           ok: verdict === "PASS" || Boolean(options.allowRevise),
           exitCode,
           verdict,
+          transport: "headless",
           mode,
           host,
           provider: candidate.provider,
@@ -335,6 +493,7 @@ export async function runRedTeam(projectRoot, options = {}) {
     ok: false,
     exitCode: 10,
     verdict: null,
+    transport: "headless",
     mode,
     host,
     provider: lastResult?.candidate?.provider || null,
@@ -346,6 +505,195 @@ export async function runRedTeam(projectRoot, options = {}) {
     error: lastResult?.worker?.error || "所有候选红队 Provider 均不可用或调用失败",
     currentTool: lastResult?.worker?.currentTool || null,
     stderrTail: lastResult?.worker?.stderrTail || "",
+    durationMs: Date.now() - startedMs,
+  };
+}
+
+async function runRedTeamViaTui({
+  realRoot,
+  startedMs,
+  mode,
+  host,
+  candidate,
+  prompt,
+  options,
+  hardTimeoutSec,
+  env,
+}) {
+  const provider = candidate.provider;
+  const runId = crypto.randomBytes(6).toString("hex");
+  const marker = `<!-- ft-rt:${runId} -->`;
+  const taggedPrompt = `${prompt}\n\n${marker}`;
+  const resumeSessionId = options.resumeSessionId || null;
+  const newClaudeSessionId = (!resumeSessionId && provider === "claude") ? crypto.randomUUID() : null;
+  const knownSessionId = resumeSessionId || newClaudeSessionId || null;
+
+  // 若续接已有会话，先拍下既有 JSONL 行数基线，只解析本轮新增行。
+  let existingSessionFile = null;
+  let baselineLines = 0;
+  if (resumeSessionId) {
+    existingSessionFile = provider === "claude"
+      ? getClaudeSessionFilePath(realRoot, resumeSessionId, env)
+      : findCodexRolloutBySessionId(resumeSessionId, env);
+    baselineLines = countFileLines(existingSessionFile);
+  }
+
+  const channelsRoot = getChannelsRoot(realRoot);
+  fs.mkdirSync(channelsRoot, { recursive: true });
+  const statusFile = path.join(channelsRoot, `.tui-status-${runId}.json`);
+  const baselineFp = captureWorkspaceFingerprint(realRoot);
+
+  const launchArgs = {
+    provider,
+    model: candidate.model,
+    readOnly: true,
+    sessionId: newClaudeSessionId,
+    resumeSessionId,
+    statusFile,
+    fallbackToInline: false,
+    prompt: taggedPrompt,
+    files: options.files,
+    jsonlFiles: options.jsonlFiles,
+    env,
+  };
+
+  const opened = options.tuiLauncher
+    ? await options.tuiLauncher(launchArgs)
+    : openInteractiveAgent(realRoot, launchArgs);
+
+  if (!opened || !opened.openedWindow) {
+    try { fs.rmSync(statusFile, { force: true }); } catch { /* 忽略清理错误 */ }
+    return null;
+  }
+
+  options.onEvent?.({
+    type: "worker_start",
+    provider,
+    model: candidate.model,
+    readOnly: true,
+    transport: "tui",
+    openedWindow: opened.openedWindow,
+  });
+
+  let waited;
+  try {
+    waited = await waitForTuiTurnCompletion({
+      provider,
+      realRoot,
+      startedMs,
+      marker,
+      sessionId: knownSessionId,
+      sessionFile: existingSessionFile,
+      baselineLines,
+      statusFile,
+      hardTimeoutMs: Math.max(1, hardTimeoutSec) * 1000,
+      pollMs: options.tuiPollMs ?? 250,
+      softEndTurnQuietMs: options.tuiSoftEndTurnQuietMs ?? 1500,
+      env,
+      onEvent: options.onEvent,
+    });
+  } finally {
+    try { fs.rmSync(statusFile, { force: true }); } catch { /* 忽略清理错误 */ }
+  }
+
+  const finalSessionId = waited.sessionId || knownSessionId;
+
+  // 物理只读核对：哪怕走原版交互 TUI，结束后依然核对 Git 内容指纹防越界修改。
+  const afterFp = captureWorkspaceFingerprint(realRoot);
+  const drifted = diffWorkspaceFingerprints(baselineFp, afterFp);
+  if (drifted.length > 0) {
+    return {
+      ok: false,
+      exitCode: 13,
+      verdict: null,
+      transport: "tui",
+      openedWindow: opened.openedWindow,
+      mode,
+      host,
+      provider,
+      model: candidate.model,
+      fallbackUsed: candidate.isFallback,
+      sessionId: finalSessionId,
+      channelId: null,
+      output: waited.output || "",
+      error: `只读越界：检测到工作区发生写入漂移（${drifted.join(", ")}）`,
+      currentTool: null,
+      stderrTail: "",
+      durationMs: Date.now() - startedMs,
+    };
+  }
+
+  if (waited.exitCode !== 0) {
+    if (finalSessionId) {
+      saveLastRedTeamSession(realRoot, { provider, model: candidate.model, sessionId: finalSessionId, mode, verdict: null });
+    }
+    return {
+      ok: false,
+      exitCode: waited.exitCode,
+      verdict: null,
+      transport: "tui",
+      openedWindow: opened.openedWindow,
+      mode,
+      host,
+      provider,
+      model: candidate.model,
+      fallbackUsed: candidate.isFallback,
+      sessionId: finalSessionId,
+      channelId: null,
+      output: waited.output || "",
+      error: waited.error || `原版 ${provider} TUI 红队未完成（exit ${waited.exitCode}）`,
+      currentTool: null,
+      stderrTail: "",
+      durationMs: Date.now() - startedMs,
+    };
+  }
+
+  const output = waited.output || "";
+  const verdict = parseRedTeamVerdict(output);
+  if (finalSessionId) {
+    saveLastRedTeamSession(realRoot, { provider, model: candidate.model, sessionId: finalSessionId, mode, verdict });
+  }
+
+  if (!verdict) {
+    return {
+      ok: false,
+      exitCode: 12,
+      verdict: null,
+      transport: "tui",
+      openedWindow: opened.openedWindow,
+      mode,
+      host,
+      provider,
+      model: candidate.model,
+      fallbackUsed: candidate.isFallback,
+      sessionId: finalSessionId,
+      channelId: null,
+      output,
+      error: "右侧原版 TUI 回复为空或缺失合法终行 VERDICT: PASS / VERDICT: REVISE（可直接在右侧窗格追问或用 --headless 重跑）",
+      currentTool: null,
+      stderrTail: "",
+      durationMs: Date.now() - startedMs,
+    };
+  }
+
+  const exitCode = verdict === "PASS" ? 0 : (options.allowRevise ? 0 : 2);
+  return {
+    ok: verdict === "PASS" || Boolean(options.allowRevise),
+    exitCode,
+    verdict,
+    transport: "tui",
+    openedWindow: opened.openedWindow,
+    mode,
+    host,
+    provider,
+    model: candidate.model,
+    fallbackUsed: candidate.isFallback,
+    sessionId: finalSessionId,
+    channelId: null,
+    output,
+    error: null,
+    currentTool: null,
+    stderrTail: "",
     durationMs: Date.now() - startedMs,
   };
 }

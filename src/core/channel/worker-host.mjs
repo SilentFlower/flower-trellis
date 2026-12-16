@@ -400,22 +400,7 @@ async function runHostJob(jobPath) {
   }
 
   const finishedAt = new Date().toISOString();
-  updateWorkerMeta(projectRoot, channelId, workerName, (prev) => ({
-    ...(prev || {}),
-    runnerPid: null,
-    providerPid: null,
-    sessionId,
-    state: finalState,
-    exitCode: finalExitCode,
-    finishedAt,
-    lastEventAt: finishedAt,
-    currentTool: finalState === "idle" ? null : currentTool,
-    charsStreamed,
-    lastOutput: outputText,
-    error: finalError,
-    errorKind,
-  }));
-
+  // 先落盘终态事件再将 meta 置为终态，确保 waitChannel / watchChannel 观察到退出时不会漏读 turn_done 与 worker_exit。
   if (finalState === "idle") {
     appendChannelEvent(projectRoot, channelId, {
       worker: workerName,
@@ -436,6 +421,22 @@ async function runHostJob(jobPath) {
     errorKind,
     stderrTail,
   });
+
+  updateWorkerMeta(projectRoot, channelId, workerName, (prev) => ({
+    ...(prev || {}),
+    runnerPid: null,
+    providerPid: null,
+    sessionId,
+    state: finalState,
+    exitCode: finalExitCode,
+    finishedAt,
+    lastEventAt: finishedAt,
+    currentTool: finalState === "idle" ? null : currentTool,
+    charsStreamed,
+    lastOutput: outputText,
+    error: finalError,
+    errorKind,
+  }));
 }
 
 const isDirectEntry = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

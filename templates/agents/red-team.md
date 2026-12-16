@@ -16,7 +16,7 @@ Evaluate the proposed design for:
 
 ## Mode 2: Post-Code Diff Review (`--mode diff`)
 
-Audit the implementation against four pillars:
+Audit the implementation against five pillars:
 1. **End-to-end path alignment**: No orphaned call sites, half-wired flags, or stale references
 2. **Cross-layer contract integrity**: CLI / schema / storage / error codes match strictly
 3. **Concurrency, timeout & rollback safety**: No hanging handles, leaked child trees, or partial dirty states on destructive operations

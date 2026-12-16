@@ -25,6 +25,7 @@ export const DEFAULT_CHANNEL_CONFIG = Object.freeze({
 });
 
 export const DEFAULT_RED_TEAM_CONFIG = Object.freeze({
+  transport: "tui",
   maxRounds: 2,
   byHost: Object.freeze({
     claude: Object.freeze({ primary: "codex", fallback: "claude", model: null }),
@@ -58,6 +59,7 @@ export function readChannelAndRedTeamConfig(projectRoot) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
   const channel = { ...DEFAULT_CHANNEL_CONFIG };
   const redTeam = {
+    transport: DEFAULT_RED_TEAM_CONFIG.transport,
     maxRounds: DEFAULT_RED_TEAM_CONFIG.maxRounds,
     byHost: {
       claude: { ...DEFAULT_RED_TEAM_CONFIG.byHost.claude },
@@ -94,7 +96,10 @@ export function readChannelAndRedTeamConfig(projectRoot) {
       if (key === "max_live_workers" && Number.isInteger(val) && val > 0) channel.maxLiveWorkers = val;
     } else if (topSection === "red_team") {
       if (indent === 2) {
-        if (key === "max_rounds") {
+        if (key === "transport") {
+          const val = parseScalar(rawVal);
+          if (val === "tui" || val === "headless") redTeam.transport = val;
+        } else if (key === "max_rounds") {
           const val = parseScalar(rawVal);
           if (Number.isInteger(val) && val > 0) redTeam.maxRounds = val;
         }
@@ -540,4 +545,52 @@ export function deleteChannelStore(projectRoot, channelId) {
     const dir = getChannelDir(realRoot, channelId);
     if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
   });
+}
+
+function getLastRedTeamPath(realRoot) {
+  return path.join(getChannelsRoot(realRoot), ".last-red-team.json");
+}
+
+/**
+ * 记录最近一次红队会话指针，供 `ft red-team --resume last` 与 `ft channel open --last` 多轮续接或接管。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {{provider:string,model?:string|null,sessionId:string,mode?:string,verdict?:string|null}} record 会话摘要
+ * @returns {void}
+ */
+export function saveLastRedTeamSession(projectRoot, record) {
+  if (!record || !record.sessionId || !record.provider) return;
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  const channelsRoot = getChannelsRoot(realRoot);
+  fs.mkdirSync(channelsRoot, { recursive: true });
+  const payload = {
+    provider: record.provider,
+    model: record.model || null,
+    sessionId: record.sessionId,
+    mode: record.mode || "diff",
+    verdict: record.verdict || null,
+    updatedAt: new Date().toISOString(),
+  };
+  atomicWriteFile(getLastRedTeamPath(realRoot), `${JSON.stringify(payload, null, 2)}\n`);
+}
+
+/**
+ * 读取最近一次红队会话指针。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @returns {{provider:string,model:string|null,sessionId:string,mode:string,verdict:string|null,updatedAt:string}|null} 最近红队记录
+ */
+export function loadLastRedTeamSession(projectRoot) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  const file = getLastRedTeamPath(realRoot);
+  if (!fs.existsSync(file)) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!data || typeof data.sessionId !== "string" || !data.sessionId || typeof data.provider !== "string") {
+      return null;
+    }
+    return data;
+  } catch {
+    return null;
+  }
 }

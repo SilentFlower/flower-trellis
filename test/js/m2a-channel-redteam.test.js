@@ -5,23 +5,32 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildProviderInvocation } from "../../src/core/channel/adapters.js";
+import {
+  buildInteractiveProviderInvocation,
+  buildProviderInvocation,
+  detectInheritedHostModel,
+} from "../../src/core/channel/adapters.js";
 import { isPidAlive } from "../../src/core/channel/process-tree.js";
 import { runRedTeam } from "../../src/core/channel/red-team.js";
 import {
+  buildWatchWindowCommand,
   createChannel,
+  execTuiLaunchFile,
   getChannelStatus,
   interruptWorker,
   killChannel,
+  launchTerminalWindow,
   listChannels,
   listMessages,
+  openInteractiveAgent,
   pruneChannels,
   sendToWorker,
   spawnWorker,
   waitChannel,
   watchChannel,
 } from "../../src/core/channel/runner.js";
-import { getChannelMetaPath } from "../../src/core/channel/store.js";
+import { getChannelMetaPath, getChannelsRoot, updateWorkerMeta } from "../../src/core/channel/store.js";
+import { createWatchRenderer, summarizeToolAction } from "../../src/core/channel/watch-renderer.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const CLI = path.join(ROOT, "bin", "flower-trellis.js");
@@ -467,4 +476,520 @@ test("M2a 双超时（stall 125 / hard 124）、进程树回收、幽灵 PID 自
     env: { ...baseEnv, STUB_CODEX_MODE: "dirty_overwrite", STUB_DIRTY_FILE: subFile },
   });
   assert.equal(monoDrift.exitCode, 13, "monorepo 子目录中二次修改已脏文件必须触发 exit 13");
+});
+
+test("M2a channel watch --open-window 支持 tmux、原生 Windows Terminal 与 WSL2 + Windows Terminal 分屏", () => {
+  const watchArgs = ["channel", "watch", "--target", "/repo", "--follow-latest"];
+  const common = { execPath: "/usr/bin/node", cliEntry: "/pkg/bin/flower-trellis.js" };
+
+  const tmuxSpec = buildWatchWindowCommand("/repo", watchArgs, { ...common, platform: "linux", env: { TMUX: "/tmp/tmux-0/default,1,0" } });
+  assert.equal(tmuxSpec.kind, "tmux");
+  assert.equal(tmuxSpec.command, "tmux");
+  assert.deepEqual(tmuxSpec.args.slice(0, 4), ["split-window", "-h", "/usr/bin/node", "/pkg/bin/flower-trellis.js"]);
+  assert.equal(tmuxSpec.fallback.kind, "tmux-window");
+  assert.deepEqual(tmuxSpec.fallback.args.slice(0, 3), ["new-window", "-n", "ft channel watch"]);
+
+  // tmux 带 TMUX_PANE 时锁死原窗格右侧分屏，并保留 new-window 降级
+  const tmuxPaneSpec = buildWatchWindowCommand("/repo", watchArgs, {
+    ...common,
+    platform: "linux",
+    env: { TMUX: "/tmp/tmux-0/default,1,0", TMUX_PANE: "%7" },
+  });
+  assert.deepEqual(tmuxPaneSpec.args.slice(0, 6), ["split-window", "-h", "-t", "%7", "/usr/bin/node", "/pkg/bin/flower-trellis.js"]);
+
+  const wtWin = buildWatchWindowCommand("C:\\repo", watchArgs, { ...common, platform: "win32", env: { WT_SESSION: "abc" } });
+  assert.equal(wtWin.kind, "wt");
+  assert.equal(wtWin.command, "wt.exe");
+  assert.ok(wtWin.args.includes("--"));
+  assert.equal(wtWin.fallback.kind, "wt-new");
+  assert.deepEqual(wtWin.fallback.args.slice(0, 5), ["-w", "new", "new-tab", "--title", "ft channel watch"]);
+
+  const wtWsl = buildWatchWindowCommand("/repo", watchArgs, {
+    ...common,
+    platform: "linux",
+    username: "root",
+    env: { WT_SESSION: "abc", WSL_DISTRO_NAME: "ubuntu" },
+  });
+  assert.equal(wtWsl.kind, "wt-wsl");
+  assert.equal(wtWsl.command, "wt.exe");
+  assert.deepEqual(wtWsl.args, [
+    "-w", "0", "split-pane", "--title", "ft channel watch", "--",
+    "wsl.exe", "-d", "ubuntu", "-u", "root", "--cd", "/repo", "--",
+    "/usr/bin/node", "/pkg/bin/flower-trellis.js", ...watchArgs,
+  ]);
+  assert.equal(wtWsl.fallback.kind, "wt-wsl-new");
+  assert.deepEqual(wtWsl.fallback.args.slice(0, 6), ["-w", "new", "new-tab", "--title", "ft channel watch", "--"]);
+
+  // FLOWER_WT_WINDOW=new 直接弹新窗口，无需冗余降级
+  const wtExplicitNew = buildWatchWindowCommand("/repo", watchArgs, {
+    ...common,
+    platform: "linux",
+    username: "root",
+    env: { WT_SESSION: "abc", WSL_DISTRO_NAME: "ubuntu", FLOWER_WT_WINDOW: "new" },
+  });
+  assert.equal(wtExplicitNew.kind, "wt-wsl-new");
+  assert.equal(wtExplicitNew.fallback, null);
+
+  // launchTerminalWindow：优先原窗口分屏，失败自动降级弹新窗口；二进制 ENOENT 不重复空转
+  const calls1 = [];
+  const resFallback = launchTerminalWindow(wtWsl, (cmd, args) => {
+    calls1.push({ cmd, args });
+    return calls1.length === 1 ? { status: 1 } : { status: 0 };
+  });
+  assert.deepEqual(resFallback, { ok: true, kind: "wt-wsl-new" });
+  assert.equal(calls1.length, 2);
+  assert.equal(calls1[0].args[2], "split-pane");
+  assert.equal(calls1[1].args[1], "new");
+
+  const calls2 = [];
+  const resEnoent = launchTerminalWindow(wtWsl, (cmd, args) => {
+    calls2.push({ cmd, args });
+    return { status: null, error: Object.assign(new Error("missing"), { code: "ENOENT" }) };
+  });
+  assert.deepEqual(resEnoent, { ok: false, kind: null });
+  assert.equal(calls2.length, 1, "二进制本身 ENOENT 缺失时不应用同一命令重复重试");
+
+  const none = buildWatchWindowCommand("/repo", watchArgs, { ...common, platform: "linux", env: {} });
+  assert.equal(none, null);
+  assert.deepEqual(launchTerminalWindow(null), { ok: false, kind: null });
+});
+
+test("M2a watch 渲染器：折叠多行 bash 壳、缩短项目内路径、区分重连与错误并渲染 VERDICT 结论", () => {
+  const sh = summarizeToolAction(
+    "command_execution",
+    "/bin/bash -lc \"git status --short\ngit diff HEAD\nnode --test\"",
+    { projectRoot: "/repo", maxLen: 60 },
+  );
+  assert.equal(sh.label, "shell");
+  assert.equal(sh.extraLines, 2);
+  assert.match(sh.summary, /^git status --short \(\+2 lines\)$/);
+
+  const rd = summarizeToolAction("Read", "/repo/src/core/channel/runner.js", { projectRoot: "/repo" });
+  assert.equal(rd.label, "Read");
+  assert.equal(rd.summary, "src/core/channel/runner.js");
+
+  const chunks = [];
+  const fakeStream = { isTTY: false, columns: 90, write(s) { chunks.push(s); } };
+  const renderer = createWatchRenderer({ stream: fakeStream, projectRoot: "/repo", isTTY: false });
+  renderer.onStart({ realRoot: "/repo", followLatest: true });
+  renderer.onChannelSwitch({ channelId: "ch-demo", createdAt: "2026-12-16T00:00:00.000Z" });
+  renderer.onEvent({ ts: "2026-12-16T00:00:01.000Z", worker: "redteam-codex", type: "worker_start", provider: "codex", readOnly: true });
+  renderer.onEvent({ ts: "2026-12-16T00:00:02.000Z", worker: "redteam-codex", type: "error", error: "Reconnecting... 2/5 (eof)" });
+  renderer.onEvent({ ts: "2026-12-16T00:00:03.000Z", worker: "redteam-codex", type: "tool_use", tool: "command_execution", detail: "/bin/bash -lc 'git diff\nls -la'" });
+  renderer.onEvent({
+    ts: "2026-12-16T00:00:05.000Z",
+    worker: "redteam-codex",
+    type: "turn_done",
+    chars: 42,
+    sessionId: "01a27c44-1234",
+    text: "### P1 — 示例问题\n`src/a.js:1`\n\nVERDICT: REVISE",
+  });
+  renderer.dispose();
+
+  const out = chunks.join("");
+  assert.match(out, /频道 ch-demo/);
+  assert.match(out, /重连/);
+  assert.match(out, /git diff \(\+1 lines\)/);
+  assert.match(out, /REVISE/);
+  assert.match(out, /示例问题/);
+  assert.match(out, /\(4s · 1 次工具/, "回放已结束频道时耗时应基于事件时间戳而非 Date.now()");
+
+  // 临时频道被删除后（meta=null），状态条必须立即清零停止转圈
+  const ttyChunks = [];
+  const fakeTty = { isTTY: true, columns: 60, write(s) { ttyChunks.push(s); } };
+  const ttyRenderer = createWatchRenderer({ stream: fakeTty, projectRoot: "/repo", isTTY: true });
+  ttyRenderer.onEvent({ ts: "2026-12-16T00:00:01.000Z", worker: "redteam-codex", type: "worker_start", provider: "codex", readOnly: true });
+  assert.ok(ttyChunks.some((c) => c.includes("思考中")));
+  ttyChunks.length = 0;
+  ttyRenderer.onTick({ channelId: "ch-gone", meta: null });
+  assert.deepEqual(ttyChunks, ["\r\x1b[2K"], "频道消失后 onTick(meta=null) 必须清除底部状态条");
+  ttyChunks.length = 0;
+  ttyRenderer.onTick({ channelId: null, meta: null });
+  assert.deepEqual(ttyChunks, [], "已复位后不应再继续刷出思考中状态条");
+});
+
+test("M2a 原版交互 TUI 接管（ft channel open / ft red-team --interactive）：参数契约、频道继承、launch-file 清理与 CLAUDECODE 隔离", async (t) => {
+  const project = makeTempDir(t, "flower-m2a-tui-open-");
+  const realProject = fs.realpathSync(project);
+
+  // 1. Codex / Claude 交互参数契约（含 `--` 防 YAML frontmatter `---` 误判为 CLI flag）
+  const codexNew = buildInteractiveProviderInvocation({
+    provider: "codex",
+    cwd: realProject,
+    readOnly: true,
+    model: "gpt-5.4",
+    prompt: "---\nname: red-team\n---\nAudit",
+  });
+  assert.deepEqual(codexNew.args, ["-s", "read-only", "-C", realProject, "-m", "gpt-5.4", "--", "---\nname: red-team\n---\nAudit"]);
+
+  const codexResume = buildInteractiveProviderInvocation({
+    provider: "codex",
+    cwd: realProject,
+    resumeSessionId: "sid-abc",
+    prompt: "继续修 P1",
+  });
+  assert.deepEqual(codexResume.args, ["resume", "-C", realProject, "--", "sid-abc", "继续修 P1"]);
+
+  const claudeRO = buildInteractiveProviderInvocation({
+    provider: "claude",
+    cwd: realProject,
+    readOnly: true,
+    model: "opus",
+    resumeSessionId: "claude-sid-9",
+    prompt: "---\nAudit",
+  });
+  assert.deepEqual(claudeRO.args, [
+    "--tools", "Read,Glob,Grep,LS",
+    "--disallowedTools", "Bash,Edit,Write,NotebookEdit",
+    "--model", "opus",
+    "--resume", "claude-sid-9",
+    "--", "---\nAudit",
+  ]);
+
+  // 2. 用离线替身验证 inline 执行、CLAUDECODE 清理、以及频道 worker 继承 + --writable 覆写
+  const captureFile = path.join(realProject, "captured.json");
+  const stubBin = path.join(realProject, "tui-stub.mjs");
+  fs.writeFileSync(
+    stubBin,
+    `import fs from "node:fs";
+fs.writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify({
+  argv: process.argv.slice(2),
+  cwd: process.cwd(),
+  hasClaudeCode: "CLAUDECODE" in process.env,
+  hasEntrypoint: "CLAUDE_CODE_ENTRYPOINT" in process.env,
+}));
+`,
+    "utf8",
+  );
+  const stubEnv = {
+    ...process.env,
+    CLAUDECODE: "1",
+    CLAUDE_CODE_ENTRYPOINT: "cli",
+    FLOWER_CHANNEL_CODEX_BIN: stubBin,
+    FLOWER_CHANNEL_CLAUDE_BIN: stubBin,
+  };
+
+  const ch = createChannel(realProject, { id: "ch-takeover" });
+  updateWorkerMeta(realProject, ch.id, "reviewer", () => ({
+    name: "reviewer",
+    provider: "codex",
+    model: "gpt-5.4",
+    readOnly: true,
+    sessionId: "sid-takeover-1",
+    state: "idle",
+  }));
+
+  const resTakeover = openInteractiveAgent(realProject, {
+    channelId: ch.id,
+    worker: "reviewer",
+    prompt: "接管继续",
+    inline: true,
+    env: stubEnv,
+  });
+  assert.equal(resTakeover.exitCode, 0);
+  assert.equal(resTakeover.provider, "codex");
+  assert.equal(resTakeover.readOnly, true);
+  assert.equal(resTakeover.resumeSessionId, "sid-takeover-1");
+  const cap1 = JSON.parse(fs.readFileSync(captureFile, "utf8"));
+  assert.equal(cap1.hasClaudeCode, false, "启动独立原版 TUI 必须清理外层 CLAUDECODE 防嵌套拦截");
+  assert.equal(cap1.hasEntrypoint, false);
+  assert.deepEqual(cap1.argv, ["resume", "-s", "read-only", "-C", realProject, "-m", "gpt-5.4", "--", "sid-takeover-1", "接管继续"]);
+
+  // --writable（readOnly: false）覆写频道原只读标记
+  const resWritable = openInteractiveAgent(realProject, {
+    channelId: ch.id,
+    readOnly: false,
+    prompt: "顺手修复",
+    inline: true,
+    env: stubEnv,
+  });
+  assert.equal(resWritable.readOnly, false);
+  const cap2 = JSON.parse(fs.readFileSync(captureFile, "utf8"));
+  assert.equal(cap2.argv.includes("read-only"), false);
+
+  // 3. execTuiLaunchFile 仅允许运行态目录合法 .tui-launch-*.json，且执行后立即删除
+  await assert.rejects(
+    () => execTuiLaunchFile(realProject, path.join(realProject, "captured.json")),
+    /非法 TUI 启动文件路径/,
+  );
+  const launchFile = path.join(getChannelsRoot(realProject), ".tui-launch-deadbeef1234.json");
+  fs.writeFileSync(launchFile, JSON.stringify({
+    provider: "claude",
+    cwd: realProject,
+    readOnly: true,
+    model: null,
+    resumeSessionId: "csid-2",
+    prompt: "检查边界",
+    binaryPath: stubBin,
+    extraPathDirs: [],
+  }));
+  const launched = await execTuiLaunchFile(realProject, launchFile);
+  assert.equal(launched.exitCode, 0);
+  assert.equal(fs.existsSync(launchFile), false, "临时 TUI 启动文件执行后必须立即自清理");
+
+  // 4. ft red-team --interactive --inline 自动选异构端并携带 red-team.md 角色卡与只读标志，且返回退出码 3（绝不误报 exit 0 PASS）
+  const rtInteractive = await runRedTeam(realProject, {
+    host: "claude",
+    mode: "diff",
+    interactive: true,
+    inline: true,
+    prompt: "深度人工交互评审",
+    env: stubEnv,
+  });
+  assert.equal(rtInteractive.exitCode, 3, "交互接管未产出自动 VERDICT，必须返回专用退出码 3 防门禁误放行");
+  assert.equal(rtInteractive.ok, false);
+  assert.equal(rtInteractive.interactive, true);
+  assert.equal(rtInteractive.provider, "codex");
+  const cap3 = JSON.parse(fs.readFileSync(captureFile, "utf8"));
+  assert.equal(cap3.argv[0], "-s");
+  assert.equal(cap3.argv[1], "read-only");
+  assert.match(cap3.argv[cap3.argv.length - 1], /Technical Red-Team Role/);
+  assert.match(cap3.argv[cap3.argv.length - 1], /深度人工交互评审/);
+});
+
+test("M2a 同厂模型自动继承：环境变量优先、父进程链 --model/-m 继承且跨厂绝不误传", () => {
+  const procTable = new Map([
+    [500, { argv: ["/bin/bash", "-c", "ft channel open"], ppid: 400 }],
+    [400, { argv: ["claude", "--model", "claude-custom-1m"], ppid: 1 }],
+    [600, { argv: ["/bin/bash", "-c", "ft channel open"], ppid: 300 }],
+    [300, { argv: ["/usr/local/bin/codex", "-m=gpt-5.4-pro"], ppid: 1 }],
+  ]);
+  const readProcessInfo = (pid) => procTable.get(pid) || null;
+
+  // 1. Claude 父进程链继承同厂模型，跨厂查 codex 返回 null
+  assert.equal(detectInheritedHostModel("claude", { env: {}, startPid: 500, readProcessInfo }), "claude-custom-1m");
+  assert.equal(detectInheritedHostModel("codex", { env: {}, startPid: 500, readProcessInfo }), null);
+
+  // 2. Codex 父进程链支持 -m= 形式，跨厂查 claude 返回 null
+  assert.equal(detectInheritedHostModel("codex", { env: {}, startPid: 600, readProcessInfo }), "gpt-5.4-pro");
+  assert.equal(detectInheritedHostModel("claude", { env: {}, startPid: 600, readProcessInfo }), null);
+
+  // 3. 环境变量优先级高于父进程参数
+  assert.equal(
+    detectInheritedHostModel("claude", { env: { ANTHROPIC_MODEL: "opus-override" }, startPid: 500, readProcessInfo }),
+    "opus-override",
+  );
+  assert.equal(
+    detectInheritedHostModel("codex", { env: { CODEX_MODEL: "gpt-env" }, startPid: 600, readProcessInfo }),
+    "gpt-env",
+  );
+});
+
+test("M2a 红队多轮续接（--resume last）、临时角色卡（--role）与一键接管最近红队（channel open --last）", async (t) => {
+  const project = makeTempDir(t, "flower-m2a-rt-resume-last-");
+  const realProject = fs.realpathSync(project);
+  const stubsDir = makeTempDir(t, "flower-m2a-rt-resume-stubs-");
+  const { codexStub, claudeStub, recordFile, counterFile } = createProviderStubs(stubsDir);
+  const baseEnv = {
+    ...process.env,
+    FLOWER_CHANNEL_CODEX_BIN: codexStub,
+    FLOWER_CHANNEL_CLAUDE_BIN: claudeStub,
+    STUB_RECORD_FILE: recordFile,
+    STUB_COUNTER_FILE: counterFile,
+  };
+
+  // 1. 首轮跑完自动写入 .last-red-team.json，同时验证 --role 临时替换角色卡
+  const customRole = path.join(realProject, "custom-role.md");
+  fs.writeFileSync(customRole, "# Custom Security Role\nCheck custom invariant.\n", "utf8");
+  const r1 = await runRedTeam(realProject, {
+    host: "claude",
+    mode: "diff",
+    roleFile: "custom-role.md",
+    prompt: "Round 1 audit",
+    cleanupDrainMs: 0,
+    env: { ...baseEnv, STUB_CODEX_MODE: "revise" },
+  });
+  assert.equal(r1.exitCode, 2);
+  assert.equal(r1.provider, "codex");
+  assert.ok(r1.sessionId);
+
+  // 2. 第 2 轮用 `--resume last` 自动继承原 provider 与 sessionId，且精简续接不重复灌整份角色卡
+  const r2 = await runRedTeam(realProject, {
+    host: "claude",
+    mode: "diff",
+    resumeSessionId: "last",
+    context: "Rejected item A",
+    prompt: "Recheck fix B",
+    cleanupDrainMs: 0,
+    env: { ...baseEnv, STUB_CODEX_MODE: "pass" },
+  });
+  assert.equal(r2.exitCode, 0);
+  assert.equal(r2.provider, "codex");
+  const calls = readStubCalls(recordFile);
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].stdinPreview, /Custom Security Role/, "首轮 --role 必须载入临时自定义角色卡");
+  assert.ok(calls[1].args.includes("resume"));
+  assert.ok(calls[1].args.includes(r1.sessionId));
+  assert.match(calls[1].stdinPreview, /Follow-Up Review/);
+  assert.equal(calls[1].stdinPreview.includes("Technical Red-Team Role"), false, "多轮续接不重复灌整份默认角色卡");
+
+  // 3. `openInteractiveAgent --last --writable` 即使临时频道已清理也能一键接管最近红队并切读写
+  const capFile = path.join(realProject, "open-last-cap.json");
+  const tuiStub = path.join(realProject, "open-last-stub.mjs");
+  fs.writeFileSync(
+    tuiStub,
+    `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(capFile)}, JSON.stringify(process.argv.slice(2)));\n`,
+    "utf8",
+  );
+  const opened = openInteractiveAgent(realProject, {
+    last: true,
+    readOnly: false,
+    prompt: "接管直接修",
+    inline: true,
+    env: { ...process.env, FLOWER_CHANNEL_CODEX_BIN: tuiStub },
+  });
+  assert.equal(opened.exitCode, 0);
+  assert.equal(opened.provider, "codex");
+  assert.equal(opened.readOnly, false);
+  assert.equal(opened.resumeSessionId, r2.sessionId);
+  const openArgv = JSON.parse(fs.readFileSync(capFile, "utf8"));
+  assert.deepEqual(openArgv, ["resume", "-C", realProject, "--", r2.sessionId, "接管直接修"]);
+});
+
+test("M2a 方案1 默认优先 TUI 自动闭环（Codex/Claude 官方落盘回收、窗格早退 11、只读越界 13 与分屏失败自动降级 -p）", async (t) => {
+  const project = makeTempDir(t, "flower-m2a-tui-closedloop-");
+  const realProject = fs.realpathSync(project);
+  initGitRepo(realProject);
+  const stubsDir = makeTempDir(t, "flower-m2a-tui-cl-stubs-");
+  const { codexStub, claudeStub, recordFile, counterFile } = createProviderStubs(stubsDir);
+  const fakeCodexSessions = makeTempDir(t, "flower-m2a-fake-codex-sessions-");
+  const fakeClaudeProjects = makeTempDir(t, "flower-m2a-fake-claude-projects-");
+
+  const baseEnv = {
+    ...process.env,
+    FLOWER_CHANNEL_CODEX_BIN: codexStub,
+    FLOWER_CHANNEL_CLAUDE_BIN: claudeStub,
+    FLOWER_TUI_CODEX_SESSIONS_DIR: fakeCodexSessions,
+    FLOWER_TUI_CLAUDE_PROJECTS_DIR: fakeClaudeProjects,
+    STUB_RECORD_FILE: recordFile,
+    STUB_COUNTER_FILE: counterFile,
+  };
+
+  // 1. Codex 原版 TUI 落盘自动回收（含工具进度与 task_complete -> VERDICT: REVISE）
+  const codexEvents = [];
+  const codexRes = await runRedTeam(realProject, {
+    host: "claude",
+    mode: "diff",
+    transport: "tui",
+    prompt: "Audit via Codex TUI",
+    tuiPollMs: 25,
+    env: baseEnv,
+    onEvent: (ev) => codexEvents.push(ev),
+    tuiLauncher: async (launch) => {
+      const sid = "01a27c99-codex-tui-test";
+      const rollout = path.join(fakeCodexSessions, `rollout-2026-12-16-${sid}.jsonl`);
+      setTimeout(() => {
+        fs.writeFileSync(
+          rollout,
+          [
+            JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: realProject } }),
+            JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: launch.prompt }] } }),
+            JSON.stringify({ type: "response_item", payload: { type: "function_call", name: "shell", arguments: "git diff" } }),
+            JSON.stringify({ type: "event_msg", payload: { type: "task_complete", last_agent_message: "### P1 — Found bug\n\nVERDICT: REVISE" } }),
+          ].join("\n") + "\n",
+          "utf8",
+        );
+      }, 40);
+      return { openedWindow: "wt-wsl" };
+    },
+  });
+  assert.equal(codexRes.transport, "tui");
+  assert.equal(codexRes.openedWindow, "wt-wsl");
+  assert.equal(codexRes.exitCode, 2);
+  assert.equal(codexRes.verdict, "REVISE");
+  assert.equal(codexRes.sessionId, "01a27c99-codex-tui-test");
+  assert.ok(codexEvents.some((e) => e.type === "tool_use" && e.tool === "shell"));
+
+  // 2. Claude 原版 TUI 落盘自动回收（直接按 --session-id 精准定位 <uuid>.jsonl）
+  const claudeRes = await runRedTeam(realProject, {
+    host: "codex",
+    mode: "diff",
+    transport: "tui",
+    prompt: "Audit via Claude TUI",
+    tuiPollMs: 25,
+    env: baseEnv,
+    tuiLauncher: async (launch) => {
+      assert.ok(launch.sessionId, "新开 Claude TUI 必须分配 --session-id UUID 精准防串台");
+      const projDir = path.join(fakeClaudeProjects, realProject.replace(/[\\/:\s]/g, "-"));
+      fs.mkdirSync(projDir, { recursive: true });
+      const file = path.join(projDir, `${launch.sessionId}.jsonl`);
+      setTimeout(() => {
+        fs.writeFileSync(
+          file,
+          [
+            JSON.stringify({ type: "user", sessionId: launch.sessionId, cwd: realProject, message: { content: launch.prompt } }),
+            JSON.stringify({ type: "assistant", sessionId: launch.sessionId, cwd: realProject, message: { stop_reason: "end_turn", content: [{ type: "text", text: "All clear.\n\nVERDICT: PASS" }] } }),
+            JSON.stringify({ type: "system", subtype: "turn_duration", sessionId: launch.sessionId }),
+          ].join("\n") + "\n",
+          "utf8",
+        );
+      }, 40);
+      return { openedWindow: "tmux" };
+    },
+  });
+  assert.equal(claudeRes.transport, "tui");
+  assert.equal(claudeRes.exitCode, 0);
+  assert.equal(claudeRes.verdict, "PASS");
+
+  // 3. 右侧窗格提前关闭（statusFile=exited）秒退 exit 11，不傻等 hardTimeout
+  const closedEarly = await runRedTeam(realProject, {
+    host: "claude",
+    transport: "tui",
+    prompt: "Early close test",
+    tuiPollMs: 25,
+    hardTimeoutSec: 60,
+    env: baseEnv,
+    tuiLauncher: async (launch) => {
+      setTimeout(() => {
+        fs.writeFileSync(launch.statusFile, JSON.stringify({ pid: null, state: "exited", exitCode: 130 }), "utf8");
+      }, 40);
+      return { openedWindow: "wt-wsl" };
+    },
+  });
+  assert.equal(closedEarly.exitCode, 11);
+  assert.match(closedEarly.error, /提前退出/);
+
+  // 4. TUI 模式下若工作区被篡改，同样按 exit 13 阻断
+  const driftRes = await runRedTeam(realProject, {
+    host: "claude",
+    transport: "tui",
+    prompt: "Drift test",
+    tuiPollMs: 25,
+    env: baseEnv,
+    tuiLauncher: async (launch) => {
+      const sid = "01a27c99-drift-test";
+      const rollout = path.join(fakeCodexSessions, `rollout-2026-12-16-${sid}.jsonl`);
+      setTimeout(() => {
+        fs.writeFileSync(path.join(realProject, "evil.txt"), "mutated\n", "utf8");
+        fs.writeFileSync(
+          rollout,
+          [
+            JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: realProject } }),
+            JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: launch.prompt }] } }),
+            JSON.stringify({ type: "event_msg", payload: { type: "task_complete", last_agent_message: "VERDICT: PASS" } }),
+          ].join("\n") + "\n",
+          "utf8",
+        );
+      }, 40);
+      return { openedWindow: "wt-wsl" };
+    },
+  });
+  assert.equal(driftRes.exitCode, 13);
+  fs.rmSync(path.join(realProject, "evil.txt"), { force: true });
+
+  // 5. 分屏打开失败时平滑自动降级为 headless（-p / codex exec）
+  const fallbackEvents = [];
+  const fallbackRes = await runRedTeam(realProject, {
+    host: "claude",
+    transport: "tui",
+    prompt: "Fallback to headless",
+    cleanupDrainMs: 0,
+    env: { ...baseEnv, STUB_CODEX_MODE: "pass" },
+    onEvent: (ev) => fallbackEvents.push(ev),
+    tuiLauncher: async () => ({ openedWindow: null }),
+  });
+  assert.equal(fallbackRes.transport, "headless");
+  assert.equal(fallbackRes.exitCode, 0);
+  assert.equal(fallbackRes.verdict, "PASS");
+  assert.ok(fallbackEvents.some((e) => e.type === "transport_fallback"));
 });

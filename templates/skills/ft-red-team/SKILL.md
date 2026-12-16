@@ -16,15 +16,16 @@ ft red-team --mode design --file <design.md> "Audit design against existing code
 # 写后 diff 审查（默认自动选异构 Provider，对端不可用自动降级同厂商独立只读上下文）
 ft red-team --mode diff "Audit current workspace changes"
 
-# 第 2 轮复核（必须通过 --context 透传第 1 轮驳回的刻意取舍，杜绝左右互搏）
-ft red-team --mode diff --context "Round 1 rejected as intentional: <摘要>" "Review only Round 2 fixes"
+# 第 2 轮复核（可重开干净上下文，或用 --resume last 同会话续接并透传 --context 驳回摘要，杜绝左右互搏）
+ft red-team --mode diff --resume last --context "Round 1 rejected as intentional: <摘要>" "Review only Round 2 fixes"
 ```
 
-可选覆写：`--provider <codex|claude>`、`--model <model>`、`--resume <session-id>`、`--json`。
+可选覆写：`--provider <codex|claude>`、`--model <model>`、`--resume <session-id|last>`、`--role <file>`（临时替换角色卡）、`--tui`（默认优先右侧原版 TUI 并自动回收 `VERDICT`）、`--headless`（强制 `-p`/`exec` 降级流式）、`--interactive`（纯人工接管立即返回 `exit 3`）、`--json`。
 
 ## 退出码处理（Fail-Closed）
 - `0`：`VERDICT: PASS` → 直接通过；
 - `2`：`VERDICT: REVISE` → 进入下方三分类分诊；
+- `3`：`--interactive` 人工接管（未产出自动 `VERDICT`，**绝不可当作门禁通过**，需等待用户确认结果）；
 - `10`（双端不可用/鉴权失败）、`12`（非法 VERDICT）、`13`（只读越界漂移）、`124/125`（超时）：**绝不静默跳过**，立即向用户报告原因与诊断信息。
 
 ## 主 Agent 强制分诊与 2 轮硬停损纪律
