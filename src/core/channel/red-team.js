@@ -38,7 +38,7 @@ import {
   saveLastRedTeamSession,
 } from "./config.js";
 import { captureWorkspaceFingerprint, diffWorkspaceFingerprints } from "./fingerprint.js";
-import { hcKill, hcList, hcProbeTerminal, hcRead, hcRm, hcRun, hcSend, probeHc } from "./hc-backend.js";
+import { hcKill, hcList, hcProbeTerminal, hcRead, hcRm, hcRun, probeHc } from "./hc-backend.js";
 import { ensureHerdrCoreInstalled } from "./hc-installer.js";
 import { runHeadlessTurn } from "./headless-runner.js";
 import { openInteractiveAgent, openObserveSplitPane } from "./open-tui.js";
@@ -559,62 +559,25 @@ async function runRedTeamViaHc({
         });
       }
 
-      let followUpOutput = "";
-      let followUpCode = 0;
-      let followUpErr = null;
-      let followUpErrorKind = null;
-      const aliveNow = checkAlive()?.alive;
-      if (aliveNow && !options.hcLauncher) {
-        try {
-          const followMarker = `<!-- ft-rt:${runId}-f -->`;
-          const curFile = provider === "claude"
-            ? getClaudeSessionFilePath(realRoot, sid, env)
-            : findCodexRolloutBySessionId(sid, env);
-          const curLines = countFileLines(curFile);
-          hcSend(terminalName, `${FOLLOW_UP_VERDICT_PROMPT}\n\n${followMarker}`, { env, platform });
-          const fRes = await waitForTuiTurnCompletion({
-            provider,
-            realRoot,
-            startedMs: Date.now(),
-            marker: followMarker,
-            sessionId: sid,
-            sessionFile: curFile,
-            baselineLines: curLines,
-            stallTimeoutMs: stallTimeoutSec * 1000,
-            hardTimeoutMs: Math.max(100, remainingMs()),
-            pollMs: options.pollMs ?? 250,
-            softEndTurnQuietMs: options.softEndTurnQuietMs ?? 1500,
-            env,
-            onEvent: options.onEvent,
-            checkTerminalAlive: checkAlive,
-          });
-          followUpCode = fRes.exitCode;
-          followUpOutput = fRes.output || "";
-          followUpErr = fRes.error;
-          followUpErrorKind = fRes.errorKind;
-        } catch (err) {
-          followUpCode = 11;
-          followUpErr = err?.message || String(err);
-        }
-      } else {
-        const fRes = await runHeadlessTurn({
-          provider,
-          cwd: realRoot,
-          prompt: FOLLOW_UP_VERDICT_PROMPT,
-          readOnly: true,
-          model: candidate.model,
-          resumeSessionId: sid,
-          stallTimeoutSec,
-          hardTimeoutSec: Math.max(0.1, remSec),
-          env,
-          platform,
-          onEvent: options.onEvent,
-        });
-        followUpCode = fRes.exitCode;
-        followUpOutput = fRes.output || "";
-        followUpErr = fRes.error;
-        followUpErrorKind = fRes.errorKind;
-      }
+      // 统一经无头 `--resume <sid>` + stdin 执行 1 次 VERDICT 追问：
+      // 避开 Windows/Unix 交互 TUI 在 `task_complete` 瞬间输入焦点未就绪或多行粘贴不提交的脆点。
+      const fRes = await runHeadlessTurn({
+        provider,
+        cwd: realRoot,
+        prompt: FOLLOW_UP_VERDICT_PROMPT,
+        readOnly: true,
+        model: candidate.model,
+        resumeSessionId: sid,
+        stallTimeoutSec,
+        hardTimeoutSec: Math.max(0.1, remSec),
+        env,
+        platform,
+        onEvent: options.onEvent,
+      });
+      const followUpCode = fRes.exitCode;
+      const followUpOutput = fRes.output || "";
+      const followUpErr = fRes.error;
+      const followUpErrorKind = fRes.errorKind;
 
       if (followUpErrorKind === "human_takeover") {
         keepTerminalAlive = true;
