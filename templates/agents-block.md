@@ -1,13 +1,13 @@
 <!-- TRELLIS:START -->
-# Flower Trellis Instructions
+# Flower Trellis 项目协作说明
 
-This project uses **Flower Trellis 1.0** (`ft`). Core workspace files live under `.trellis/`:
+本项目使用 **Flower Trellis 1.0**（`ft`）。核心协作资产位于 `.trellis/`：
 
-- `.trellis/workflow.md` — three-tier workflow and pre-edit 3–5 line intent alignment guardrail
-- `.trellis/spec/` — living engineering specs (run `ft spec lint` to detect dead paths or bloat)
-- `.trellis/tasks/` — optional multi-day task folders (managed via `ft task`)
-- `.trellis/agents/red-team.md` — read-only technical red-team role (`ft red-team`)
+- `.trellis/workflow.md` — 三尺度按需工作流与动前 3~5 行意图对齐轻护栏
+- `.trellis/spec/` — 按分层维护的活规范（可运行 `ft spec lint` 检测死路径、断链与体积膨胀）
+- `.trellis/tasks/` — 跨天或整版本任务目录（按需通过 `ft task` 管理）
+- `.trellis/agents/red-team.md` — 物理只读技术红队角色卡（`ft red-team`）
 
-Core `ft-*` skills are loaded on demand from `.claude/skills/` and `.agents/skills/`.
-Managed by Flower Trellis. Edits outside this block are preserved across `ft update`.
+14 个核心 `ft-*` Skill 按需懒加载，位于 `.claude/skills/` 与 `.agents/skills/`。
+本区块由 Flower Trellis 托管维护；区块之外的项目自定义指令在 `ft update` 升级时将完整保留。
 <!-- TRELLIS:END -->

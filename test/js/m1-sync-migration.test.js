@@ -271,7 +271,7 @@ test("M1 迁移真边界：绝不拿旧 .template-hashes.json 覆盖用户自建
     customRedTeam,
     "--force 迁移时必须先归档用户自建 red-team.md",
   );
-  assert.match(fs.readFileSync(path.join(targetForce, ".trellis/agents/red-team.md"), "utf8"), /Technical Red-Team Role/);
+  assert.match(fs.readFileSync(path.join(targetForce, ".trellis/agents/red-team.md"), "utf8"), /# 技术红队角色/);
   assert.equal(
     fs.readFileSync(path.join(targetForce, ".claude/skills/ft-spec/SKILL.md"), "utf8"),
     extSkillContent,

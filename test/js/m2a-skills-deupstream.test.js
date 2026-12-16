@@ -59,7 +59,7 @@ test("M2a 14 个核心 ft-* Skill 预算、触发词与零 .trellis/scripts/ 渲
   assert.match(ftRedTeam, /P2 \[BLOAT\]/, "ft-red-team 必须包含对冗余膨胀的优先删简分诊");
 
   const redTeamAgent = rendered.files.get(".trellis/agents/red-team.md").toString("utf8");
-  assert.match(redTeamAgent, /Proportionality & anti-bloat/, "red-team.md 必须包含反过度防御与反膨胀支柱");
+  assert.match(redTeamAgent, /比例感与反膨胀/, "red-team.md 必须包含反过度防御与反膨胀支柱");
   assert.match(redTeamAgent, /Simplification:/, "red-team.md 必须定义冗余/膨胀发现的 Bloat/Simplification 输出格式");
 });
 

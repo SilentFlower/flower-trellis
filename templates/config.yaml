@@ -1,6 +1,6 @@
-# Flower Trellis 1.0 Project Configuration
-# User-owned sections (packages, default_package, red_team, channel, session_auto_commit)
-# are preserved automatically across upgrades.
+# Flower Trellis 1.0 项目配置
+# 用户配置段（packages、default_package、red_team、channel、session_auto_commit）
+# 在 ft update 升级时自动无损保留。
 
 session_auto_commit: false
 
