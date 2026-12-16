@@ -14,7 +14,7 @@
 
 ## 核心特性
 
-- **100% MIT 净室与零环境包袱**：零 `@mindfoldhq/trellis`（零 AGPL）、零 `node-pty` 原生编译、零 `package.json postinstall`、核心运行零 Python 依赖，Node.js ≥ 18.17.0 即装即用。
+- **100% MIT 净室与零环境包袱**：零 `@mindfoldhq/trellis`（零 AGPL）、零 `node-pty` 原生编译、零 `package.json postinstall`、核心运行零 Python 依赖，Node.js ≥ 20.17.0 即装即用。
 - **三尺度按需分层 + 动前 3~5 行轻护栏**：
   - **尺度一 · 日常改动**：改法唯一直接改；多方案或范围未对齐时，动代码前发 3~5 行人话意图预告，零文件仪式、无倒计时。
   - **尺度二 · 单任务双红队门禁**：高风险改动（状态机/防重、迁移/索引、生产代码 >150 行、跨层协议）走写前设计红队（`ft-design` + `ft red-team --mode design`）与写后只读红队（`ft red-team --mode diff` + 跨层实测）。
@@ -45,7 +45,7 @@ npm i -g flower-trellis@beta
 
 也可免安装通过 `npx flower-trellis <命令>` 临时运行。
 
-- **环境要求**：Node.js ≥ 18.17.0（Linux / macOS / Windows 均支持）。
+- **环境要求**：Node.js ≥ 20.17.0（Linux / macOS / Windows 均支持）。
 - **关于 `herdr-core (hc)`**：执行 `ft init`、`ft update` 或首次使用 `ft channel` / `ft red-team` 时会自动安装 `hc`（支持传 `--no-install-hc` 跳过，离线自动进入 24h 冷却并平滑降级至零依赖 `headless` 轨道）。
 - **与旧版共存**：`1.0` 不在 `bin` 中抢占全局 `trellis` / `tl` 命令，确保老用户全局升级零 `EEXIST` 冲突；迁移完成后可按需执行 `npm uninstall -g @mindfoldhq/trellis` 清理旧上游包。
 

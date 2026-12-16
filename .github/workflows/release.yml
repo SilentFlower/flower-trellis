@@ -1,7 +1,7 @@
 # 发布工作流:推送 vX.Y.Z / vX.Y.Z-beta.N tag 时触发,按版本号发布到 npm latest / beta。
 #
-# 职责边界:版本号与 CHANGELOG 由本地 `npm run release`(commit-and-tag-version)生成并经人工
-# 把关,这里只做「发出去」的机械动作。本地 push tag 即触发本流程。
+# 职责边界:版本号、CHANGELOG 与 package.json.flowerReleaseNotes 由本地 `npm run release`
+# (`commit-and-tag-version`) 生成并经人工把关,这里只做「严格前置校验 + 发出去」的机械动作。
 #
 # 一次性前置(否则首次 npm publish 会因缺少可信发布者而失败):
 #   在 npmjs.com 的本包设置里配置 Trusted Publisher,绑定 SilentFlower/flower-trellis 仓库
@@ -29,9 +29,8 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
-      # 不拉 submodule:发布只依赖已提交的 enhancements/ 快照(prepublishOnly 的 sync 会幂等跳过)
       - name: 检出仓库
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: 判定发布通道
         id: channel
@@ -50,26 +49,36 @@ jobs:
           fi
 
       - name: 配置 Node 与 npm registry
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: "22"
           registry-url: "https://registry.npmjs.org"
+
+      # 在执行不可逆的 npm publish 前,先核验 tag/版本号/flowerReleaseNotes 一致性并抽取 CHANGELOG 段落。
+      - name: 发布前核验元数据并抽取 Release notes
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const expected = (process.env.GITHUB_REF_NAME || "").replace(/^v/, "");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (pkg.version !== expected) {
+              throw new Error(`Tag (${process.env.GITHUB_REF_NAME}) 与 package.json (${pkg.version}) 不一致`);
+            }
+            if (pkg.flowerReleaseNotes?.version !== expected || !String(pkg.flowerReleaseNotes?.body || "").trim()) {
+              throw new Error(`package.json.flowerReleaseNotes 未同步至 ${expected}`);
+            }
+          '
+          node scripts/extract-changelog.mjs "${GITHUB_REF_NAME}" "${RUNNER_TEMP}/release-notes.md"
 
       # OIDC Trusted Publishing 要求 Node ≥ 22.14.0 且 npm ≥ 11.5.1。
       # 固定 npm 11 线,避免 npm@latest 新 major 在 provenance 路径引入临时回归。
       - name: 安装 npm 11 发布工具链
         run: npm install -g npm@11.18.0
 
-      # 不跑 npm ci:publish 只需源码 + prepublishOnly 的 sync(仅用项目内 src/lib + node 内置,
-      # 无外部依赖),省去 node-pty 等原生模块在 CI 的编译,更快更稳。
-      # OIDC 模式自动带 provenance,无需 --provenance,也无需 NODE_AUTH_TOKEN。
-      # 稳定版也显式指定 latest,允许纠偏发布低于误发版本的新版本。
-      # beta 必须显式指定 dist-tag,避免 prerelease 污染默认 latest 通道。
+      # 1.0 prepublishOnly (check:licenses + check:budget) 为 100% 零外部依赖纯 Node 脚本,
+      # 无需 npm ci 即可完整把关;OIDC 模式自动签发 provenance,无需 NODE_AUTH_TOKEN。
       - name: 发布到 npm ${{ steps.channel.outputs.name }}
         run: npm publish ${{ steps.channel.outputs.publish_args }}
-
-      - name: 从 CHANGELOG 抽取本版本段落作为 Release notes
-        run: node scripts/extract-changelog.mjs "${GITHUB_REF_NAME}" "${RUNNER_TEMP}/release-notes.md"
 
       - name: 创建 GitHub Release
         env:

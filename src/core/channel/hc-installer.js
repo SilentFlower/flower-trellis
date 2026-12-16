@@ -186,7 +186,7 @@ export async function installHerdrCore(options = {}) {
       installDir,
       pathInEnv: false,
       scriptUrl,
-      hint: "请升级至 Node.js >= 18.17 或手动执行官方安装命令。",
+      hint: "请升级至 Node.js >= 20.17 或手动执行官方安装命令。",
       error: "当前 Node 运行时缺少内置 fetch",
     };
   }

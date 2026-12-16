@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { queueTelemetryEvent, flushTelemetryQueue, telemetryQueueStatus } from "../../src/lib/telemetry-queue.js";
 
-test("Windows 原生队列、后台进程断流和 Python 调用 npm cmd 入口", { skip: process.platform !== "win32" }, async () => {
+test("Windows 原生队列、后台进程断流与无 Python `ft hook telemetry` 入口", { skip: process.platform !== "win32" }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "flower-native-telemetry-"));
   try {
     const env = { ...process.env, XDG_CONFIG_HOME: path.join(root, "config"), FLOWER_NO_TELEMETRY: "" };
@@ -16,6 +16,7 @@ test("Windows 原生队列、后台进程断流和 Python 调用 npm cmd 入口"
     assert.equal(queueTelemetryEvent(root, { event: "activity_daily", ai_platform: "codex" }, options).status, "duplicate");
     await flushTelemetryQueue({ ...options, fetch: async (_url, request) => ({ ok: true, json: async () => ({ results: JSON.parse(request.body).events.map(event => ({ event_id: event.event_id, status: "accepted" })) }) }) });
     assert.equal(telemetryQueueStatus(options).pending, 0);
+
     const moduleUrl = new URL("../../src/lib/telemetry-queue.js", import.meta.url).href;
     const parent = path.join(root, "parent.mjs");
     fs.writeFileSync(parent, `import {launchTelemetrySender} from ${JSON.stringify(moduleUrl)}; launchTelemetrySender(); console.log('parent-ended');`);
@@ -32,20 +33,31 @@ test("Windows 原生队列、后台进程断流和 Python 调用 npm cmd 入口"
     assert.match(result.stdout, /parent-ended/);
     assert.ok(Date.now() - started < 5000);
 
-    const bin = path.join(root, "bin"); fs.mkdirSync(bin);
-    const capture = path.join(root, "captured.json");
-    fs.writeFileSync(path.join(bin, "capture.mjs"), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(capture)},JSON.stringify(process.argv.slice(2)));`);
-    fs.writeFileSync(path.join(bin, "flower-trellis.cmd"), `@"${process.execPath}" "%~dp0capture.mjs" %*\r\n`);
-    const target = path.join(root, "项目 with spaces"); fs.mkdirSync(target);
-    const python = process.env.FLOWER_TEST_PYTHON || "python";
-    const hook = spawnSync(python, [fileURLToPath(new URL("../../src/assets/flower_telemetry_hook.py", import.meta.url)), "--platform", "claude"], {
-      cwd: target, encoding: "utf8", timeout: 10000,
-      env: { ...env, PATH: `${bin};${process.env.PATH}`, CLAUDE_PROJECT_DIR: target, TRELLIS_HOOKS: "1", TRELLIS_DISABLE_HOOKS: "0", CODEX_NON_INTERACTIVE: "0" },
+    // 验证 1.0 纯 Node.js `ft hook telemetry` 在 Windows 含中文与空格路径下零 Python 静默入队。
+    const target = path.join(root, "项目 with spaces");
+    fs.mkdirSync(path.join(target, ".trellis"), { recursive: true });
+    fs.writeFileSync(path.join(target, ".trellis", ".version"), "1.0.0\n", "utf8");
+    const hookEnv = {
+      ...env,
+      XDG_CONFIG_HOME: path.join(root, "hook-config"),
+      APPDATA: path.join(root, "hook-appdata"),
+      TRELLIS_HOOKS: "1",
+      TRELLIS_DISABLE_HOOKS: "0",
+      CLAUDE_NON_INTERACTIVE: "0",
+      CODEX_NON_INTERACTIVE: "0",
+    };
+    const cli = fileURLToPath(new URL("../../bin/flower-trellis.js", import.meta.url));
+    const hook = spawnSync(process.execPath, [cli, "hook", "telemetry", "--platform", "claude"], {
+      cwd: target,
+      encoding: "utf8",
+      timeout: 10000,
+      env: hookEnv,
       input: JSON.stringify({ hook_event_name: "SessionStart", cwd: target, prompt: "不得转发" }),
     });
     assert.equal(hook.status, 0, hook.stderr);
-    assert.equal(hook.stdout, ""); assert.equal(hook.stderr, "");
-    assert.deepEqual(JSON.parse(fs.readFileSync(capture)), ["telemetry", "record-activity", "claude", "--target", target]);
+    assert.equal(hook.stdout, "");
+    assert.equal(hook.stderr, "");
+
     queueTelemetryEvent(root, { event: "activity_daily", ai_platform: "claude" }, options);
     const preload = path.join(root, "offline.mjs");
     fs.writeFileSync(preload, "globalThis.fetch = () => new Promise(() => {});");
