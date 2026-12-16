@@ -447,6 +447,91 @@ function listFilesRecursivelyStrict(realRoot, relDir) {
 }
 
 /**
+ * 规划旧版（0.5.x / 0.6.x）`.trellis/workspace/` 历史日记的归档清单。
+ *
+ * 为什么遇到软链或特殊文件时跳过归档并告警，而不是抛错中断迁移：
+ * 早期 0.6 项目允许用户把 `.trellis/workspace` 软链到外部共享目录（`auto_trust_trellis_symlinks`），
+ * 跳过软链既可保护外部目标不被删除，也可避免 `update-transaction` 快照扫描因软链阻断核心升级。
+ *
+ * @param {string} realRoot 项目根规范路径
+ * @returns {{files:string[],includeWorkspaceScope:boolean,removeEmptyDir:boolean,warning:string|null}} 归档规划
+ */
+function planLegacyWorkspaceArchive(realRoot) {
+  const wsAbs = path.join(realRoot, ".trellis", "workspace");
+  const rootStat = fs.lstatSync(wsAbs, { throwIfNoEntry: false });
+  if (!rootStat) {
+    return { files: [], includeWorkspaceScope: false, removeEmptyDir: false, warning: null };
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    return {
+      files: [],
+      includeWorkspaceScope: false,
+      removeEmptyDir: false,
+      warning: ".trellis/workspace 为软链或非普通目录，跳过自动归档以保护外部目标",
+    };
+  }
+
+  const files = [];
+  const walk = (absCur, relCur) => {
+    for (const entry of fs.readdirSync(absCur, { withFileTypes: true })) {
+      const relChild = `${relCur}/${entry.name}`;
+      const absChild = path.join(absCur, entry.name);
+      const stat = fs.lstatSync(absChild);
+      if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) {
+        return relChild;
+      }
+      if (stat.isDirectory()) {
+        const unsafe = walk(absChild, relChild);
+        if (unsafe) return unsafe;
+      } else {
+        files.push(relChild);
+      }
+    }
+    return null;
+  };
+
+  const unsafePath = walk(wsAbs, ".trellis/workspace");
+  if (unsafePath) {
+    return {
+      files: [],
+      includeWorkspaceScope: false,
+      removeEmptyDir: false,
+      warning: `.trellis/workspace 内含软链或特殊文件（${unsafePath}），跳过自动归档以保护原目录`,
+    };
+  }
+  files.sort((a, b) => a.localeCompare(b));
+  return {
+    files,
+    includeWorkspaceScope: true,
+    removeEmptyDir: files.length === 0,
+    warning: null,
+  };
+}
+
+/**
+ * 递归移除目标目录下所有空子目录（仅操作普通目录，绝不跨越软链）。
+ *
+ * @param {string} absDir 目录绝对路径
+ * @returns {boolean} 处理后目录本身是否为空并可移除
+ */
+function removeEmptyDirectoryTree(absDir) {
+  const stat = fs.lstatSync(absDir, { throwIfNoEntry: false });
+  if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return false;
+  for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+    const childAbs = path.join(absDir, entry.name);
+    const childStat = fs.lstatSync(childAbs, { throwIfNoEntry: false });
+    if (childStat && !childStat.isSymbolicLink() && childStat.isDirectory()) {
+      removeEmptyDirectoryTree(childAbs);
+    }
+  }
+  if (fs.readdirSync(absDir).length === 0) {
+    fs.rmdirSync(absDir);
+    return true;
+  }
+  return false;
+}
+
+/**
  * 初始化全新 1.0 项目（零 Python、零上游依赖、支持 `--dry-run`）。
  *
  * @param {string} projectRoot 目标项目根目录
@@ -737,6 +822,20 @@ export function updateProject(projectRoot, options = {}) {
     }
   }
 
+  // 旧版（0.5.x / 0.6.x）历史 .trellis/workspace/ 日记在升 1.0 时统一归档至 .trellis/.legacy-preserved/；
+  // 1.0 常规升级与卸载仍通过 SACRED_USER_PREFIXES 保护用户主动 `ft mem note` 创建的新笔记。
+  const legacyWorkspacePlan = migration.isLegacy
+    ? planLegacyWorkspaceArchive(realRoot)
+    : { files: [], includeWorkspaceScope: false, removeEmptyDir: false, warning: null };
+  if (legacyWorkspacePlan.warning) {
+    warnings.push(legacyWorkspacePlan.warning);
+  }
+  for (const rel of legacyWorkspacePlan.files) {
+    const buf = fs.readFileSync(path.join(realRoot, ...rel.split("/")));
+    const archiveTo = resolveArchiveDestination(realRoot, rel, buf, reservedArchivePaths);
+    archives.push({ from: rel, to: archiveTo, content: buf, removeSource: true });
+  }
+
   // 旧 .trellis/.flower-manifest.json / .flower-update-check.tmp 迁移与清理计划。
   const legacyManifestWrites = planLegacyManifestMigration(realRoot);
   if (migration.isLegacy) {
@@ -873,7 +972,8 @@ export function updateProject(projectRoot, options = {}) {
     pluginHints: [...pluginHints].sort((a, b) => a.localeCompare(b)),
     warnings,
     changed: fileWrites.length + hostPlan.writes.length + deletes.length + archives.length
-      + (shouldWriteConfig ? 1 : 0) + retirementPlan.retiredPlugins.length,
+      + (shouldWriteConfig ? 1 : 0) + retirementPlan.retiredPlugins.length
+      + (legacyWorkspacePlan.removeEmptyDir ? 1 : 0),
   });
 
   if (dryRun) {
@@ -884,7 +984,7 @@ export function updateProject(projectRoot, options = {}) {
   const backupBefore = backupRetention > 0 ? snapshotUpdateBackups(realRoot) : null;
   const snapshot = createUpdateSnapshot(realRoot);
   try {
-    // P0 防线：首次任何写盘前，强制将所有计划触达的排除源（如 .backup-flower）、归档目标与新增宿主纳入快照。
+    // P0 防线：首次任何写盘前，强制将所有计划触达的排除源（如 .backup-flower / 旧 workspace）、归档目标与新增宿主纳入快照。
     const plannedTouchPaths = [
       ...archives.map((item) => item.from),
       ...archives.map((item) => item.to),
@@ -893,6 +993,7 @@ export function updateProject(projectRoot, options = {}) {
       ...hostPlan.writes.map((item) => item.path),
       ...legacyManifestWrites.map((item) => item.path),
       ...(fs.existsSync(path.join(realRoot, ".trellis", ".backup-flower")) ? [".trellis/.backup-flower"] : []),
+      ...(legacyWorkspacePlan.includeWorkspaceScope ? [".trellis/workspace"] : []),
       ...(archives.length > 0 ? [LEGACY_PRESERVED_ROOT] : []),
       ".trellis/config.yaml",
       ".trellis/.template-hashes.json",
@@ -925,10 +1026,13 @@ export function updateProject(projectRoot, options = {}) {
       ...archives.filter((item) => item.removeSource).map((item) => item.from),
     ];
     pruneEmptyManagedDirectories(realRoot, removedForPrune);
-    // 若 .trellis/.backup-flower 已全部归档清空，移除空目录。
+    // 若 .trellis/.backup-flower 或旧 .trellis/workspace 已全部归档清空，移除空目录树。
     const backupFlowerAbs = path.join(realRoot, ".trellis", ".backup-flower");
-    if (fs.existsSync(backupFlowerAbs) && fs.readdirSync(backupFlowerAbs).length === 0) {
-      fs.rmdirSync(backupFlowerAbs);
+    if (fs.existsSync(backupFlowerAbs)) {
+      removeEmptyDirectoryTree(backupFlowerAbs);
+    }
+    if (legacyWorkspacePlan.includeWorkspaceScope) {
+      removeEmptyDirectoryTree(path.join(realRoot, ".trellis", "workspace"));
     }
 
     // Step 3c: 执行旧 manifest 迁移写入与删除。

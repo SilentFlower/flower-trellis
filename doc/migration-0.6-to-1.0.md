@@ -85,13 +85,14 @@ npm uninstall -g @mindfoldhq/trellis
 
 1. **全量事务快照与原子回滚**：在写盘前对 `.trellis/`、`.claude/`、`.codex/`、`.agents/`、`.flower/`、`AGENTS.md`、`.mcp.json` 建立快照与时间戳备份（`.trellis/.backup-<timestamp>`，受 `--backup-retention` 管控）。任一步骤异常即触发全量原子回滚，零半升级脏态。
 2. **神圣白名单（绝对零触碰）**：
-   - `.trellis/spec/**`（含 `guides/e2e-playbook.md`）、`.trellis/tasks/**`、`.trellis/workspace/**`、`.trellis/.developer`；
+   - `.trellis/spec/**`（含 `guides/e2e-playbook.md`）、`.trellis/tasks/**`、`.trellis/.developer`；
    - 所有项目自定义 Skill 与 Agent（不在旧 `0.5` / `0.6` 冻结清单内的目录）；
    - 所有第三方外部 Plugin（GitHub / GitLab / 本地来源）及其锁文件；
    - `.trellis/config.yaml` 中的用户配置段（`packages`、`default_package`、`red_team`、`channel`、`session_auto_commit`）经 `config-preserver` 无损合并。
-3. **旧托管垃圾按「冻结基线 + SHA-256 核对」退场**：
-   - **未修改（命中冻结基线哈希）**：自动删除；
-   - **已修改（用户手动定制过）**：**即使传入 `--force`（含 `0.6.14` `self-update` 自动透传）也严禁静默删除或覆盖**，完整保留权限位并移入 `.trellis/.legacy-preserved/<原相对路径>`；
+3. **旧托管垃圾退场与历史工作区归档**：
+   - **未修改旧托管文件（命中冻结基线哈希）**：自动删除；
+   - **已修改旧托管文件（用户手动定制过）**：**即使传入 `--force`（含 `0.6.14` `self-update` 自动透传）也严禁静默删除或覆盖**，完整保留权限位并移入 `.trellis/.legacy-preserved/<原相对路径>`；
+   - **历史 `.trellis/workspace/` 日记归档**：1.0 已取消每轮手写 `journal-*.md` 仪式，升级时会将旧 `.trellis/workspace/` 整目录原子归档至 `.trellis/.legacy-preserved/.trellis/workspace/`（保留完整内容与历史追溯；若为软链则跳过并告警保护外部目标；升至 1.0 后主动通过 `ft mem note` 新建的笔记在后续 1.0 升级中保持零触碰）；
    - **绝不误删用户自建脚本**：如 `.trellis/scripts/my-tool.py` 不在旧冻结基线内，保持原样不动。
 4. **宿主 Hook 精准摘除与替换**：
    - 在 `.claude/settings.json`、`.codex/hooks.json`、`.codex/config.toml` 中精准移除旧版 `flower_session_start.py`、`flower_update_hook.py`、`flower_telemetry_hook.py`、`flower_confirmation_hook.py`、`inject-workflow-state.py`、`inject-subagent-context.py`；

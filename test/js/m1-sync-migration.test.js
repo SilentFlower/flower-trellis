@@ -91,6 +91,9 @@ test("M1 迁移 --dry-run 零写盘且输出完整三栏预览", (t) => {
       ".claude/skills/trellis-push/SKILL.md",
       ".trellis/scripts/task.py",
       ".trellis/workflow.md",
+      ".trellis/workspace/dev/index.md",
+      ".trellis/workspace/dev/journal-1.md",
+      ".trellis/workspace/index.md",
     ],
   );
   assert.deepEqual(preview.retiredPlugins, ["flower/skill-garden"]);
@@ -120,6 +123,12 @@ test("M1 全量 0.6.14 → 1.0 迁移（含 --force 强传）保魔改、清旧�
       fs.readFileSync(path.join(target, rel)),
     ]),
   );
+  const workspaceBefore = new Map(
+    scenario.expectations.mustArchiveLegacyWorkspace.map((rel) => [
+      rel,
+      fs.readFileSync(path.join(target, rel)),
+    ]),
+  );
 
   const report = updateProject(target, { force: true, templatesRoot: tplRoot, baseline: fixtureBaseline });
   assert.equal(report.status, "updated");
@@ -134,6 +143,13 @@ test("M1 全量 0.6.14 → 1.0 迁移（含 --force 强传）保魔改、清旧�
     assert.ok(fs.existsSync(archivedPath), `魔改文件未归档: ${rel}`);
     assert.deepEqual(fs.readFileSync(archivedPath), expectedBuf, `归档文件内容损坏: ${rel}`);
   }
+  for (const [rel, expectedBuf] of workspaceBefore) {
+    const archivedPath = path.join(target, ".trellis", ".legacy-preserved", ...rel.split("/"));
+    assert.ok(fs.existsSync(archivedPath), `旧 workspace 文件未归档: ${rel}`);
+    assert.deepEqual(fs.readFileSync(archivedPath), expectedBuf, `归档 workspace 文件内容损坏: ${rel}`);
+    assert.equal(fs.existsSync(path.join(target, rel)), false, `旧 workspace 原文件应已移除: ${rel}`);
+  }
+  assert.equal(fs.existsSync(path.join(target, ".trellis/workspace")), false, "旧 .trellis/workspace 归档清空后应移除原目录");
 
   const newWorkflow = fs.readFileSync(path.join(target, ".trellis/workflow.md"), "utf8");
   assert.ok(Buffer.byteLength(newWorkflow, "utf8") <= 6 * 1024, "1.0 workflow.md 必须 <= 6 KB");
@@ -185,6 +201,29 @@ test("M1 全量 0.6.14 → 1.0 迁移（含 --force 强传）保魔改、清旧�
   assert.equal(second.migratedFrom, null);
   assert.equal(second.changed, 0);
   assert.deepEqual(snapshotDirectoryFingerprint(target), afterFirst);
+
+  // 升至 1.0 后若用户主动通过 ft mem note 创建新 .trellis/workspace/ 笔记，常规 1.0 升级绝不可归档或删除。
+  const noteRel = ".trellis/workspace/dev/notes.md";
+  const noteAbs = path.join(target, noteRel);
+  fs.mkdirSync(path.dirname(noteAbs), { recursive: true });
+  fs.writeFileSync(noteAbs, "- 2026-12-16 1.0 note\n", "utf8");
+  const third = updateProject(target, { force: true, templatesRoot: tplRoot });
+  assert.equal(third.migratedFrom, null);
+  assert.equal(third.preservedOrArchived.archived.length, 0);
+  assert.equal(fs.readFileSync(noteAbs, "utf8"), "- 2026-12-16 1.0 note\n");
+
+  // 软链 .trellis/workspace 在 0.6→1.0 迁移中必须跳过归档并告警，绝不触碰外部目录。
+  const symlinkProj = makeTempDir(t, "flower-m1-ws-symlink-");
+  const externalWs = makeTempDir(t, "flower-m1-ws-external-");
+  fs.writeFileSync(path.join(externalWs, "shared-journal.md"), "# shared\n", "utf8");
+  materializeLegacy0614Fixture(symlinkProj);
+  fs.rmSync(path.join(symlinkProj, ".trellis", "workspace"), { recursive: true, force: true });
+  fs.symlinkSync(externalWs, path.join(symlinkProj, ".trellis", "workspace"), process.platform === "win32" ? "junction" : "dir");
+  const symlinkReport = updateProject(symlinkProj, { force: true, templatesRoot: tplRoot, baseline: fixtureBaseline });
+  assert.equal(symlinkReport.status, "updated");
+  assert.ok(symlinkReport.warnings.some((w) => w.includes(".trellis/workspace")));
+  assert.equal(fs.readFileSync(path.join(externalWs, "shared-journal.md"), "utf8"), "# shared\n");
+  assert.equal(fs.lstatSync(path.join(symlinkProj, ".trellis", "workspace")).isSymbolicLink(), true);
 });
 
 test("M1 P0 防线：旧 .template-hashes.json 误录用户自建文件与 state.patches.resultHash 均绝不误删", (t) => {

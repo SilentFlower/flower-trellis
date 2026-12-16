@@ -257,6 +257,7 @@ test("M0 离线 0.6.14 回归 fixture 可脱离上游秒级复现全部双平台
 
   for (const group of [
     scenario.expectations.mustPreserveUntouched,
+    scenario.expectations.mustArchiveLegacyWorkspace,
     scenario.expectations.mustArchiveToLegacyPreservedEvenWithForce,
     scenario.expectations.mustDeleteUnmodifiedSamples,
     scenario.expectations.realMitBaselineBackedPaths,

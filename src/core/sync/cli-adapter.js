@@ -61,7 +61,12 @@ export function printV1UpdateReport(report, output = console) {
 
   const preservedLines = [
     ...report.preservedOrArchived.kept.map((p) => `原样保留: ${p}`),
-    ...report.preservedOrArchived.archived.map(({ from, to }) => `魔改归档: ${from} → ${to}`),
+    ...report.preservedOrArchived.archived.map(({ from, to }) => {
+      const label = (from.startsWith(".trellis/workspace/") || from.startsWith(".trellis/.backup-flower/"))
+        ? "历史归档"
+        : "魔改归档";
+      return `${label}: ${from} → ${to}`;
+    }),
   ];
   printSection(output, "【原样保留 / 移入 .legacy-preserved/ 映射】", preservedLines);
 

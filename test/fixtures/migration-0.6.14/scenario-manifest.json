@@ -13,8 +13,6 @@
       ".trellis/spec/frontend/index.md",
       ".trellis/tasks/01-active-feature/task.json",
       ".trellis/tasks/01-active-feature/prd.md",
-      ".trellis/workspace/dev/index.md",
-      ".trellis/workspace/dev/journal-1.md",
       ".trellis/.developer",
       ".claude/skills/my-custom-skill/SKILL.md",
       ".agents/skills/my-custom-skill/SKILL.md",
@@ -23,6 +21,11 @@
       ".claude/skills/acme-helper/SKILL.md",
       ".agents/skills/acme-helper/SKILL.md",
       "pom.xml"
+    ],
+    "mustArchiveLegacyWorkspace": [
+      ".trellis/workspace/dev/index.md",
+      ".trellis/workspace/dev/journal-1.md",
+      ".trellis/workspace/index.md"
     ],
     "mustArchiveToLegacyPreservedEvenWithForce": [
       ".trellis/workflow.md",

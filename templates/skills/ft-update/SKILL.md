@@ -25,5 +25,5 @@ ft update-all --root <workspace-root>
 ```
 
 ## 安全提醒
-- 升级前后均不触碰 `.trellis/spec/`、`.trellis/tasks/`、`.trellis/workspace/` 与用户自建 Skill/Agent；
+- 升级前后均不触碰 `.trellis/spec/`、`.trellis/tasks/` 与用户自建 Skill/Agent；从 `0.5.x`/`0.6.x` 首次升至 `1.0` 时，旧 `.trellis/workspace/` 历史日记会安全归档至 `.trellis/.legacy-preserved/`（零丢失且支持异常回滚），1.0 常规升级不触碰新建笔记；
 - 若是从 `0.6.x` 首次升至 `1.0`，升级完成后可按提示手动清理旧全局包 `npm uninstall -g @mindfoldhq/trellis`；若需 Java Maven 辅助，按需执行 `ft plugin add flower/java-maven`。
