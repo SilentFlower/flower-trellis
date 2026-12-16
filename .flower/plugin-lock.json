@@ -5,36 +5,6 @@
         "approvalDigest": null,
         "denied": [],
         "granted": [
-          "content.scripts",
-          "content.skills",
-          "patch.adapter",
-          "patch.hook",
-          "patch.insert",
-          "patch.migration",
-          "patch.remove",
-          "patch.replace"
-        ],
-        "profile": "system"
-      },
-      "commit": null,
-      "compatibility": {
-        "flower": "*"
-      },
-      "dependencies": {},
-      "id": "flower/skill-garden",
-      "integrity": "sha256:eda0aa0a9c56007e7b3a76c6f8d57a82ac9ae4b1e2d79e9f1961df159b3d2109",
-      "source": {
-        "id": "flower",
-        "reference": "package:skill-garden:0.6",
-        "type": "builtin"
-      },
-      "version": "0.6.13"
-    },
-    {
-      "capabilities": {
-        "approvalDigest": null,
-        "denied": [],
-        "granted": [
           "content.skills"
         ],
         "profile": "standard"
@@ -62,7 +32,6 @@
     }
   ],
   "roots": [
-    "flower/skill-garden",
     "rd-guide/rd-guide"
   ],
   "schemaVersion": 1

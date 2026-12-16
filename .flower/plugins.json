@@ -1,11 +1,6 @@
 {
   "plugins": [
     {
-      "id": "flower/skill-garden",
-      "source": "flower",
-      "version": "0.6.13"
-    },
-    {
       "contentSelection": {
         "skills": [
           "xhgj-gitlab-collaboration"

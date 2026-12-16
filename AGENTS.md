@@ -1,23 +1,15 @@
 <!-- TRELLIS:START -->
-# Trellis Instructions
+# Flower Trellis Instructions
 
-These instructions are for AI assistants working in this project.
+This project uses **Flower Trellis 1.0** (`ft`). Core workspace files live under `.trellis/`:
 
-This project is managed by Trellis. The working knowledge you need lives under `.trellis/`:
+- `.trellis/workflow.md` — three-tier workflow and pre-edit 3–5 line intent alignment guardrail
+- `.trellis/spec/` — living engineering specs (run `ft spec lint` to detect dead paths or bloat)
+- `.trellis/tasks/` — optional multi-day task folders (managed via `ft task`)
+- `.trellis/agents/red-team.md` — read-only technical red-team role (`ft red-team`)
 
-- `.trellis/workflow.md` — development phases, when to create tasks, skill routing
-- `.trellis/spec/` — package- and layer-scoped coding guidelines (read before writing code in a given layer)
-- `.trellis/workspace/` — per-developer journals and session traces
-- `.trellis/tasks/` — active and archived tasks (PRDs, research, jsonl context)
-
-If a Trellis command is available on your platform (e.g. `/trellis:finish-work`, `/trellis:continue`), prefer it over manual steps. Not every platform exposes every command.
-
-If you're using Codex or another agent-capable tool, additional project-scoped helpers may live in:
-- `.agents/skills/` — reusable Trellis skills
-- `.codex/agents/` — optional custom subagents
-
-Managed by Trellis. Edits outside this block are preserved; edits inside may be overwritten by a future `trellis update`.
-
+Core `ft-*` skills are loaded on demand from `.claude/skills/` and `.agents/skills/`.
+Managed by Flower Trellis. Edits outside this block are preserved across `ft update`.
 <!-- TRELLIS:END -->
 
 # Project Instructions
