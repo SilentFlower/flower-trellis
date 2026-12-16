@@ -180,9 +180,18 @@ function isUpdatePromptSuppressed(cache, promptKey, nowMs) {
 function summarizeSpecHealth(projectRoot) {
   try {
     const report = lintProjectSpecs(projectRoot);
-    const indexes = report.files.filter((item) => item.file.endsWith("/index.md") || item.file === ".trellis/spec/index.md").length;
+    const indexFiles = report.files
+      .filter((item) => item.file.endsWith("/index.md") || item.file === ".trellis/spec/index.md")
+      .map((item) => item.file.replace(/^\.trellis\/spec\//, ""));
+    const indexes = indexFiles.length;
+    const indexHint = indexFiles.length > 0
+      ? ` [${indexFiles.slice(0, 3).join(", ")}${indexFiles.length > 3 ? ", ..." : ""}]`
+      : "";
+    const findHint = report.scannedFiles > 0
+      ? " Use `ft spec find \"<keywords>\"` before SOP/release/cross-module work."
+      : "";
     if (report.errors === 0 && report.warnings === 0) {
-      return `Specs: ${report.scannedFiles} docs (${indexes} indexes) under .trellis/spec/ — healthy.`;
+      return `Specs: ${report.scannedFiles} docs (${indexes} indexes)${indexHint} under .trellis/spec/ — healthy.${findHint}`;
     }
     // 优先展示有 error 的病灶文件（最多 3 个），避免静态“去跑 spec lint”造成盲视。
     const orderedFiles = [...report.files]
@@ -191,7 +200,7 @@ function summarizeSpecHealth(projectRoot) {
       .slice(0, 3)
       .map((item) => item.file.replace(/^\.trellis\/spec\//, ""));
     const sample = orderedFiles.length > 0 ? ` (e.g. ${orderedFiles.join(", ")})` : "";
-    return `Specs: ${report.scannedFiles} docs (${indexes} indexes) — ATTENTION: ${report.errors} error(s), ${report.warnings} warning(s)${sample}. Run \`ft spec lint\` and prune via \`ft-spec\`.`;
+    return `Specs: ${report.scannedFiles} docs (${indexes} indexes)${indexHint} — ATTENTION: ${report.errors} error(s), ${report.warnings} warning(s)${sample}. Run \`ft spec lint\` and prune via \`ft-spec\`.${findHint}`;
   } catch {
     const fallback = countSpecFiles(projectRoot);
     return `Specs: ${fallback.total} docs (${fallback.indexes} indexes) under .trellis/spec/.`;

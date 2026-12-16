@@ -11,6 +11,7 @@ import {
   runSessionStartHook,
   runTelemetryHook,
 } from "../../src/core/runtime/hook.js";
+import { findProjectSpecs } from "../../src/core/runtime/spec-find.js";
 import { lintProjectSpecs } from "../../src/core/runtime/spec-lint.js";
 import {
   completeTask,
@@ -69,7 +70,8 @@ test("M1 ft hook session-start 支持 Claude/Codex 双端零 Python 运行、子
     assert.equal(parsed.hookSpecificOutput.hookEventName, "SessionStart");
     const ctx = parsed.hookSpecificOutput.additionalContext;
     assert.match(ctx, /12-15-hook-smoke/);
-    assert.match(ctx, /Specs: 1 docs \(1 indexes\)/);
+    assert.match(ctx, /Specs: 1 docs \(1 indexes\) \[guides\/index\.md\]/);
+    assert.match(ctx, /ft spec find/);
     assert.match(ctx, /9\.9\.9/);
   }
 
@@ -121,7 +123,7 @@ test("M1 ft hook session-start 支持 Claude/Codex 双端零 Python 运行、子
 
   // 1c. Spec 存在真实病灶（死路径）与未归档已完成任务时，SessionStart 自动在上下文里主动触发清理提示；健康时静默不刷屏。
   const healthyCtx = runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext;
-  assert.match(healthyCtx, /Specs: 1 docs \(1 indexes\) under \.trellis\/spec\/ — healthy\./);
+  assert.match(healthyCtx, /Specs: 1 docs \(1 indexes\) \[guides\/index\.md\] under \.trellis\/spec\/ — healthy\./);
   assert.doesNotMatch(healthyCtx, /ATTENTION:/);
   assert.doesNotMatch(healthyCtx, /Completed unarchived tasks:/);
 
@@ -389,6 +391,177 @@ test("M1 ft spec lint 覆盖死链、死路径、预算、腐烂味、applies_to
   assert.ok(repoReport.scannedFiles >= 8);
   assert.equal(repoReport.errors, 0, JSON.stringify(repoReport.findings));
   assert.equal(repoReport.warnings, 0, JSON.stringify(repoReport.findings));
+});
+
+test("M1 ft spec find / route 覆盖 SOP 触发词、index 描述、applies_to、大文档章节定位与防误报边界", (t) => {
+  // 1. 本仓真实 SOP 路由验收：中文发版查询、route 别名、--files 路径匹配与无关查询零噪音。
+  for (const args of [
+    ["spec", "find", "发版 beta", "--target", ROOT, "--json"],
+    ["spec", "find", "发个新版本", "--target", ROOT, "--json"],
+    ["spec", "route", "release", "--target", ROOT, "--json"],
+  ]) {
+    const res = runCli(args);
+    assert.equal(res.status, 0, res.stderr);
+    const parsed = JSON.parse(res.stdout);
+    assert.ok(parsed.candidates.length >= 1, `${args.join(" ")} 应命中发版规范`);
+    assert.equal(parsed.candidates[0].path, ".trellis/spec/flower-trellis/cli/release-and-quality.md");
+    assert.equal(parsed.candidates[0].confidence, "high");
+    assert.equal(parsed.candidates[0].loadStrategy, "full");
+  }
+
+  const byFile = runCli(["spec", "find", "--files", "src/core/sync/engine.js", "--target", ROOT, "--json"]);
+  assert.equal(byFile.status, 0, byFile.stderr);
+  const byFileJson = JSON.parse(byFile.stdout);
+  assert.equal(byFileJson.candidates.length, 1, "精确子文档命中时目录 index.md 不应抢占前排");
+  assert.equal(byFileJson.candidates[0].path, ".trellis/spec/flower-trellis/cli/sync-and-migration.md");
+  assert.equal(byFileJson.candidates[0].confidence, "high");
+
+  const unrelated = runCli(["spec", "find", "烹饪红烧肉菜谱", "--target", ROOT, "--json"]);
+  assert.equal(unrelated.status, 0, unrelated.stderr);
+  assert.equal(JSON.parse(unrelated.stdout).candidates.length, 0);
+
+  // 2. 独立沙盒验证核心算法与防误报边界。
+  const target = makeTempDir(t, "flower-m1-spec-find-");
+  const outside = makeTempDir(t, "flower-m1-spec-find-outside-");
+  fs.mkdirSync(path.join(target, ".trellis", "spec", "ops"), { recursive: true });
+  fs.mkdirSync(path.join(target, ".trellis", "spec", "billing"), { recursive: true });
+  fs.mkdirSync(path.join(target, ".trellis", "spec", "archive"), { recursive: true });
+
+  // 2a. index.md 表格中文摘要赋能纯英文文件名 SOP，且 index.md 自身不抢位。
+  fs.writeFileSync(
+    path.join(target, ".trellis", "spec", "ops", "index.md"),
+    [
+      "# 运维索引",
+      "",
+      "| 文档 | 说明 |",
+      "| --- | --- |",
+      "| [灰度上线指南](./rollout.md) | 线上灰度发版、金丝雀切流与紧急回滚 SOP |",
+      "| [标签规范](./tag-sop.md) | Git 标签与版本发布触发词示例 |",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(target, ".trellis", "spec", "ops", "rollout.md"),
+    "# Rollout Guide\n\nCanary traffic switching steps.\n",
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(target, ".trellis", "spec", "ops", "tag-sop.md"),
+    [
+      "---",
+      "kind: sop",
+      "triggers: [tag, npm publish]",
+      "---",
+      "# Tag SOP",
+      "",
+      "Create annotated tags only after green CI.",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  // 2b. 目录级 index.md applies_to 兜底（子文档未声明 applies_to 时触发），且严格区分目录前缀边界。
+  fs.writeFileSync(
+    path.join(target, ".trellis", "spec", "billing", "index.md"),
+    "---\napplies_to: [packages/billing/**]\n---\n# Billing Index\n\n- [Invoice](./invoice.md)\n",
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(target, ".trellis", "spec", "billing", "invoice.md"),
+    "# Invoice Rules\n\n唯一出现的六字短语：跨区对账校准。\n",
+    "utf8",
+  );
+
+  // 2c. 大文档（> 10 KB）章节定位、围栏代码伪标题隔离与非路由正反例章节屏蔽。
+  const padding = Array.from({ length: 180 }, (_, idx) => `- filler line ${idx}: routine background note without special domain terms.`).join("\n");
+  fs.writeFileSync(
+    path.join(target, ".trellis", "spec", "ops", "large-runbook.md"),
+    [
+      "# Large Production Runbook",
+      "",
+      "## Background",
+      "",
+      padding,
+      "",
+      "## Database Failover Procedure",
+      "",
+      "```bash",
+      "# Fake Heading Inside Code Fence",
+      "pg_ctl promote",
+      "```",
+      "",
+      "Verify replica lag and promote standby cluster before switching DNS for failover.",
+      "",
+      "## Wrong vs Correct",
+      "",
+      "Never run quantum_banana_reset in production.",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  // 2d. archive/ 与仓外软链必须被安全忽略。
+  fs.writeFileSync(
+    path.join(target, ".trellis", "spec", "archive", "old-release.md"),
+    "---\ntriggers: [archived_secret_token]\n---\n# Archived\n",
+    "utf8",
+  );
+  const outsideFile = path.join(outside, "leak.md");
+  fs.writeFileSync(outsideFile, "---\ntriggers: [symlink_secret_token]\n---\n# Leak\n", "utf8");
+  fs.symlinkSync(outsideFile, path.join(target, ".trellis", "spec", "ops", "leak-link.md"));
+
+  // 验证 index.md 摘要召回与不抢位。
+  const rolloutHit = findProjectSpecs(target, { query: "金丝雀 灰度发版" });
+  assert.equal(rolloutHit.candidates.length, 1);
+  assert.equal(rolloutHit.candidates[0].path, ".trellis/spec/ops/rollout.md");
+  assert.equal(rolloutHit.candidates[0].confidence, "high");
+
+  // 验证 ASCII trigger 词边界：stage 不误中 tag，打tag 精准命中。
+  assert.equal(findProjectSpecs(target, { query: "stage storage vintage" }).candidates.length, 0);
+  const tagHit = findProjectSpecs(target, { query: "打tag准备发布" });
+  assert.equal(tagHit.candidates[0]?.path, ".trellis/spec/ops/tag-sop.md");
+  assert.equal(tagHit.candidates[0]?.confidence, "high");
+
+  // 验证 applies_to 目录兜底与前缀边界（不误中 packages/billing-v2/）。
+  const billingFallback = findProjectSpecs(target, { files: ["packages/billing/service.js"] });
+  assert.equal(billingFallback.candidates.length, 1);
+  assert.equal(billingFallback.candidates[0].path, ".trellis/spec/billing/index.md");
+  assert.equal(billingFallback.candidates[0].confidence, "medium");
+  assert.equal(findProjectSpecs(target, { files: ["packages/billing-v2/service.js"] }).candidates.length, 0);
+
+  // 验证大文档章节感知加载与非路由负例章节屏蔽。
+  const largeHit = findProjectSpecs(target, { query: "database failover standby" });
+  assert.equal(largeHit.candidates[0]?.path, ".trellis/spec/ops/large-runbook.md");
+  assert.equal(largeHit.candidates[0]?.loadStrategy, "sections");
+  assert.equal(largeHit.candidates[0]?.sections.length, 1);
+  assert.match(largeHit.candidates[0].sections[0].heading, /Database Failover Procedure/);
+  assert.ok(largeHit.candidates[0].sections[0].startLine > 180);
+  assert.equal(
+    findProjectSpecs(target, { query: "quantum_banana_reset" }).candidates.length,
+    0,
+    "Wrong vs Correct 负例章节正文不得反向召回整篇规范",
+  );
+
+  // 验证中文 n-gram 重叠归约：单个 6 字正文短语只计 1 个语义命中，绝不膨胀越过纯正文阈值。
+  assert.equal(
+    findProjectSpecs(target, { query: "跨区对账校准" }).candidates.length,
+    0,
+    "无标题/路径/索引锚点时，单个连续中文正文词不应因 n-gram 膨胀被误召回",
+  );
+
+  // 验证 archive/ 与软链绝不被扫描。
+  assert.equal(findProjectSpecs(target, { query: "archived_secret_token" }).candidates.length, 0);
+  assert.equal(findProjectSpecs(target, { query: "symlink_secret_token" }).candidates.length, 0);
+
+  // 3. CLI 参数与 --help 契约（无效目标目录零写盘退出 0；缺参或越界 limit 返回 2）。
+  const helpRes = runCli(["spec", "find", "--help", "--target", path.join(target, "nonexistent-dir")]);
+  assert.equal(helpRes.status, 0, helpRes.stderr);
+  assert.match(helpRes.stdout, /spec find/);
+  assert.equal(runCli(["spec", "find", "--target", target]).status, 2);
+  assert.equal(runCli(["spec", "find", "foo", "--limit", "0", "--target", target]).status, 2);
+  assert.equal(runCli(["spec", "find", "foo", "--limit", "99", "--target", target]).status, 2);
+  assert.equal(runCli(["spec", "find", "--files", "--target", target]).status, 2);
 });
 
 test("M1 默认 1.0 CLI 真实进程端到端跑通 update --dry-run / update --force / status / disable / enable / uninstall", (t) => {

@@ -23,8 +23,9 @@
   - 默认自动安装跨平台单二进制 `herdr-core (hc)`（Apache-2.0，支持 Linux / macOS / Windows ConPTY），后台零弹窗运行原版只读 Claude / Codex TUI，运行中随时 `ft channel attach --last` 实时围观（`Ctrl+\` 退围观绝不杀后台）；
   - 未安装 `hc`、离线环境或传 `--headless` 时自动平滑降级为零依赖流式管道（`claude -p --output-format stream-json` / `codex exec --json` + `stdin`）；
   - 叠加轮次前后工作区 SHA-256 指纹核验（`exit 13`）与 9 种确定性 Fail-Closed 退出码。
-- **活规范体检（`ft spec lint`）与无 Python Hook（`ft hook`）**：
-  - 纯 Node.js 巡检 `.trellis/spec/**/*.md` 的死链、死路径、体积预算（提醒 200 行/10 KB，红线 400 行/20 KB）、静态 ASCII 目录树与硬编码行号；
+- **活规范发现/体检（`ft spec find` / `ft spec lint`）与无 Python Hook（`ft hook`）**：
+  - `ft spec find "<关键词>" [--files ...]`（别名 `route`）用纯 Node.js 按中英文意图、`index.md` 摘要、`triggers` 与 `applies_to` 精准路由项目 SOP/规范，大文档自动给出章节级行号加载计划；
+  - `ft spec lint` 纯 Node.js 巡检 `.trellis/spec/**/*.md` 的死链、死路径、体积预算（提醒 200 行/10 KB，红线 400 行/20 KB）、静态 ASCII 目录树与硬编码行号；
   - `ft hook session-start` / `ft hook telemetry` 取代旧版 6 个 Python Hook，彻底告别 Windows `python3 -X utf8` 兼容坑。
 - **核心 vs 插件清晰分界**：核心 14 个 `ft-*` Skill 语言无关（总预算 ≤ 140 KB）；语言专属工具（如 `flower/java-maven`）、6 个垂直工具（`flower/common-skills`）与团队 GitHub/GitLab 外部插件均按需安装、默认零灌入。
 
@@ -65,7 +66,8 @@ ft init -y --codex
 ft update --dry-run
 ft update
 
-# 3. 巡检 .trellis/spec/ 文档健康度
+# 3. 路由发现项目 SOP/规范 & 巡检 .trellis/spec/ 健康度
+ft spec find "发版"
 ft spec lint
 
 # 4. 发起一轮物理只读跨端红队审查（默认 Claude ↔ Codex 异构互审）
@@ -90,7 +92,7 @@ ft channel doctor
 | `ft status \| enable \| disable` | 项目级开关：查看状态、彻底停用或恢复全部平台集成 |
 | `ft hook <session-start\|telemetry>` | 纯 Node.js 无 Python 宿主 Hook 运行时（Claude Code / Codex 共用） |
 | `ft task <new\|list\|current\|complete\|archive>` | 极简任务目录与活跃指针管理（`complete` 默认按月自动归档，不向业务仓拷脚本） |
-| `ft spec lint [--json] [--strict]` | 确定性 `.trellis/spec/` 健康体检（死链、死路径、体积预算、ASCII 目录树、硬编码行号、`applies_to` 漂移） |
+| `ft spec <find\|lint> [...]` | 纯 Node.js `.trellis/spec/` SOP/规范路由发现（支持中英文关键词、`--files` 与章节定位）及确定性健康体检（死链、死路径、体积预算等） |
 | `ft channel <setup\|doctor\|run\|ls\|get\|attach\|read\|send\|wait\|interrupt\|kill\|rm\|open>` | 基于 `herdr-core (hc)` 的跨平台持久终端与多 Agent 协作通道 |
 | `ft red-team [--mode design\|diff]` | 一等公民物理只读跨端技术红队（`hc` 后台 TUI + `headless` 双轨，9 种确定性退出码） |
 | `ft loop <start\|next\|status\|red-team\|commit\|fail\|stop>` | 极简原生显式 DAG 任务循环状态机（状态存 `.trellis/.runtime/loop/`，精确本地 `commit-only`） |

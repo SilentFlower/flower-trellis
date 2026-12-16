@@ -13,11 +13,12 @@ applies_to: [src/core/runtime/**, src/core/loop/**, src/core/mem/**, src/lib/ver
 - **管道防挂起**：`readHookStdinJson` 在 TTY 或短超时（默认 200ms）后必须立刻移除监听器并 `unref`，绝不阻塞 Claude Code / Codex 启动。
 - **零插件项目缓存**：`src/lib/self-check.js` 与 `src/lib/update-check.js` 对默认零插件 1.0 项目须依托 `.trellis/.version` 正常持久化 `lastRemote` 缓存（仅非 `--dry-run` 时）。
 
-## `ft spec lint`（确定性活规范体检）
+## `ft spec`（活规范路由发现与确定性体检）
 
-- `src/core/runtime/spec-lint.js` 只做 100% 确定性跨语言体检：死链（`dead-link`）、死路径（`dead-path`）、体积预算（提醒 200 行/10 KB，红线 400 行/20 KB）、静态 ASCII 目录树（`ascii-tree`）、硬编码行号（`hardcoded-line-ref`）与 frontmatter `applies_to` 失效（`applies-to-missing`）。
+- **SOP / 规范路由发现（`ft spec find` / `route`）**：`src/core/runtime/spec-find.js` 以零依赖纯 Node.js 取代旧版 Python 路由脚本（业务仓框架脚本目录恒为 `0 B`），融合中英文分词 + 重叠 n-gram 归约、frontmatter `triggers`（ASCII 词边界保护）与 `applies_to` glob、`index.md` 描述采集、非路由正反例章节屏蔽与大文档（> 10 KB）章节行号加载计划；纯目录型 `index.md` 默认为子文档赋能而不抢占前排候选。
+- **确定性健康体检（`ft spec lint`）**：`src/core/runtime/spec-lint.js` 只做 100% 确定性跨语言体检：死链（`dead-link`）、死路径（`dead-path`）、体积预算（提醒 200 行/10 KB，红线 400 行/20 KB）、静态 ASCII 目录树（`ascii-tree`）、硬编码行号（`hardcoded-line-ref`）与 frontmatter `applies_to` 失效（`applies-to-missing`）。
 - 路径解析顺序：先剥 `#anchor`，再提取尾部 `:行号`（兼容 `file::symbol:42`），再剥离 `::symbol`（避免 Rust/C++ 符号误报死路径），再补检 `:行号`（兼容 `file:42::symbol`），确保行号告警不被截断吞掉。
-- 自动跳过 `.trellis/spec/` 下的可选 `archive/` 子目录与临时运行目录前缀。
+- 发现与体检均自动跳过 `.trellis/spec/` 下的可选 `archive/` 子目录、隐藏路径与符号链接。
 
 ## `ft loop`（极简原生 DAG 循环状态机）
 

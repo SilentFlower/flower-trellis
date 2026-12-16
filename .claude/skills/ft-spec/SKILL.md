@@ -1,24 +1,32 @@
 ---
 name: ft-spec
-description: "读取、初始化、精炼更新或瘦身清理 `.trellis/spec/` 活规范（配合 `ft spec lint` 巡检死路径/超预算/目录树味，遵循先下沉程序再原地覆盖禁追加原则）。触发：看规范、查 spec、更新规范、更新 spec、初始化规范、清理 spec、prune spec、spec lint。"
+description: "发现、读取、初始化、精炼更新或瘦身清理 `.trellis/spec/` 活规范与 SOP（配合 `ft spec find` 按意图/文件路径路由及 `ft spec lint` 巡检死路径/超预算/目录树味，遵循先下沉程序再原地覆盖禁追加原则）。触发：看规范、查 spec、找 SOP、发版规范、更新规范、更新 spec、初始化规范、清理 spec、prune spec、spec find、spec lint。"
 ---
 
-# `ft-spec` — 活规范读取、精炼更新与防腐瘦身
+# `ft-spec` — 活规范发现、读取、精炼更新与防腐瘦身
 
-`.trellis/spec/` 只存放**无法直接从代码一眼看出、且无法通过单测/Linter 机械约束的高价值工程不变量**（架构边界、状态所有权、跨层协议、已踩过的 Why-Not 禁区）。
+`.trellis/spec/` 只存放**无法直接从代码一眼看出、且无法通过单测/Linter 机械约束的高价值工程不变量与专项 SOP**（架构边界、状态所有权、跨层协议、发版/迁移/排障流程、已踩过的 Why-Not 禁区）。
 
 ## 四大模式
 
-### 1. 读取规范（开发前）
-1. 只读与本次改动相关的 `.trellis/spec/<layer>/index.md` 及目标子文档，禁止把无关层全量灌入上下文。
-2. 若发现规范与真实代码明显冲突，以真实代码为准并在完成改动后同步修正规范。
+### 1. 发现与读取规范（开发或执行 SOP 前）
+1. **优先运行 `ft spec find` 精准路由**（特别适用于发版、迁移、部署、排障等跨目录专项 SOP 或多包大仓）：
+   ```bash
+   ft spec find "<动作或领域关键词>"
+   ft spec find --files src/path/to/file.js
+   ```
+   按返回的 `load_strategy` 执行：`full` 读全文，`sections` 仅按给定行号区间读取命中章节，`outline` 先看标题再按需展开；无命中时不要盲目把整个 `.trellis/spec/` 灌入上下文。
+2. 若已明确所在分层，也可直接读 `.trellis/spec/<layer>/index.md` 及目标子文档。
+3. 若发现规范与真实代码明显冲突，以真实代码为准并在完成改动后同步修正规范。
 
 ### 2. 初始化规范（新项目）
-1. 仅按当前项目真实存在的分层创建最小索引（如 `backend/index.md`、`frontend/index.md`、`guides/index.md`）。
-2. 每份文件顶部可选标注适用范围：
+1. 仅按当前项目真实存在的分层创建最小索引（如 `backend/index.md`、`frontend/index.md`、`guides/index.md`），并在 `index.md` 表格/列表里为每篇子文档写清中文/英文用途摘要（`ft spec find` 会自动采集索引描述）。
+2. 每份文件顶部可选标注适用范围与 SOP 触发词（专项流程如发版、热修、排障强烈建议补充 `triggers`）：
    ```yaml
    ---
    applies_to: [src/api/**]
+   kind: sop            # 可选：sop / spec / guide
+   triggers: [发版, 发布, release]  # 可选：命中即高置信度召回
    ---
    ```
 3. **严禁写入**：静态 ASCII 目录树（`├──`/`└──`）、源码行号引用（`:120-145`）、纯格式/命名等可交由 ESLint/Ruff/Checkstyle 检查的机械规则。

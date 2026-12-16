@@ -1,5 +1,7 @@
 ---
 applies_to: [.github/workflows/**, scripts/**, test/js/**, src/cli.js, src/commands/**]
+kind: sop
+triggers: [发版, 发布, 发个版本, 新版本, release, publish, npm publish, beta, tag]
 ---
 
 # 质量门禁、CLI 契约与发布流程
