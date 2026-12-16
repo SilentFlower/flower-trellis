@@ -20,7 +20,7 @@ ft red-team --mode diff "Audit current workspace changes"
 ft red-team --mode diff --resume last --context "Round 1 rejected as intentional: <摘要>" "Review only Round 2 fixes"
 ```
 
-可选覆写：`--provider <codex|claude>`、`--model <model>`、`--resume <session-id|last>`、`--role <file>`（临时替换角色卡）、`--tui`（默认优先右侧原版 TUI 并自动回收 `VERDICT`）、`--headless`（强制 `-p`/`exec` 降级流式）、`--interactive`（纯人工接管立即返回 `exit 3`）、`--json`。
+可选覆写：`--provider <codex|claude>`、`--model <model>`、`--resume <session-id|last>`、`--role <file>`（临时替换角色卡）、`--headless`（默认静默后台 `-p`/`exec` 运行，零弹窗且保存会话，用户需要打开查看/追问时可执行 `ft channel open --last`）、`--tui`（按需弹原版只读 TUI 并自动回收 `VERDICT`）、`--interactive`（纯人工接管立即返回 `exit 3`）、`--json`。
 
 ## 退出码处理（Fail-Closed）
 - `0`：`VERDICT: PASS` → 直接通过；

@@ -278,13 +278,14 @@ export async function runRedTeam(projectRoot, options = {}) {
     };
   }
 
-  // 默认优先 TUI 自动闭环模式：在可分屏终端右侧弹出原版只读 TUI 并监听官方落盘自动回收 VERDICT；
-  // 无分屏宿主 / 拉起失败 / 上下文超 argv 阈值 / 显式 `--keep-channel` 或 `--headless` 时自动降级走 `-p` / `codex exec`。
+  // 默认静默后台流式执行（`-p` / `codex exec`，零弹窗且落盘保存 sessionId，事后可随时 `ft channel open --last` 打开原版 TUI 接管）；
+  // 仅当显式指定 `--tui` / `FLOWER_RED_TEAM_TRANSPORT=tui` / `red_team.transport: tui` 时才弹出原版只读 TUI，
+  // 且在无分屏宿主 / 拉起失败 / 上下文超 argv 阈值 / `--keep-channel` 时自动平滑降级回 headless。
   const { channel: channelCfg, redTeam: redTeamCfg } = readChannelAndRedTeamConfig(realRoot);
   const requestedTransport = effectiveOptions.transport
     || env.FLOWER_RED_TEAM_TRANSPORT
     || redTeamCfg.transport
-    || "tui";
+    || "headless";
   const primaryCandidate = available[0];
   const isStubBinary = /\.(?:m?js|cjs)$/i.test(resolveProviderBinary(primaryCandidate.provider, env));
   const splitAvailable = Boolean(effectiveOptions.tuiLauncher)

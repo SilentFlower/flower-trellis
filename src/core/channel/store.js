@@ -25,7 +25,7 @@ export const DEFAULT_CHANNEL_CONFIG = Object.freeze({
 });
 
 export const DEFAULT_RED_TEAM_CONFIG = Object.freeze({
-  transport: "tui",
+  transport: "headless",
   maxRounds: 2,
   byHost: Object.freeze({
     claude: Object.freeze({ primary: "codex", fallback: "claude", model: null }),
@@ -439,7 +439,7 @@ function countLiveTuiStatusesUnlocked(channelsRoot) {
 }
 
 /**
- * 为默认原版 TUI 红队在短临界区互斥锁内原子申请并发槽位（与频道 worker 共享 `max_live_workers` 上限）。
+ * 为原版 TUI 红队（`--tui` / `transport: tui`）在短临界区互斥锁内原子申请并发槽位（与频道 worker 共享 `max_live_workers` 上限）。
  *
  * @param {string} projectRoot 项目根目录
  * @param {string} statusFile 位于运行态目录的 `.tui-status-<id>.json` 路径

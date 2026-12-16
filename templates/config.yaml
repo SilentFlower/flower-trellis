@@ -5,8 +5,8 @@
 session_auto_commit: false
 
 red_team:
-  # 默认优先在右侧分屏弹原版只读 TUI 并自动回收 VERDICT；无分屏环境自动降级为 headless（-p / codex exec）
-  transport: tui
+  # 默认 headless 静默后台执行（-p / codex exec，零弹窗且落盘保存会话，事后可随时 ft channel open --last 打开原版 TUI）；需要每次弹分屏 TUI 时可改为 tui
+  transport: headless
   max_rounds: 2
   by_host:
     claude:

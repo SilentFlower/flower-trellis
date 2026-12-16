@@ -18,6 +18,10 @@ function printRedTeamHelp(output = console) {
               [--tui | --headless | --interactive [--inline]]
               [--allow-revise] [--keep-channel] [--json] [<prompt>]
 
+说明:
+  默认静默后台运行（--headless，零弹窗且自动保存会话），仅在显式指定 --tui / --interactive
+  或配置 red_team.transport: tui 时打开原版 TUI；跑完可随时执行 ft channel open --last 打开查看/接管。
+
 退出码:
   0   VERDICT: PASS（或带 --allow-revise）
   2   VERDICT: REVISE

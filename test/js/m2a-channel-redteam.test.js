@@ -29,7 +29,14 @@ import {
   waitChannel,
   watchChannel,
 } from "../../src/core/channel/runner.js";
-import { getChannelMetaPath, getChannelsRoot, loadLastRedTeamSession, saveLastRedTeamSession, updateWorkerMeta } from "../../src/core/channel/store.js";
+import {
+  getChannelMetaPath,
+  getChannelsRoot,
+  loadLastRedTeamSession,
+  readChannelAndRedTeamConfig,
+  saveLastRedTeamSession,
+  updateWorkerMeta,
+} from "../../src/core/channel/store.js";
 import { encodeClaudeProjectDir, parseClaudeSessionDelta, parseCodexRolloutDelta } from "../../src/core/channel/tui-session-watcher.js";
 import { createWatchRenderer, summarizeToolAction } from "../../src/core/channel/watch-renderer.js";
 
@@ -1346,4 +1353,55 @@ setInterval(() => {}, 1000);`,
     /最近红队会话记录损坏/,
   );
   fs.rmSync(corruptPath, { force: true });
+
+  // 11. 默认 headless 静默后台执行（不弹窗），落盘会话供按需 `ft channel open --last` 打开；仅显式配置或 `--tui` 时弹 TUI
+  assert.equal(readChannelAndRedTeamConfig(realProject).redTeam.transport, "headless");
+  const cleanEnv = { ...baseEnv, STUB_CODEX_MODE: "pass" };
+  delete cleanEnv.FLOWER_RED_TEAM_TRANSPORT;
+  const silentRes = await runRedTeam(realProject, {
+    host: "claude",
+    prompt: "Silent default headless test",
+    cleanupDrainMs: 0,
+    env: cleanEnv,
+    tuiLauncher: async () => {
+      throw new Error("默认红队必须静默后台运行（headless），严禁未请求时弹出 TUI 窗口");
+    },
+  });
+  assert.equal(silentRes.transport, "headless");
+  assert.equal(silentRes.exitCode, 0);
+  assert.equal(silentRes.verdict, "PASS");
+  assert.ok(loadLastRedTeamSession(realProject)?.sessionId, "默认 headless 跑完后仍须保存 sessionId 供按需 ft channel open --last 打开");
+
+  // 项目配置 red_team.transport: tui 时按需弹出 TUI
+  fs.mkdirSync(path.join(realProject, ".trellis"), { recursive: true });
+  fs.writeFileSync(path.join(realProject, ".trellis", "config.yaml"), "red_team:\n  transport: tui\n", "utf8");
+  assert.equal(readChannelAndRedTeamConfig(realProject).redTeam.transport, "tui");
+  let configuredTuiTriggered = false;
+  const cfgTuiRes = await runRedTeam(realProject, {
+    host: "claude",
+    prompt: "Config opt-in TUI test",
+    tuiPollMs: 25,
+    env: cleanEnv,
+    tuiLauncher: async (launch) => {
+      configuredTuiTriggered = true;
+      const sid = "01a27c99-config-optin-tui";
+      const rollout = path.join(fakeCodexSessions, `rollout-2026-12-16-${sid}.jsonl`);
+      setTimeout(() => {
+        fs.writeFileSync(
+          rollout,
+          [
+            JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: realProject } }),
+            JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: launch.prompt }] } }),
+            JSON.stringify({ type: "event_msg", payload: { type: "task_complete", last_agent_message: "VERDICT: PASS" } }),
+          ].join("\n") + "\n",
+          "utf8",
+        );
+      }, 30);
+      return { openedWindow: "tmux" };
+    },
+  });
+  assert.equal(configuredTuiTriggered, true, "配置 transport: tui 时应按需触发 TUI");
+  assert.equal(cfgTuiRes.transport, "tui");
+  assert.equal(cfgTuiRes.exitCode, 0);
+  fs.rmSync(path.join(realProject, ".trellis", "config.yaml"), { force: true });
 });
