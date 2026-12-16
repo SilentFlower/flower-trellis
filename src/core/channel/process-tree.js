@@ -37,6 +37,63 @@ function isGroupOrPidAlive(pid) {
   return isPidAlive(pid);
 }
 
+function listPosixDescendants(rootPid) {
+  if (process.platform === "win32" || !Number.isInteger(rootPid) || rootPid <= 0) return [];
+  const res = spawnSync("ps", ["-eo", "pid=,ppid="], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (res.status !== 0 || !res.stdout) return [];
+  const childrenByParent = new Map();
+  for (const line of res.stdout.split(/\r?\n/)) {
+    const match = line.trim().match(/^(\d+)\s+(\d+)$/);
+    if (!match) continue;
+    const pid = Number.parseInt(match[1], 10);
+    const ppid = Number.parseInt(match[2], 10);
+    if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
+    childrenByParent.get(ppid).push(pid);
+  }
+  const descendants = [];
+  const queue = [rootPid];
+  const seen = new Set([rootPid]);
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    for (const child of childrenByParent.get(cur) || []) {
+      if (seen.has(child)) continue;
+      seen.add(child);
+      descendants.push(child);
+      queue.push(child);
+    }
+  }
+  return descendants;
+}
+
+function signalPosixTree(pid, signal) {
+  try {
+    process.kill(-pid, signal);
+    return { sent: true, usedGroup: true, descendants: [] };
+  } catch {
+    // 非进程组组长（例如交互式分屏 TUI 进程）无法按 `-pid` 整组发信号，遍历后代进程逐级清理防孙进程泄漏。
+    const descendants = listPosixDescendants(pid);
+    let sent = false;
+    for (const childPid of [...descendants].reverse()) {
+      try {
+        process.kill(childPid, signal);
+        sent = true;
+      } catch {
+        // 子进程已退出。
+      }
+    }
+    try {
+      process.kill(pid, signal);
+      sent = true;
+    } catch {
+      // 根进程已退出。
+    }
+    return { sent, usedGroup: false, descendants };
+  }
+}
+
 /**
  * 同步强杀指定进程及其整个子进程树（适用于 `exit` 钩子与快速清理）。
  *
@@ -52,21 +109,11 @@ export function killProcessTreeSync(pid) {
     });
     return true;
   }
-  // POSIX：优先向整个进程组（-pid）发 SIGKILL，组长已死时仍可清掉残留子进程。
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // 进程组已全部退出。
-    }
-  }
-  return true;
+  return signalPosixTree(pid, "SIGKILL").sent;
 }
 
 /**
- * 优雅终止进程树（POSIX 先 SIGTERM 宽限后 SIGKILL，持续探活整个进程组直至清净）。
+ * 优雅终止进程树（POSIX 先 SIGTERM 宽限后 SIGKILL，持续探活进程组或后代树直至清净）。
  *
  * @param {number|null|undefined} pid 根进程 ID
  * @param {{graceMs?:number}} [options] 宽限选项
@@ -80,24 +127,34 @@ export async function killProcessTree(pid, options = {}) {
     return killProcessTreeSync(pid);
   }
 
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      return false;
-    }
-  }
+  const first = signalPosixTree(pid, "SIGTERM");
+  if (!first.sent) return false;
+
+  const trackedTargets = first.usedGroup ? [] : [...first.descendants, pid];
+  const anyAlive = () => (
+    first.usedGroup
+      ? isGroupOrPidAlive(pid)
+      : trackedTargets.some((targetPid) => isPidAlive(targetPid))
+  );
 
   const deadline = Date.now() + graceMs;
   while (Date.now() < deadline) {
-    if (!isGroupOrPidAlive(pid)) return true;
+    if (!anyAlive()) return true;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
 
-  if (isGroupOrPidAlive(pid)) {
-    killProcessTreeSync(pid);
+  if (anyAlive()) {
+    if (first.usedGroup) {
+      killProcessTreeSync(pid);
+    } else {
+      for (const targetPid of [...listPosixDescendants(pid).reverse(), ...trackedTargets]) {
+        try {
+          process.kill(targetPid, "SIGKILL");
+        } catch {
+          // 目标已退出。
+        }
+      }
+    }
   }
   return true;
 }

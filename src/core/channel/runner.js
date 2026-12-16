@@ -328,7 +328,11 @@ export function spawnWorker(projectRoot, channelId, options) {
   const willRun = prompt.length > 0;
   const now = new Date().toISOString();
 
-  const resolvedModel = options.model ?? detectInheritedHostModel(provider, { env: options.env || process.env });
+  const resolvedModel = options.model ?? (
+    options.inheritHostModel === false
+      ? null
+      : detectInheritedHostModel(provider, { env: options.env || process.env })
+  );
   const reserved = reserveWorkerSlot(
     realRoot,
     channelId,
@@ -734,6 +738,11 @@ function buildInteractiveChildEnv(baseEnv, extraPathDirs = []) {
 function buildInteractiveLaunchContext(spec, baseEnv = process.env) {
   const extraDirs = [path.dirname(process.execPath), ...(spec.extraPathDirs || [])];
   const childEnv = buildInteractiveChildEnv(baseEnv, extraDirs);
+  if (spec.providerEnv && typeof spec.providerEnv === "object") {
+    for (const [k, v] of Object.entries(spec.providerEnv)) {
+      if (typeof v === "string" && v) childEnv[k] = v;
+    }
+  }
   if (spec.binaryPath) {
     if (spec.provider === "codex") childEnv.FLOWER_CHANNEL_CODEX_BIN = spec.binaryPath;
     if (spec.provider === "claude") childEnv.FLOWER_CHANNEL_CLAUDE_BIN = spec.binaryPath;
@@ -762,8 +771,9 @@ function runInteractiveSpecInline(spec, baseEnv = process.env) {
   return { exitCode: res.status ?? (res.signal ? 130 : 1) };
 }
 
-function writeTuiStatusSafe(statusFile, payload) {
+function writeTuiStatusSafe(statusFile, payload, { onlyIfExists = false } = {}) {
   if (!statusFile) return;
+  if (onlyIfExists && !fs.existsSync(statusFile)) return;
   try {
     fs.writeFileSync(statusFile, `${JSON.stringify(payload)}\n`, "utf8");
   } catch {
@@ -806,19 +816,36 @@ export async function execTuiLaunchFile(projectRoot, launchFile) {
 
   const { childEnv, invocation } = buildInteractiveLaunchContext(spec, process.env);
   const exitCode = await new Promise((resolve, reject) => {
-    const child = spawn(invocation.command, invocation.args, {
-      cwd: spec.cwd,
-      env: childEnv,
-      stdio: "inherit",
-    });
+    let child;
+    try {
+      child = spawn(invocation.command, invocation.args, {
+        cwd: spec.cwd,
+        env: childEnv,
+        stdio: "inherit",
+      });
+    } catch (err) {
+      // 捕获同步异常（如超大 prompt 触发 E2BIG），立即写回退出态避免父进程误等总超时。
+      writeTuiStatusSafe(safeStatusFile, { pid: null, state: "exited", exitCode: 1, error: err.message });
+      reject(err);
+      return;
+    }
     writeTuiStatusSafe(safeStatusFile, { pid: child.pid || null, state: "running", provider: spec.provider });
     child.on("error", (err) => {
-      writeTuiStatusSafe(safeStatusFile, { pid: null, state: "exited", exitCode: 1, error: err.message });
+      writeTuiStatusSafe(
+        safeStatusFile,
+        { pid: null, state: "exited", exitCode: 1, error: err.message },
+        { onlyIfExists: true },
+      );
       reject(err);
     });
     child.on("close", (code, signal) => {
       const finalCode = code ?? (signal ? 130 : 1);
-      writeTuiStatusSafe(safeStatusFile, { pid: null, state: "exited", exitCode: finalCode });
+      // 父进程完成清理删掉 statusFile 后，用户日后关闭分屏时不再重建残留文件。
+      writeTuiStatusSafe(
+        safeStatusFile,
+        { pid: null, state: "exited", exitCode: finalCode },
+        { onlyIfExists: true },
+      );
       resolve(finalCode);
     });
   });
@@ -846,7 +873,7 @@ export function openInteractiveAgent(projectRoot, options = {}) {
   let resumeSessionId = options.resumeSessionId || null;
 
   if (options.last && !options.channelId) {
-    // 优先接管最近一次红队会话（即便其临时频道已清理），其次回退最近频道里的 worker。
+    // 优先接管最近一次红队会话（即便其临时频道已清理），其次回退最近频道中真正拥有 sessionId 的 worker。
     const lastRt = loadLastRedTeamSession(realRoot);
     if (lastRt) {
       provider = provider || lastRt.provider;
@@ -854,16 +881,21 @@ export function openInteractiveAgent(projectRoot, options = {}) {
       if (readOnly === undefined) readOnly = true;
       if (!resumeSessionId) resumeSessionId = lastRt.sessionId;
     } else {
-      const latestChannel = listChannelStores(realRoot)[0];
-      const latestWorker = Object.values(latestChannel?.workers || {}).find((w) => w.sessionId)
-        || Object.values(latestChannel?.workers || {})[0];
+      let latestWorker = null;
+      for (const ch of listChannelStores(realRoot)) {
+        const hit = Object.values(ch?.workers || {}).find((w) => typeof w.sessionId === "string" && w.sessionId);
+        if (hit) {
+          latestWorker = hit;
+          break;
+        }
+      }
       if (!latestWorker) {
-        throw new Error("暂无可接管的最近会话（请先运行 ft red-team 或 ft channel spawn）");
+        throw new Error("暂无可接管的最近会话（请先运行 ft red-team 或完成一轮 ft channel spawn）");
       }
       provider = provider || latestWorker.provider;
       if (model === null) model = latestWorker.model || null;
       if (readOnly === undefined) readOnly = Boolean(latestWorker.readOnly);
-      if (!resumeSessionId) resumeSessionId = latestWorker.sessionId || null;
+      if (!resumeSessionId) resumeSessionId = latestWorker.sessionId;
     }
   }
 
@@ -894,13 +926,17 @@ export function openInteractiveAgent(projectRoot, options = {}) {
   if (!binaryPath) {
     throw new Error(`未找到可用的 ${provider} CLI，请确认已安装并在 PATH 中`);
   }
-  if (model === null) {
+  if (model === null && options.inheritHostModel !== false) {
     model = detectInheritedHostModel(provider, { env });
   }
 
   const prompt = assembleWorkerPrompt(realRoot, options);
   const extraPathDirs = [path.dirname(process.execPath)];
   if (path.isAbsolute(binaryPath)) extraPathDirs.push(path.dirname(binaryPath));
+  // 显式透传 Provider 配置目录，确保新分屏与父进程监听的是同一套本地会话落盘目录。
+  const providerEnv = {};
+  if (env.CODEX_HOME) providerEnv.CODEX_HOME = env.CODEX_HOME;
+  if (env.CLAUDE_CONFIG_DIR) providerEnv.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR;
 
   const spec = {
     provider,
@@ -913,6 +949,7 @@ export function openInteractiveAgent(projectRoot, options = {}) {
     prompt,
     binaryPath,
     extraPathDirs: [...new Set(extraPathDirs)],
+    providerEnv,
   };
 
   if (!options.inline) {

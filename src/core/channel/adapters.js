@@ -131,7 +131,7 @@ function readLinuxProcessInfo(pid) {
  * 探测当前宿主窗口正在使用的同厂模型（用于同厂唤起时默认继承同窗口模型，跨厂返回 null 保持对端默认）。
  *
  * 探测顺序：
- * 1. 同厂环境变量（Claude：`ANTHROPIC_MODEL` / `CLAUDE_MODEL`；Codex：`CODEX_MODEL` / `OPENAI_MODEL`）；
+ * 1. 同厂专属环境变量（Claude：`ANTHROPIC_MODEL` / `CLAUDE_MODEL`；Codex：`CODEX_MODEL`）；
  * 2. 沿父进程链（Linux/WSL `/proc/<pid>/cmdline`，最多 8 层）读取外层同厂 CLI 的 `--model` / `-m` 参数。
  *
  * @param {"codex"|"claude"} provider 目标 Provider
@@ -144,7 +144,8 @@ export function detectInheritedHostModel(provider, options = {}) {
     const fromEnv = (env.ANTHROPIC_MODEL || env.CLAUDE_MODEL || "").trim();
     if (fromEnv) return fromEnv;
   } else if (provider === "codex") {
-    const fromEnv = (env.CODEX_MODEL || env.OPENAI_MODEL || "").trim();
+    // 仅读 Codex 专属变量，避免其他工具设置的通用 OPENAI_MODEL 误覆盖 Codex 默认模型。
+    const fromEnv = (env.CODEX_MODEL || "").trim();
     if (fromEnv) return fromEnv;
   } else {
     return null;

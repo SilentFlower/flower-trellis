@@ -76,7 +76,7 @@ test("M2a ft mem search / recent / note 覆盖范围过滤、--since 日期过�
   const claudeDir = path.join(fakeSessions, "claude");
   const codexDir = path.join(fakeSessions, "codex");
   const realProject = fs.realpathSync(project);
-  const encodedProj = realProject.replace(/[\\/:\s]/g, "-");
+  const encodedProj = realProject.replace(/[^a-zA-Z0-9]/g, "-");
   fs.mkdirSync(path.join(claudeDir, encodedProj), { recursive: true });
   fs.mkdirSync(path.join(codexDir, "2026", "12"), { recursive: true });
 

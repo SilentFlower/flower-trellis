@@ -29,7 +29,8 @@ import {
   waitChannel,
   watchChannel,
 } from "../../src/core/channel/runner.js";
-import { getChannelMetaPath, getChannelsRoot, updateWorkerMeta } from "../../src/core/channel/store.js";
+import { getChannelMetaPath, getChannelsRoot, loadLastRedTeamSession, saveLastRedTeamSession, updateWorkerMeta } from "../../src/core/channel/store.js";
+import { encodeClaudeProjectDir, parseClaudeSessionDelta, parseCodexRolloutDelta } from "../../src/core/channel/tui-session-watcher.js";
 import { createWatchRenderer, summarizeToolAction } from "../../src/core/channel/watch-renderer.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -910,7 +911,7 @@ test("M2a 方案1 默认优先 TUI 自动闭环（Codex/Claude 官方落盘回�
     env: baseEnv,
     tuiLauncher: async (launch) => {
       assert.ok(launch.sessionId, "新开 Claude TUI 必须分配 --session-id UUID 精准防串台");
-      const projDir = path.join(fakeClaudeProjects, realProject.replace(/[\\/:\s]/g, "-"));
+      const projDir = path.join(fakeClaudeProjects, realProject.replace(/[^a-zA-Z0-9]/g, "-"));
       fs.mkdirSync(projDir, { recursive: true });
       const file = path.join(projDir, `${launch.sessionId}.jsonl`);
       setTimeout(() => {
@@ -992,4 +993,357 @@ test("M2a 方案1 默认优先 TUI 自动闭环（Codex/Claude 官方落盘回�
   assert.equal(fallbackRes.exitCode, 0);
   assert.equal(fallbackRes.verdict, "PASS");
   assert.ok(fallbackEvents.some((e) => e.type === "transport_fallback"));
+});
+
+test("M2a 红队复核 11 项 P1 回归：目录编码、turn_id 绑定、stall 回收、E2BIG 降级、401 切换、VERDICT 追问与防误覆盖", async (t) => {
+  const project = makeTempDir(t, "flower-m2a-rt-p1-");
+  const realProject = fs.realpathSync(project);
+  initGitRepo(realProject);
+  const stubsDir = makeTempDir(t, "flower-m2a-rt-p1-stubs-");
+  const { codexStub, claudeStub, recordFile, counterFile } = createProviderStubs(stubsDir);
+  const fakeCodexSessions = makeTempDir(t, "flower-m2a-p1-codex-");
+  const fakeClaudeProjects = makeTempDir(t, "flower-m2a-p1-claude-");
+  const baseEnv = {
+    ...process.env,
+    FLOWER_CHANNEL_CODEX_BIN: codexStub,
+    FLOWER_CHANNEL_CLAUDE_BIN: claudeStub,
+    FLOWER_TUI_CODEX_SESSIONS_DIR: fakeCodexSessions,
+    FLOWER_TUI_CLAUDE_PROJECTS_DIR: fakeClaudeProjects,
+    STUB_RECORD_FILE: recordFile,
+    STUB_COUNTER_FILE: counterFile,
+  };
+
+  // 1. P1-4：Claude 目录编码对齐实测（下划线、点号、中文全部编码为 `-`）
+  assert.equal(encodeClaudeProjectDir("/work/my_app.v2"), "-work-my-app-v2");
+  assert.equal(encodeClaudeProjectDir("/tmp/中文_测试.v1"), "-tmp-------v1");
+
+  // 2. P1-1 & Round2 #4：Codex turn_id 严格隔离全部事件（消息/错误/完成），并抽取 custom_tool_call.input 内层 cmd
+  const rolloutTurn = path.join(fakeCodexSessions, "rollout-turn-binding.jsonl");
+  fs.writeFileSync(
+    rolloutTurn,
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: "sid-turn-1", cwd: realProject } }),
+      JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_id: "turn-A" } }),
+      JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Audit <!-- ft-rt:aaa -->" }] } }),
+      JSON.stringify({ type: "response_item", payload: { type: "custom_tool_call", name: "exec", input: "text(await tools.exec_command({cmd:`git diff HEAD`}))" } }),
+      JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Turn A finding\n\nVERDICT: REVISE" }] } }),
+      // 另一并发轮次 turn-B 出现 401 报错与 PASS 完成，绝不能污染 turn-A
+      JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_id: "turn-B" } }),
+      JSON.stringify({ type: "event_msg", payload: { type: "error", message: "401 unauthorized" } }),
+      JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: "turn-B", last_agent_message: "VERDICT: PASS" } }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+  const deltaA = parseCodexRolloutDelta(rolloutTurn, 0, "<!-- ft-rt:aaa -->");
+  assert.equal(deltaA.done, false, "其他并发 turn_id 的 task_complete 绝不能被本轮误认领");
+  assert.equal(deltaA.errorKind, null, "其他并发 turn_id 的错误绝不能污染本轮");
+  assert.equal(deltaA.tools[0].tool, "command_execution");
+  assert.equal(deltaA.tools[0].detail, "git diff HEAD");
+
+  fs.appendFileSync(
+    rolloutTurn,
+    `${JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: "turn-A", last_agent_message: "" } })}\n`,
+    "utf8",
+  );
+  const deltaADone = parseCodexRolloutDelta(rolloutTurn, 0, "<!-- ft-rt:aaa -->");
+  assert.equal(deltaADone.done, true);
+  assert.equal(deltaADone.errorKind, null);
+  assert.match(deltaADone.text, /VERDICT: REVISE/, "turn-A 完成时只能回落自身 assistant 文本，绝不能拾取 turn-B");
+
+  // 2b. Round2 #3：Claude 读取含 `<!-- ft-rt:` 源码的 tool_result 绝不能被误判为其他审查轮次
+  const claudeToolResultFile = path.join(fakeClaudeProjects, "claude-tool-result-marker.jsonl");
+  fs.writeFileSync(
+    claudeToolResultFile,
+    [
+      JSON.stringify({ type: "user", sessionId: "cs-tr-1", message: { content: "Audit red-team.js <!-- ft-rt:111111 -->" } }),
+      JSON.stringify({ type: "assistant", sessionId: "cs-tr-1", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "src/core/channel/red-team.js" } }] } }),
+      JSON.stringify({ type: "user", sessionId: "cs-tr-1", message: { content: [{ type: "tool_result", content: "const marker = `<!-- ft-rt:${runId} -->`;" }] } }),
+      JSON.stringify({ type: "assistant", sessionId: "cs-tr-1", message: { stop_reason: "end_turn", content: [{ type: "text", text: "Found P1\n\nVERDICT: REVISE" }] } }),
+      JSON.stringify({ type: "system", subtype: "turn_duration", sessionId: "cs-tr-1" }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+  const claudeTrDelta = parseClaudeSessionDelta(claudeToolResultFile, 0, "<!-- ft-rt:111111 -->");
+  assert.equal(claudeTrDelta.done, true, "tool_result 包含 <!-- ft-rt: 源码时不能提前截断扫描");
+  assert.match(claudeTrDelta.text, /VERDICT: REVISE/);
+
+  // 3. P1-2 & Round2 #2：TUI stall_timeout (exit 125) 回收非进程组组长及其孙进程
+  let grandchildPid = null;
+  let parentTuiPid = null;
+  const grandchildPidFile = path.join(stubsDir, "grandchild.pid");
+  const stallRes = await runRedTeam(realProject, {
+    host: "claude",
+    transport: "tui",
+    prompt: "Stall test",
+    stallTimeoutSec: 0.25,
+    hardTimeoutSec: 10,
+    tuiPollMs: 25,
+    env: baseEnv,
+    tuiLauncher: async (launch) => {
+      const { spawn } = await import("node:child_process");
+      // 刻意不设 detached:true，模拟共享进程组的交互式 TUI 再派生孙进程。
+      const parentProc = spawn(
+        process.execPath,
+        [
+          "-e",
+          `const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+fs.writeFileSync(${JSON.stringify(grandchildPidFile)}, String(gc.pid));
+setInterval(() => {}, 1000);`,
+        ],
+        { stdio: "ignore" },
+      );
+      parentTuiPid = parentProc.pid;
+      fs.writeFileSync(launch.statusFile, JSON.stringify({ pid: parentProc.pid, state: "running", provider: "codex" }), "utf8");
+      for (let i = 0; i < 40 && !fs.existsSync(grandchildPidFile); i += 1) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      if (fs.existsSync(grandchildPidFile)) {
+        grandchildPid = Number.parseInt(fs.readFileSync(grandchildPidFile, "utf8").trim(), 10);
+      }
+      t.after(() => {
+        try { if (grandchildPid) process.kill(grandchildPid, "SIGKILL"); } catch {}
+        try { if (parentTuiPid) process.kill(parentTuiPid, "SIGKILL"); } catch {}
+      });
+      return { openedWindow: "wt-wsl" };
+    },
+  });
+  assert.equal(stallRes.exitCode, 125, "TUI 必须遵守 stall_timeout 返回 exit 125");
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(isPidAlive(parentTuiPid), false, "超时后 TUI 子进程必须被回收");
+  assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0, "测试应真实派生出孙进程");
+  assert.equal(isPidAlive(grandchildPid), false, "超时后非进程组组长派生的孙进程也必须彻底回收");
+  fs.rmSync(grandchildPidFile, { force: true });
+
+  // 4. P1-3：超大上下文超过 argv 安全上限时自动降级 headless（零 E2BIG）
+  const bigEvents = [];
+  const bigRes = await runRedTeam(realProject, {
+    host: "claude",
+    transport: "tui",
+    prompt: "X".repeat(600),
+    maxTuiPromptBytes: 200,
+    cleanupDrainMs: 0,
+    env: { ...baseEnv, STUB_CODEX_MODE: "pass" },
+    onEvent: (ev) => bigEvents.push(ev),
+    tuiLauncher: async () => { throw new Error("超限上下文不应调用 tuiLauncher"); },
+  });
+  assert.equal(bigRes.transport, "headless");
+  assert.equal(bigRes.exitCode, 0);
+  assert.ok(bigEvents.some((e) => e.type === "transport_fallback"));
+
+  // 5. P1-6 & Round2 #7/#9：Claude 写 401 isApiErrorMessage（无需 turn_duration）自动切次选 Codex，且不错传原厂 resumeSessionId
+  let fallbackSeenResume = "UNSET";
+  const authFallback = await runRedTeam(realProject, {
+    host: "codex",
+    transport: "tui",
+    resumeSessionId: "claude-foreign-uuid",
+    prompt: "Auth fallback test",
+    tuiPollMs: 25,
+    tuiSoftEndTurnQuietMs: 60,
+    env: baseEnv,
+    tuiLauncher: async (launch) => {
+      if (launch.provider === "claude") {
+        const projDir = path.join(fakeClaudeProjects, encodeClaudeProjectDir(realProject));
+        fs.mkdirSync(projDir, { recursive: true });
+        const file = path.join(projDir, `${launch.resumeSessionId}.jsonl`);
+        setTimeout(() => {
+          // 刻意不写 turn_duration，验证仅凭 isApiErrorMessage 静默/退出即可触发 401 降级
+          fs.writeFileSync(
+            file,
+            [
+              JSON.stringify({ type: "user", sessionId: launch.resumeSessionId, cwd: realProject, message: { content: launch.prompt } }),
+              JSON.stringify({ type: "assistant", isApiErrorMessage: true, apiErrorStatus: 401, sessionId: launch.resumeSessionId, message: { content: [{ type: "text", text: "401 unauthorized" }] } }),
+            ].join("\n") + "\n",
+            "utf8",
+          );
+        }, 25);
+        return { openedWindow: "wt-wsl" };
+      }
+      fallbackSeenResume = launch.resumeSessionId;
+      const sid = "01a27c99-fallback-codex";
+      const rollout = path.join(fakeCodexSessions, `rollout-fallback-${sid}.jsonl`);
+      setTimeout(() => {
+        fs.writeFileSync(
+          rollout,
+          [
+            JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: realProject } }),
+            JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: launch.prompt }] } }),
+            JSON.stringify({ type: "event_msg", payload: { type: "task_complete", last_agent_message: "Fallback OK\n\nVERDICT: PASS" } }),
+          ].join("\n") + "\n",
+          "utf8",
+        );
+      }, 25);
+      return { openedWindow: "wt-wsl" };
+    },
+  });
+  assert.equal(authFallback.exitCode, 0);
+  assert.equal(authFallback.provider, "codex");
+  assert.equal(authFallback.fallbackUsed, true);
+  assert.equal(fallbackSeenResume, null, "跨厂降级切 Codex 时绝不能把 Claude 的 resumeSessionId 传给 Codex");
+
+  // 6. P1-7 & Round2 #6/#10：自定义 --role 仍强制附带 VERDICT 契约；同会话追问确实传 resume + 原 sid；追问失败透传真实退出码
+  const customRole = path.join(realProject, "role-no-verdict.md");
+  fs.writeFileSync(customRole, "# Custom Auditor\nInspect error paths only.\n", "utf8");
+  const callsBeforeFollowUp = readStubCalls(recordFile).length;
+  let seenPrompt = "";
+  const followUpRes = await runRedTeam(realProject, {
+    host: "claude",
+    transport: "tui",
+    roleFile: "role-no-verdict.md",
+    prompt: "Check module",
+    tuiPollMs: 25,
+    env: { ...baseEnv, STUB_CODEX_MODE: "pass" },
+    tuiLauncher: async (launch) => {
+      seenPrompt = launch.prompt;
+      const sid = "01a27c99-followup-sid";
+      const rollout = path.join(fakeCodexSessions, `rollout-followup-${sid}.jsonl`);
+      setTimeout(() => {
+        fs.writeFileSync(
+          rollout,
+          [
+            JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: realProject } }),
+            JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: launch.prompt }] } }),
+            JSON.stringify({ type: "event_msg", payload: { type: "task_complete", last_agent_message: "No verdict line here yet." } }),
+          ].join("\n") + "\n",
+          "utf8",
+        );
+      }, 30);
+      return { openedWindow: "wt-wsl" };
+    },
+  });
+  assert.match(seenPrompt, /VERDICT: PASS/, "--role 自定义角色卡首轮 prompt 仍必须显式附带 VERDICT 契约");
+  assert.equal(followUpRes.exitCode, 0, "TUI 缺失 VERDICT 时必须自动同会话追问 1 次并成功收敛");
+  assert.equal(followUpRes.verdict, "PASS");
+  const callsAfterFollowUp = readStubCalls(recordFile).slice(callsBeforeFollowUp);
+  assert.equal(callsAfterFollowUp.length, 1, "追问阶段应恰好调用 1 次 Codex 替身");
+  assert.ok(callsAfterFollowUp[0].args.includes("resume"));
+  assert.ok(callsAfterFollowUp[0].args.includes("01a27c99-followup-sid"));
+
+  // 6b. Round2 #6：追问阶段触发只读越界或超时时，透传真实退出码（125）绝不改写成 12
+  const followUpStall = await runRedTeam(realProject, {
+    host: "claude",
+    transport: "tui",
+    prompt: "Followup stall propagation",
+    stallTimeoutSec: 0.25,
+    hardTimeoutSec: 5,
+    tuiPollMs: 25,
+    env: { ...baseEnv, STUB_CODEX_MODE: "stall" },
+    tuiLauncher: async (launch) => {
+      const sid = "01a27c99-followup-stall";
+      const rollout = path.join(fakeCodexSessions, `rollout-fustall-${sid}.jsonl`);
+      setTimeout(() => {
+        fs.writeFileSync(
+          rollout,
+          [
+            JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: realProject } }),
+            JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: launch.prompt }] } }),
+            JSON.stringify({ type: "event_msg", payload: { type: "task_complete", last_agent_message: "Missing verdict again." } }),
+          ].join("\n") + "\n",
+          "utf8",
+        );
+      }, 25);
+      return { openedWindow: "wt-wsl" };
+    },
+  });
+  assert.equal(followUpStall.exitCode, 125, "追问阶段超时必须透传 exit 125，绝不吞掉改写成 12");
+
+  // 6c. Round2 #5：配置 max_live_workers: 1 时，并发启动两次 TUI 红队第二个必须被原子占位拦截
+  fs.mkdirSync(path.join(realProject, ".trellis"), { recursive: true });
+  fs.writeFileSync(path.join(realProject, ".trellis", "config.yaml"), "channel:\n  max_live_workers: 1\n", "utf8");
+  let releaseFirstTui;
+  const firstTuiPromise = runRedTeam(realProject, {
+    host: "claude",
+    transport: "tui",
+    prompt: "First concurrent TUI",
+    tuiPollMs: 25,
+    env: baseEnv,
+    tuiLauncher: async (launch) => {
+      const sid = "01a27c99-conc-1";
+      const rollout = path.join(fakeCodexSessions, `rollout-conc-${sid}.jsonl`);
+      releaseFirstTui = () => {
+        fs.writeFileSync(
+          rollout,
+          [
+            JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: realProject } }),
+            JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: launch.prompt }] } }),
+            JSON.stringify({ type: "event_msg", payload: { type: "task_complete", last_agent_message: "VERDICT: PASS" } }),
+          ].join("\n") + "\n",
+          "utf8",
+        );
+      };
+      return { openedWindow: "wt-wsl" };
+    },
+  });
+  // 等第一个 TUI 完成锁内占位
+  await new Promise((r) => setTimeout(r, 40));
+  await assert.rejects(
+    () => runRedTeam(realProject, {
+      host: "claude",
+      transport: "tui",
+      prompt: "Second concurrent TUI",
+      tuiPollMs: 25,
+      env: baseEnv,
+      tuiLauncher: async () => ({ openedWindow: "wt-wsl" }),
+    }),
+    /已达上限/,
+  );
+  releaseFirstTui?.();
+  const firstTuiDone = await firstTuiPromise;
+  assert.equal(firstTuiDone.exitCode, 0);
+  fs.rmSync(path.join(realProject, ".trellis", "config.yaml"), { force: true });
+
+  // 7. P1-8：未建立 JSONL 就提前关窗绝不覆盖 .last-red-team.json 有效记录
+  saveLastRedTeamSession(realProject, { provider: "codex", sessionId: "valid-prev-sid", mode: "diff", verdict: "PASS" });
+  const abortedBeforeJsonl = await runRedTeam(realProject, {
+    host: "codex",
+    transport: "tui",
+    prompt: "Close before start",
+    tuiPollMs: 25,
+    env: baseEnv,
+    tuiLauncher: async (launch) => {
+      setTimeout(() => {
+        fs.writeFileSync(launch.statusFile, JSON.stringify({ pid: null, state: "exited", exitCode: 130 }), "utf8");
+      }, 30);
+      return { openedWindow: "wt-wsl" };
+    },
+  });
+  assert.equal(abortedBeforeJsonl.exitCode, 11);
+  assert.equal(loadLastRedTeamSession(realProject)?.sessionId, "valid-prev-sid", "未建立会话的预分配 UUID 绝不能覆盖有效历史记录");
+
+  // 8. P1-10：跨厂调用（Claude 宿主调 Codex）不被环境中的 OPENAI_MODEL 覆盖
+  const crossVendor = await runRedTeam(realProject, {
+    host: "claude",
+    transport: "headless",
+    prompt: "Cross vendor model isolation",
+    cleanupDrainMs: 0,
+    env: { ...baseEnv, OPENAI_MODEL: "wrong-sdk-model", STUB_CODEX_MODE: "pass" },
+  });
+  assert.equal(crossVendor.exitCode, 0);
+  const crossCalls = readStubCalls(recordFile);
+  const lastCall = crossCalls[crossCalls.length - 1];
+  assert.equal(lastCall.args.includes("wrong-sdk-model"), false, "跨厂调用绝不能被 OPENAI_MODEL 覆盖");
+
+  // 9. P1-11：--keep-channel 强制走 headless 保留真实 channelId
+  const keepRes = await runRedTeam(realProject, {
+    host: "claude",
+    transport: "tui",
+    keepChannel: true,
+    prompt: "Keep channel test",
+    cleanupDrainMs: 0,
+    env: { ...baseEnv, STUB_CODEX_MODE: "pass" },
+    tuiLauncher: async () => { throw new Error("--keep-channel 应切 headless 保留频道，不应走 TUI"); },
+  });
+  assert.equal(keepRes.transport, "headless");
+  assert.ok(keepRes.channelId, "--keep-channel 必须返回非空 channelId");
+  await killChannel(realProject, keepRes.channelId, { removeDir: true });
+
+  // 10. P1-9：损坏的 .last-red-team.json 立即报错，绝不静默接管其他频道
+  const corruptPath = path.join(getChannelsRoot(realProject), ".last-red-team.json");
+  fs.writeFileSync(corruptPath, "{broken-json", "utf8");
+  assert.throws(
+    () => openInteractiveAgent(realProject, { last: true, inline: true, env: baseEnv }),
+    /最近红队会话记录损坏/,
+  );
+  fs.rmSync(corruptPath, { force: true });
 });

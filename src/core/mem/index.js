@@ -117,7 +117,8 @@ function normalizePathForMatch(p) {
 }
 
 function encodeClaudeProjectDirName(realRoot) {
-  return realRoot.replace(/[\\/:\s]/g, "-");
+  // 实测对齐 Claude Code 2.x 编码规则：所有非 ASCII 字母数字字符均替换为 `-`。
+  return String(realRoot || "").replace(/[^a-zA-Z0-9]/g, "-");
 }
 
 function extractTextFromSessionEntry(obj) {

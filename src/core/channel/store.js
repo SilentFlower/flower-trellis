@@ -416,6 +416,68 @@ export function listChannelStores(projectRoot) {
   });
 }
 
+function countLiveTuiStatusesUnlocked(channelsRoot) {
+  if (!fs.existsSync(channelsRoot)) return 0;
+  let count = 0;
+  for (const entry of fs.readdirSync(channelsRoot, { withFileTypes: true })) {
+    if (!entry.isFile() || !/^\.tui-status-[a-f0-9]+\.json$/.test(entry.name)) continue;
+    const abs = path.join(channelsRoot, entry.name);
+    try {
+      const st = JSON.parse(fs.readFileSync(abs, "utf8"));
+      const alive = (st.state === "starting" || st.state === "running")
+        && (isPidAlive(st.ownerPid) || isPidAlive(st.pid));
+      if (alive) {
+        count += 1;
+      } else {
+        fs.rmSync(abs, { force: true });
+      }
+    } catch {
+      // 忽略并发写入瞬间残缺的状态文件。
+    }
+  }
+  return count;
+}
+
+/**
+ * 为默认原版 TUI 红队在短临界区互斥锁内原子申请并发槽位（与频道 worker 共享 `max_live_workers` 上限）。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {string} statusFile 位于运行态目录的 `.tui-status-<id>.json` 路径
+ * @param {string} provider Provider 名称
+ * @param {{maxLiveWorkers?:number}} [limits] 限额覆写
+ * @returns {void}
+ */
+export function reserveTuiSlot(projectRoot, statusFile, provider, limits = {}) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  const cfg = readChannelAndRedTeamConfig(realRoot).channel;
+  const maxLive = limits.maxLiveWorkers ?? cfg.maxLiveWorkers;
+
+  withChannelLock(realRoot, () => {
+    const root = getChannelsRoot(realRoot);
+    fs.mkdirSync(root, { recursive: true });
+    let liveCount = countLiveTuiStatusesUnlocked(root);
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const meta = readMetaUnlocked(realRoot, entry.name);
+      if (!meta) continue;
+      if (reconcileMetaUnlocked(realRoot, meta)) {
+        writeMetaUnlocked(realRoot, entry.name, meta);
+      }
+      for (const w of Object.values(meta.workers || {})) {
+        if (w.state === "running") liveCount += 1;
+      }
+    }
+    if (liveCount >= maxLive) {
+      throw new Error(`活跃 worker 数量已达上限（${maxLive}），请先等待完成或执行 ft channel kill 释放`);
+    }
+    fs.writeFileSync(
+      statusFile,
+      `${JSON.stringify({ ownerPid: process.pid, pid: null, state: "starting", provider })}\n`,
+      "utf8",
+    );
+  });
+}
+
 /**
  * 原子检查全局活跃 worker 容量（OOM 守卫）并在锁内登记新 worker/轮次占位，防并发超发。
  *
@@ -436,7 +498,7 @@ export function reserveWorkerSlot(projectRoot, channelId, workerName, initialWor
 
   return withChannelLock(realRoot, () => {
     const root = getChannelsRoot(realRoot);
-    let liveCount = 0;
+    let liveCount = countLiveTuiStatusesUnlocked(root);
     const now = Date.now();
 
     if (fs.existsSync(root)) {
@@ -584,13 +646,14 @@ export function loadLastRedTeamSession(projectRoot) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
   const file = getLastRedTeamPath(realRoot);
   if (!fs.existsSync(file)) return null;
+  let data;
   try {
-    const data = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (!data || typeof data.sessionId !== "string" || !data.sessionId || typeof data.provider !== "string") {
-      return null;
-    }
-    return data;
-  } catch {
-    return null;
+    data = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new Error(`最近红队会话记录损坏（${file}）:${error.message}`);
   }
+  if (!data || typeof data.sessionId !== "string" || !data.sessionId || typeof data.provider !== "string" || !data.provider) {
+    throw new Error(`最近红队会话记录格式无效（${file}）`);
+  }
+  return data;
 }
