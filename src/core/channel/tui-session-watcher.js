@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { classifyProviderError } from "./adapters.js";
-import { isPidAlive, killProcessTree, registerParentCleanup } from "./process-tree.js";
+import { registerParentCleanup } from "./process-tree.js";
 
 /**
  * 将项目路径编码为 Claude `~/.claude/projects/<encoded>/` 子目录名。
@@ -358,6 +358,8 @@ export function parseCodexRolloutDelta(filePath, fromLine = 0, marker = "") {
 }
 
 function extractClaudeHumanPromptText(obj) {
+  // Claude 自动压缩摘要（isCompactSummary）与内部元消息（isMeta / isVisibleInTranscriptOnly）均写入 type:"user"，绝非人工接管输入。
+  if (obj?.isCompactSummary || obj?.isMeta || obj?.isVisibleInTranscriptOnly) return "";
   const content = obj?.message?.content;
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -443,12 +445,26 @@ export function parseClaudeSessionDelta(filePath, fromLine = 0, marker = "") {
         softEndTurn = true;
       }
     } else if (obj.type === "user") {
-      // 仅对真实人类输入（排除 tool_result 源码内容）检查并发其他轮次 marker。
+      // 仅对真实人类输入（排除 tool_result 源码内容）检查并发其他轮次或中途人工追问，防静默期内人工接管污染自动 VERDICT。
       const humanText = extractClaudeHumanPromptText(obj);
-      if (marker && humanText && humanText.includes("<!-- ft-rt:") && !humanText.includes(marker)) {
+      if (humanText && (!marker || !humanText.includes(marker))) {
+        if (softEndTurn && lastAssistantText) {
+          // 首轮已产生完整 end_turn 回复，立即冻结首轮结果，绝不吸收后续人工追问。
+          done = true;
+          break;
+        }
+        if (marker && humanText.includes("<!-- ft-rt:")) {
+          break;
+        }
+        // 首轮尚未完结即遭遇人工插话：明确按人工接管中止自动判定，防止后续人工对话误刷出 PASS。
+        error = "检测到人工在红队首轮完成前接管输入，自动审查中止（请以人工评审为准）";
+        errorKind = "human_takeover";
+        lastAssistantText = "";
+        softEndTurn = false;
+        done = true;
         break;
       }
-      // 工具结果返回或新消息开始后，清除上一个中间态的 end_turn 软标记。
+      // 工具结果返回或本轮提示消息本身，继续等待本轮助手输出。
       softEndTurn = false;
     } else if (obj.type === "system" && obj.subtype === "turn_duration") {
       done = true;
@@ -468,23 +484,13 @@ export function parseClaudeSessionDelta(filePath, fromLine = 0, marker = "") {
   };
 }
 
-function readTuiStatus(statusFile) {
-  if (!statusFile || !fs.existsSync(statusFile)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(statusFile, "utf8"));
-  } catch {
-    return null;
-  }
-}
-
 /**
- * 监听右侧原版交互 TUI 的官方本地落盘 JSONL，直到本轮回复完成、窗格被关闭或双超时。
+ * 监听 `hc` 托管原版交互 TUI 的官方本地落盘 JSONL，直到本轮回复完成、终端退出或触发双超时。
  *
- * 进程生命周期约定：
- * - 正常完成时保留右侧原版 TUI 窗格供人类随时接管；
- * - 仅在触发 `stall_timeout`（125）、`hard_timeout`（124）或父进程中断时回收该 TUI 子进程树。
+ * 为什么用 `checkTerminalAlive` 回调取代旧版 `.tui-status-*.json`：
+ * 状态权威唯一归属 `herdr-core` (`hc get`)，彻底消除本地状态文件读写与同步清理之间的竞态。
  *
- * @param {{provider:"codex"|"claude",realRoot:string,startedMs:number,marker:string,sessionId?:string|null,sessionFile?:string|null,baselineLines?:number,statusFile?:string|null,stallTimeoutMs?:number,hardTimeoutMs?:number,pollMs?:number,softEndTurnQuietMs?:number,env?:NodeJS.ProcessEnv,onEvent?:(ev:object)=>void}} options 监听选项
+ * @param {{provider:"codex"|"claude",realRoot:string,startedMs:number,marker:string,sessionId?:string|null,sessionFile?:string|null,baselineLines?:number,stallTimeoutMs?:number,hardTimeoutMs?:number,pollMs?:number,softEndTurnQuietMs?:number,env?:NodeJS.ProcessEnv,onEvent?:(ev:object)=>void,checkTerminalAlive?:()=>{alive:boolean,exitCode?:number|null,error?:string|null}|null,onForceCleanup?:()=>void}} options 监听选项
  * @returns {Promise<{exitCode:number,sessionId:string|null,sessionObserved:boolean,output:string,error:string|null,errorKind:string|null,currentTool:string|null}>} 本轮执行结果
  */
 export async function waitForTuiTurnCompletion(options) {
@@ -493,18 +499,19 @@ export async function waitForTuiTurnCompletion(options) {
     realRoot,
     startedMs,
     marker,
-    statusFile = null,
     stallTimeoutMs = 120_000,
     hardTimeoutMs = 600_000,
     pollMs = 250,
     softEndTurnQuietMs = 1500,
     env = process.env,
     onEvent,
+    checkTerminalAlive = null,
+    onForceCleanup = null,
   } = options;
 
   const deadline = startedMs + hardTimeoutMs;
   let targetFile = options.sessionFile || null;
-  let baselineLines = options.baselineLines ?? 0;
+  const baselineLines = options.baselineLines ?? 0;
   let knownSessionId = options.sessionId || null;
   let sessionObserved = false;
   let reportedToolCount = 0;
@@ -513,22 +520,25 @@ export async function waitForTuiTurnCompletion(options) {
   let lastTotalLines = baselineLines;
   let lastMtimeMs = 0;
   let lastActivityMs = startedMs;
-  let trackedPid = null;
 
   if (!targetFile && provider === "claude" && knownSessionId) {
     targetFile = getClaudeSessionFilePath(realRoot, knownSessionId, env);
   }
 
-  const refreshTrackedPid = () => {
-    const st = readTuiStatus(statusFile);
-    if (st && Number.isInteger(st.pid) && st.pid > 0) trackedPid = st.pid;
-    return st;
+  const runForceCleanup = () => {
+    if (typeof onForceCleanup === "function") {
+      try {
+        onForceCleanup();
+      } catch {
+        // 忽略清理回调异常，避免掩盖超时退出码。
+      }
+    }
   };
 
-  const unregisterCleanup = registerParentCleanup(() => {
-    refreshTrackedPid();
-    return trackedPid ? [trackedPid] : [];
-  });
+  const unregisterCleanup = registerParentCleanup(
+    () => [],
+    typeof onForceCleanup === "function" ? onForceCleanup : null,
+  );
 
   const touchActivityIfProgressed = (filePath, totalLines) => {
     let mtimeMs = 0;
@@ -658,17 +668,14 @@ export async function waitForTuiTurnCompletion(options) {
       const finished = pollOnce(false);
       if (finished) return finished;
 
-      // 感知右侧原版 TUI 窗格是否已被用户提前关闭或异常退出，避免傻等超时。
-      const st = refreshTrackedPid();
-      if (st) {
-        const exited = st.state === "exited" || (Number.isInteger(st.pid) && !isPidAlive(st.pid));
-        if (exited) {
-          // 退出后再补读一次落盘（接受 Claude 的 end_turn 软完结，防止用户在静默期关窗丢回复）。
+      if (typeof checkTerminalAlive === "function") {
+        const probe = checkTerminalAlive();
+        if (probe && probe.alive === false) {
           const lastCheck = pollOnce(true);
           if (lastCheck) return lastCheck;
-          const errMsg = st.error
-            ? `右侧原版 ${provider} 交互窗格启动失败:${st.error}`
-            : `右侧原版 ${provider} 交互窗格已提前退出（exit=${st.exitCode ?? "unknown"}），未收到完成结果`;
+          const errMsg = probe.error
+            ? `后台 ${provider} 终端异常退出: ${probe.error}`
+            : `后台 ${provider} 终端已提前退出（exit=${probe.exitCode ?? "unknown"}），未收到完成结果`;
           return {
             exitCode: 11,
             sessionId: knownSessionId,
@@ -681,10 +688,8 @@ export async function waitForTuiTurnCompletion(options) {
         }
       }
 
-      // 恢复无活动早退守卫（stall_timeout -> exit 125），并回收卡死的 TUI 子进程树。
       if (stallTimeoutMs > 0 && (Date.now() - lastActivityMs) >= stallTimeoutMs) {
-        refreshTrackedPid();
-        if (trackedPid) await killProcessTree(trackedPid, { graceMs: 150 });
+        runForceCleanup();
         return {
           exitCode: 125,
           sessionId: knownSessionId,
@@ -699,8 +704,7 @@ export async function waitForTuiTurnCompletion(options) {
       await new Promise((resolve) => setTimeout(resolve, pollMs));
     }
 
-    refreshTrackedPid();
-    if (trackedPid) await killProcessTree(trackedPid, { graceMs: 150 });
+    runForceCleanup();
     return {
       exitCode: 124,
       sessionId: knownSessionId,

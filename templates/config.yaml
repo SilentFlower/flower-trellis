@@ -5,8 +5,9 @@
 session_auto_commit: false
 
 red_team:
-  # 默认 headless 静默后台执行（-p / codex exec，零弹窗且落盘保存会话，事后可随时 ft channel open --last 打开原版 TUI）；需要每次弹分屏 TUI 时可改为 tui
-  transport: headless
+  # auto = 已安装 herdr-core (hc) 时后台零弹窗跑原版只读 TUI（可随时 ft channel attach --last --observe 围观），
+  #        未安装 hc 时自动平滑降级为 headless（-p / codex exec + stdin）；也可显式改为 hc 或 headless
+  transport: auto
   max_rounds: 2
   by_host:
     claude:

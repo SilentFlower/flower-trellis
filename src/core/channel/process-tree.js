@@ -160,32 +160,43 @@ export async function killProcessTree(pid, options = {}) {
 }
 
 /**
- * 注册父进程退出时的连带子进程树回收钩子，返回解除注册函数以避免监听器泄漏。
+ * 注册父进程退出时的连带子进程树与自定义同步回收钩子，返回解除注册函数以避免监听器泄漏。
  *
  * @param {() => number[]} getPids 返回当前活跃子进程 PID 列表的回调
+ * @param {() => void} [onSyncCleanup] 可选的额外同步清理回调（如关闭后台 tmux 会话或清理临时文件）
  * @returns {() => void} 解除钩子函数
  */
-export function registerParentCleanup(getPids) {
+export function registerParentCleanup(getPids, onSyncCleanup = null) {
   let cleaned = false;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
+    if (typeof onSyncCleanup === "function") {
+      try {
+        onSyncCleanup();
+      } catch {
+        // 清理钩子失败不阻断剩余进程回收。
+      }
+    }
     for (const pid of getPids()) {
       killProcessTreeSync(pid);
     }
   };
   const onSignal = (signal) => {
     cleanup();
-    process.exit(signal === "SIGINT" ? 130 : 143);
+    const code = signal === "SIGINT" ? 130 : (signal === "SIGHUP" ? 129 : 143);
+    process.exit(code);
   };
 
   process.on("exit", cleanup);
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
+  if (process.platform !== "win32") process.on("SIGHUP", onSignal);
 
   return () => {
     process.off("exit", cleanup);
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
+    if (process.platform !== "win32") process.off("SIGHUP", onSignal);
   };
 }

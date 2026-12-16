@@ -458,4 +458,16 @@ test("M2b Round 1 红队 10 项 P1 回归：--files 目录拦截、部分提交�
     "{ corrupted mid-run,",
     "提交拦截后绝不能覆盖用户损坏的原 task.json",
   );
+
+  // 9. runLoopRedTeam 正确透传 open 选项（供 `ft loop red-team --open` 启动即弹窗实时观测）
+  let receivedOpen = null;
+  await runLoopRedTeam(webRoot, {
+    mode: "design",
+    open: true,
+    runRedTeamImpl: async (_root, opts) => {
+      receivedOpen = opts.open;
+      return { ok: true, exitCode: 0, verdict: "PASS", sessionId: "s-open-check", output: "VERDICT: PASS" };
+    },
+  });
+  assert.equal(receivedOpen, true, "runLoopRedTeam 必须将 open 选项透传给 runRedTeam");
 });

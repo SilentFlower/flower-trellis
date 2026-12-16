@@ -1,42 +1,38 @@
 ---
 name: ft-channel
-description: "通过纯 Node.js `ft channel` 编排 Claude Code / Codex 多 Agent 轻量协作通道（零 node-pty、双超时守卫、进程树回收与实时观测）。触发：开频道、找 codex、找 claude、派给另一个模型、多 agent 协作、channel。"
+description: "通过基于 `herdr-core (hc)` 的 `ft channel` 编排 Claude Code / Codex 跨平台持久后台终端与多 Agent 协作（零 node-pty、只读围观 `--observe`、跨窗口 `read`/`send` 与一键 `setup` 安装）。触发：开频道、找 codex、找 claude、派给另一个模型、多 agent 协作、围观终端、channel。"
 ---
 
-# `ft-channel` — 多 Agent 轻量协作通道
+# `ft-channel` — 基于 `herdr-core (hc)` 的持久终端与多 Agent 协作通道
 
-面向需要**双模型协作、并行只读调研、独立复核或长任务委派**的场景。底层基于纯 Node.js `ft channel`（`.trellis/.runtime/channels/` 追加日志 + 独立单轮监督进程），零原生编译依赖。
+面向需要**双模型协作、后台持久运行原版交互 TUI、随时只读围观或跨窗口对话/干预**的场景。底层以 `herdr-core` (`hc`) 为全平台持久终端内核，零原生编译依赖。
 
 ## 常用工作流
 
 ```bash
-# 1. 创建频道（一次性任务建议加 --ephemeral）
-CH=$(ft channel create --ephemeral)
+# 1. 一键安装与环境体检（Linux / macOS / Windows 全平台官方预编译单二进制）
+ft channel setup
+ft channel doctor
 
-# 2. 启动 worker（只读调研/审查务必加 --read-only；--file/--jsonl 按项目安全边界加载上下文）
-ft channel spawn "$CH" --provider codex --name analyst --read-only \
-  --file doc/spec.md --wait --stream "分析该方案的并发风险"
+# 2. 后台零弹窗启动原版 Agent（只读调研/审查务必加 --read-only）
+ft channel run --bg --name analyst --provider codex --read-only \
+  --file doc/spec.md "分析该方案的并发风险"
 
-# 3. 多轮追问（自动复用上一轮 sessionId 续接上下文）
-ft channel send "$CH" analyst --wait --stream "针对第 2 点给出最小改动建议"
+# 3. 查看所有托管终端 / 不挂接直接读屏 / 跨窗口发消息干预
+ft channel ls
+ft channel read --lines 60 analyst
+ft channel send analyst "重点复核第 2 点的锁顺序"
 
-# 4. 非阻塞派发 + 主 Agent 轮询观测 / 中断纠偏
-ft channel spawn "$CH" --provider claude --name worker1 --read-only "扫描接口契约"
-ft channel status "$CH" --json
-ft channel wait "$CH" --heartbeat 30 --json
-ft channel interrupt "$CH" worker1
+# 4. 实时围观或交互接管（--observe 纯只读不改尺寸；按 Ctrl+\ 退围观绝不杀后台）
+ft channel attach --last --observe
+ft channel open --last --writable
 
-# 5. 人类独立分屏跟播（关窗不影响后台执行）或右侧弹原版交互 TUI 人工接管
-ft channel watch --follow-latest --open-window
-ft channel open --last --writable "接管最近一次红队并直接修复"
-ft channel open --provider codex --resume <session-id> "继续排查"
-
-# 6. 清理回收（释放进程树与临时频道）
-ft channel kill "$CH"
-ft channel prune --all
+# 5. 等待、中断当前轮次或彻底回收
+ft channel wait analyst --timeout 180
+ft channel interrupt analyst
+ft channel kill analyst && ft channel rm analyst
 ```
 
 ## 使用边界
-- **技术红队审查**请优先直接调用 `ft-red-team`（内置自动异构路由、降级与 `VERDICT` 门禁），无需手工拼装 `ft channel`。
-- **只读任务**务必传 `--read-only`，叠加工作区内容指纹核对，越界修改自动按 `exit 13` 阻断。
-- 若遇到 `exit 125`（`stall_timeout` 无新事件早退）或 `exit 124`（`hard_timeout`），先看 `ft channel logs <id> <worker>` 定位卡住的工具，再决定是否 `interrupt` 或精简上下文重跑。
+- **技术红队审查**请优先直接调用 `ft-red-team`（内置异构路由、物理只读 SHA-256 指纹与 `VERDICT` 门禁），无需手工拼装 `ft channel`。
+- 未安装 `hc` 时，`ft red-team` 会自动平滑降级到零依赖 `headless` 流式模式；跑完后仍可执行 `ft channel open --last` 拉起原版 TUI 续聊。

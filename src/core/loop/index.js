@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isPidAlive } from "../channel/process-tree.js";
 import { runRedTeam } from "../channel/red-team.js";
-import { readChannelAndRedTeamConfig } from "../channel/store.js";
+import { readChannelAndRedTeamConfig } from "../channel/config.js";
 import { completeTask, normalizeTaskId, resolveSafeTaskDir } from "../runtime/task.js";
 import { assertOrdinaryProjectRoot, atomicWriteFile, resolveSafeProjectPath } from "../sync/hash.js";
 
@@ -695,7 +695,7 @@ function resolveActiveLoopTask(state, explicitId) {
  * 为当前循环任务执行一等公民只读红队审查，绑定 `mode` 与受审改动指纹，并独立执行 2 轮硬停损。
  *
  * @param {string} projectRoot 项目根目录
- * @param {{id?:string|null,mode?:"design"|"diff",transport?:string|null,provider?:string|null,model?:string|null,context?:string|null,prompt?:string,force?:boolean,env?:NodeJS.ProcessEnv,onEvent?:Function,runRedTeamImpl?:Function}} [options] 审查选项
+ * @param {{id?:string|null,mode?:"design"|"diff",transport?:string|null,open?:boolean,provider?:string|null,model?:string|null,context?:string|null,prompt?:string,force?:boolean,env?:NodeJS.ProcessEnv,onEvent?:Function,runRedTeamImpl?:Function}} [options] 审查选项
  * @returns {Promise<{taskId:string,redTeamRounds:number,maxRedTeamRounds:number,diffFingerprint:string,result:object}>} 审查与绑定结果
  */
 export async function runLoopRedTeam(projectRoot, options = {}) {
@@ -734,6 +734,7 @@ export async function runLoopRedTeam(projectRoot, options = {}) {
     result = await runner(realRoot, {
       mode,
       transport: options.transport || undefined,
+      open: Boolean(options.open),
       provider: options.provider || undefined,
       model: options.model || undefined,
       context: options.context || undefined,

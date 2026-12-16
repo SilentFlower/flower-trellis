@@ -1,124 +1,132 @@
 /**
- * `ft channel` 多 Agent 轻量协作通道 CLI 入口。
+ * `ft channel` 多 Agent 持久终端通道 CLI 入口（基于 `herdr-core` / `hc` 极简原语）。
  */
 import fs from "node:fs";
 import { hasHelpFlag } from "../lib/cli-args.js";
-import {
-  createChannel,
-  execTuiLaunchFile,
-  getChannelStatus,
-  interruptWorker,
-  killChannel,
-  listChannels,
-  listMessages,
-  openInteractiveAgent,
-  pruneChannels,
-  readWorkerLogs,
-  sendToWorker,
-  spawnWorker,
-  waitChannel,
-  watchChannel,
-} from "../core/channel/runner.js";
-import { loadChannelMeta } from "../core/channel/store.js";
 import { assertOrdinaryProjectRoot } from "../core/sync/hash.js";
-import { createWatchRenderer, summarizeToolAction } from "../core/channel/watch-renderer.js";
+import {
+  buildInteractiveProviderInvocation,
+  probeProviderAvailability,
+  resolveProviderExecutablePath,
+} from "../core/channel/adapters.js";
+import { assemblePrompt, computeProjectTag, loadLastRedTeamSession } from "../core/channel/config.js";
+import {
+  findLiveRedTeamTerminal,
+  hcAttach,
+  hcGet,
+  hcInterrupt,
+  hcKill,
+  hcList,
+  hcRead,
+  hcRm,
+  hcRun,
+  hcSend,
+  hcWait,
+  probeHc,
+} from "../core/channel/hc-backend.js";
+import { installHerdrCore } from "../core/channel/hc-installer.js";
+import { openInteractiveAgent } from "../core/channel/open-tui.js";
 
 function printChannelHelp(output = console) {
-  output.log(`flower-trellis channel — 纯 Node.js 多 Agent 协作通道（零 node-pty）
+  output.log(`flower-trellis channel — 基于 herdr-core (hc) 的跨平台持久终端与 Agent 协作通道
 
 用法:
-  ft channel create [--id <id>] [--ephemeral] [--target <dir>] [--json]
-  ft channel spawn <id> --provider <codex|claude> [--name <w>] [--model <m>] [--read-only]
-                        [--file <path>...] [--jsonl <path>...] [--resume <sid>] [--wait] [<prompt>]
-  ft channel send <id> <worker> [--file <path>...] [--jsonl <path>...] [--resume <sid>] [--wait] [<prompt>]
-  ft channel wait <id> [--worker <w>] [--stream] [--heartbeat <sec>] [--json]
-  ft channel status <id> [--json]
-  ft channel watch [<id>] [--follow-latest] [--open-window] [--verbose]
-  ft channel open [<id> [<worker>]] [--last] [--provider <codex|claude>] [--model <m>]
-                        [--read-only | --writable] [--resume <sid>]
-                        [--file <path>...] [--jsonl <path>...] [--inline] [<prompt>]
-  ft channel messages <id> [--worker <w>] [--json]
-  ft channel logs <id> <worker> [--lines <n>]
-  ft channel interrupt <id> [<worker>] [--json]
-  ft channel kill <id> [--remove] [--json]
-  ft channel list [--json]
-  ft channel prune [--all] [--force] [--older-than <sec>] [--json]`);
+  ft channel setup [--dry-run] [--force] [--version <v>] [--dir <dir>] [--json]
+  ft channel doctor [--target <dir>] [--json]
+  ft channel run [--bg] [--name <n>] [--provider <codex|claude>] [--model <m>] [--read-only]
+                 [--cwd <dir>] [--rm] [--label <k=v>...] [--file <p>...] [--jsonl <p>...] [--json] [<prompt> | -- <cmd...>]
+  ft channel ls [--all] [--label <k=v>...] [--json]
+  ft channel get <target> [--json]
+  ft channel attach [<target> | --last] [--observe] [--history <n>] [--target <dir>]
+  ft channel read [<target> | --last] [--lines <n>] [--target <dir>] [--json]
+  ft channel send <target> <text> [--if <idle|working>] [--force] [--wait] [--timeout <sec>] [--json]
+  ft channel wait <target> [--output <text>] [--timeout <sec>] [--json]
+  ft channel interrupt <target> [--timeout <sec>] [--json]
+  ft channel kill <target> [--json]
+  ft channel rm <target> [--json]
+  ft channel open [--last] [--provider <codex|claude>] [--model <m>] [--read-only|--writable]
+                  [--observe] [--resume <sid>] [--file <p>...] [--jsonl <p>...] [--target <dir>] [<prompt>]
+
+说明:
+  • 运行中随时用 \`ft channel attach --last --observe\` 只读围观（按 Ctrl+\\ 退围观，绝不杀后台）；
+  • 随时用 \`ft channel read <name>\` / \`ft channel send <name> <text>\` 查看或干预其他运行中窗口；
+  • 尚未安装 hc 时执行 \`ft channel setup\` 一键安装（未装 hc 时 ft red-team 自动走 headless 兜底）。`);
 }
 
 function parseChannelArgs(argv) {
   const opts = {
     subcommand: null,
     positionals: [],
+    rawCmd: [],
     target: process.cwd(),
-    id: null,
-    ephemeral: false,
-    provider: null,
+    cwd: null,
     name: null,
-    worker: null,
+    provider: null,
     model: null,
     readOnly: false,
-    readOnlyExplicit: undefined,
+    writable: false,
+    observe: false,
+    observeExplicit: false,
+    bg: true,
+    rm: false,
+    all: false,
+    last: false,
+    force: false,
+    dryRun: false,
+    wait: false,
+    json: false,
+    version: null,
+    dir: null,
     resume: null,
+    ifState: null,
+    output: null,
+    lines: 40,
+    history: 0,
+    timeoutSec: undefined,
+    labels: [],
     files: [],
     jsonlFiles: [],
-    wait: false,
-    stream: false,
-    heartbeatSec: 0,
-    followLatest: false,
-    openWindow: false,
-    last: false,
-    inline: false,
-    launchFile: null,
-    verbose: false,
-    lines: 100,
-    all: false,
-    force: false,
-    remove: undefined,
-    olderThanSec: 0,
-    stallTimeoutSec: undefined,
-    hardTimeoutSec: undefined,
-    json: false,
   };
 
-  for (let i = 0; i < argv.length; i += 1) {
+  if (argv.length === 0) return opts;
+  opts.subcommand = argv[0];
+
+  for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (!opts.subcommand && !arg.startsWith("-")) {
-      opts.subcommand = arg;
-      continue;
+    if (arg === "--") {
+      opts.rawCmd.push(...argv.slice(i + 1));
+      break;
     }
     if (arg === "--target") opts.target = argv[++i];
-    else if (arg === "--id") opts.id = argv[++i];
-    else if (arg === "--ephemeral") opts.ephemeral = true;
-    else if (arg === "--provider") opts.provider = argv[++i];
+    else if (arg === "--cwd") opts.cwd = argv[++i];
     else if (arg === "--name") opts.name = argv[++i];
-    else if (arg === "--worker") opts.worker = argv[++i];
+    else if (arg === "--provider") opts.provider = argv[++i];
     else if (arg === "--model") opts.model = argv[++i];
-    else if (arg === "--read-only") {
-      opts.readOnly = true;
-      opts.readOnlyExplicit = true;
-    } else if (arg === "--writable") {
-      opts.readOnly = false;
-      opts.readOnlyExplicit = false;
-    } else if (arg === "--resume") opts.resume = argv[++i];
+    else if (arg === "--read-only") opts.readOnly = true;
+    else if (arg === "--writable") opts.writable = true;
+    else if (arg === "--observe") {
+      opts.observe = true;
+      opts.observeExplicit = true;
+    } else if (arg === "--no-bg" || arg === "--fg") opts.bg = false;
+    else if (arg === "--bg") opts.bg = true;
+    else if (arg === "--rm") opts.rm = true;
+    else if (arg === "--all") opts.all = true;
+    else if (arg === "--last") opts.last = true;
+    else if (arg === "--force") opts.force = true;
+    else if (arg === "--dry-run") opts.dryRun = true;
+    else if (arg === "--wait") opts.wait = true;
+    else if (arg === "--json") opts.json = true;
+    else if (arg === "--version") opts.version = argv[++i];
+    else if (arg === "--dir") opts.dir = argv[++i];
+    else if (arg === "--resume") opts.resume = argv[++i];
+    else if (arg === "--if") opts.ifState = argv[++i];
+    else if (arg === "--output") opts.output = argv[++i];
+    else if (arg === "--lines") opts.lines = Number(argv[++i]);
+    else if (arg === "--history") opts.history = Number(argv[++i]);
+    else if (arg === "--timeout") opts.timeoutSec = Number(argv[++i]);
+    else if (arg === "--label") opts.labels.push(argv[++i]);
     else if (arg === "--file") opts.files.push(argv[++i]);
     else if (arg === "--jsonl") opts.jsonlFiles.push(argv[++i]);
-    else if (arg === "--wait") opts.wait = true;
-    else if (arg === "--stream") opts.stream = true;
-    else if (arg === "--heartbeat") opts.heartbeatSec = Number(argv[++i]);
-    else if (arg === "--follow-latest") opts.followLatest = true;
-    else if (arg === "--open-window") opts.openWindow = true;
-    else if (arg === "--last") opts.last = true;
-    else if (arg === "--inline") opts.inline = true;
-    else if (arg === "--launch-file") opts.launchFile = argv[++i];
-    else if (arg === "--verbose" || arg === "-v") opts.verbose = true;
-    else if (arg === "--lines") opts.lines = Number(argv[++i]);
-    else if (arg === "--all") opts.all = true;
-    else if (arg === "--force") opts.force = true;
-    else if (arg === "--remove") opts.remove = true;
-    else if (arg === "--older-than") opts.olderThanSec = Number(argv[++i]);
-    else if (arg === "--stall-timeout") opts.stallTimeoutSec = Number(argv[++i]);
-    else if (arg === "--hard-timeout") opts.hardTimeoutSec = Number(argv[++i]);
-    else if (arg === "--json") opts.json = true;
     else if (arg.startsWith("-")) throw new Error(`未知参数:${arg}`);
     else opts.positionals.push(arg);
   }
@@ -134,27 +142,40 @@ function readOptionalStdinText() {
   }
 }
 
-function formatEventLine(ev, projectRoot = "") {
-  if (ev.type === "worker_start") return `[${ev.worker}] start (${ev.provider}${ev.readOnly ? ", read-only" : ""})`;
-  if (ev.type === "tool_use") {
-    const info = summarizeToolAction(ev.tool, ev.detail, { projectRoot, maxLen: 88 });
-    return `[${ev.worker}] ${info.icon} ${info.label}: ${info.summary}`;
+function resolveTargetTerminal(opts, { allowImplicitLast = false, subcommand = "" } = {}) {
+  if (opts.positionals[0] && !opts.last) return opts.positionals[0];
+  if (!opts.last && !allowImplicitLast) {
+    throw new Error(`用法: ft channel ${subcommand || "<cmd>"} <target>（如需操作最近红队终端，请显式传 --last）`);
   }
-  if (ev.type === "turn_done") return `[${ev.worker}] done (${ev.chars} chars, session=${ev.sessionId || "-"})`;
-  if (ev.type === "error") return `[${ev.worker}] error: ${ev.error}`;
-  if (ev.type === "interrupted") return `[${ev.worker}] interrupted`;
-  if (ev.type === "worker_exit") return `[${ev.worker}] exit: state=${ev.state} code=${ev.exitCode}`;
-  return null;
+  const realRoot = assertOrdinaryProjectRoot(opts.target);
+  const live = findLiveRedTeamTerminal(computeProjectTag(realRoot));
+  if (live) return live.name || live.address;
+  const last = loadLastRedTeamSession(realRoot);
+  if (last?.terminalName) return last.terminalName;
+  throw new Error("未找到活跃的 hc 终端（请指定终端名，或先运行 ft channel ls 查看）");
+}
+
+function parseLabelPairs(labels) {
+  const out = {};
+  for (const raw of labels || []) {
+    const idx = String(raw || "").indexOf("=");
+    if (idx <= 0) throw new Error(`非法 --label 参数（需为 key=value）:${raw}`);
+    out[raw.slice(0, idx)] = raw.slice(idx + 1);
+  }
+  return out;
 }
 
 /**
  * 执行 `ft channel` 子命令。
  *
- * @param {string[]} argv 子命令参数
+ * @param {string[]} argv 子命令及参数
  * @returns {Promise<void>}
  */
 export async function channel(argv = []) {
-  if (argv.length === 0 || hasHelpFlag(argv)) {
+  // 仅检查 `--` 之前的频道自身参数，防止 `ft channel run -- df -h` / `run -- node --help` 被截胡。
+  const dashIdx = argv.indexOf("--");
+  const preDashArgv = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
+  if (argv.length === 0 || hasHelpFlag(preDashArgv)) {
     printChannelHelp();
     return;
   }
@@ -168,270 +189,208 @@ export async function channel(argv = []) {
     return;
   }
 
+  const sub = opts.subcommand;
+
   try {
-    const sub = opts.subcommand;
-    if (sub === "create") {
-      const meta = createChannel(opts.target, { id: opts.id, ephemeral: opts.ephemeral });
-      if (opts.json) console.log(JSON.stringify(meta, null, 2));
-      else console.log(meta.id);
-      return;
-    }
-
-    if (sub === "spawn") {
-      const [channelId, ...rest] = opts.positionals;
-      if (!channelId || !opts.provider) throw new Error("用法: ft channel spawn <id> --provider <codex|claude> [prompt]");
-      const prompt = rest.join(" ") || readOptionalStdinText();
-      const worker = spawnWorker(opts.target, channelId, {
-        name: opts.name,
-        provider: opts.provider,
-        model: opts.model,
-        readOnly: opts.readOnly,
-        prompt,
-        files: opts.files,
-        jsonlFiles: opts.jsonlFiles,
-        resumeSessionId: opts.resume,
-        stallTimeoutSec: opts.stallTimeoutSec,
-        hardTimeoutSec: opts.hardTimeoutSec,
+    if (sub === "setup") {
+      const report = await installHerdrCore({
+        dryRun: opts.dryRun,
+        force: opts.force,
+        version: opts.version,
+        installDir: opts.dir,
       });
-      if (opts.wait && worker.state === "running") {
-        const waited = await waitChannel(opts.target, channelId, {
-          worker: worker.name,
-          killOnParentExit: true,
-          heartbeatMs: opts.heartbeatSec > 0 ? opts.heartbeatSec * 1000 : 0,
-          onEvent: opts.stream && !opts.json ? (ev) => { const line = formatEventLine(ev, opts.target); if (line) console.error(line); } : undefined,
-        });
-        if (opts.json) console.log(JSON.stringify(waited, null, 2));
-        else console.log(waited.workers[0]?.lastOutput || "");
-        process.exitCode = waited.exitCode;
-        return;
-      }
-      if (opts.json) console.log(JSON.stringify(worker, null, 2));
-      else console.log(`${channelId}/${worker.name} (${worker.state})`);
-      return;
-    }
-
-    if (sub === "send") {
-      const [channelId, workerName, ...rest] = opts.positionals;
-      if (!channelId || !workerName) throw new Error("用法: ft channel send <id> <worker> [prompt]");
-      const prompt = rest.join(" ") || readOptionalStdinText();
-      const worker = sendToWorker(opts.target, channelId, workerName, {
-        prompt,
-        files: opts.files,
-        jsonlFiles: opts.jsonlFiles,
-        resumeSessionId: opts.resume,
-        stallTimeoutSec: opts.stallTimeoutSec,
-        hardTimeoutSec: opts.hardTimeoutSec,
-      });
-      if (opts.wait) {
-        const waited = await waitChannel(opts.target, channelId, {
-          worker: workerName,
-          killOnParentExit: true,
-          heartbeatMs: opts.heartbeatSec > 0 ? opts.heartbeatSec * 1000 : 0,
-          onEvent: opts.stream && !opts.json ? (ev) => { const line = formatEventLine(ev, opts.target); if (line) console.error(line); } : undefined,
-        });
-        if (opts.json) console.log(JSON.stringify(waited, null, 2));
-        else console.log(waited.workers[0]?.lastOutput || "");
-        process.exitCode = waited.exitCode;
-        return;
-      }
-      if (opts.json) console.log(JSON.stringify(worker, null, 2));
-      else console.log(`sent to ${channelId}/${workerName}`);
-      return;
-    }
-
-    if (sub === "wait") {
-      const [channelId] = opts.positionals;
-      if (!channelId) throw new Error("用法: ft channel wait <id>");
-      const waited = await waitChannel(opts.target, channelId, {
-        worker: opts.worker || undefined,
-        heartbeatMs: opts.heartbeatSec > 0 ? opts.heartbeatSec * 1000 : 0,
-        onEvent: opts.stream && !opts.json ? (ev) => { const line = formatEventLine(ev); if (line) console.error(line); } : undefined,
-        onHeartbeat: (st) => {
-          const summary = st.workers.map((w) => `${w.name}:${w.state}(idle=${w.idleSeconds}s,tool=${w.currentTool || "-"})`).join(" ");
-          console.error(`[heartbeat] ${summary}`);
-        },
-      });
-      if (opts.json) console.log(JSON.stringify(waited, null, 2));
-      else {
-        for (const w of waited.workers) {
-          console.log(w.lastOutput || `[${w.name}] state=${w.state} exit=${w.exitCode}`);
-        }
-      }
-      process.exitCode = waited.exitCode;
-      return;
-    }
-
-    if (sub === "status") {
-      const [channelId] = opts.positionals;
-      if (!channelId) throw new Error("用法: ft channel status <id>");
-      const status = getChannelStatus(opts.target, channelId);
-      if (opts.json) console.log(JSON.stringify(status, null, 2));
-      else {
-        console.log(`Channel ${status.channelId} (ephemeral=${status.ephemeral})`);
-        for (const w of status.workers) {
-          console.log(`  - ${w.name} [${w.provider}] state=${w.state} alive=${w.alive} tool=${w.currentTool || "-"} idle=${w.idleSeconds}s chars=${w.charsStreamed}`);
-        }
-      }
-      return;
-    }
-
-    if (sub === "watch") {
-      const [channelId] = opts.positionals;
-      const renderer = createWatchRenderer({
-        projectRoot: opts.target,
-        verbose: opts.verbose,
-      });
-      const onSignal = () => {
-        renderer.dispose();
-        process.exit(0);
-      };
-      process.on("SIGINT", onSignal);
-      process.on("SIGTERM", onSignal);
-      try {
-        const res = await watchChannel(opts.target, {
-          channelId: channelId || undefined,
-          followLatest: opts.followLatest,
-          openWindow: opts.openWindow,
-          verbose: opts.verbose,
-          onStart: (info) => renderer.onStart(info),
-          onChannelSwitch: (info) => renderer.onChannelSwitch(info),
-          onEvent: (ev) => renderer.onEvent(ev),
-          onTick: (info) => renderer.onTick(info),
-        });
-        if (res.openedWindow) {
-          const place = /(?:new|window)$/.test(res.openedWindow) ? "新窗口" : "分屏";
-          console.log(`已在 ${res.openedWindow} ${place}打开频道观察台`);
-        }
-      } finally {
-        process.off("SIGINT", onSignal);
-        process.off("SIGTERM", onSignal);
-        renderer.dispose();
-      }
-      return;
-    }
-
-    if (sub === "open") {
-      if (opts.launchFile) {
-        const res = await execTuiLaunchFile(opts.target, opts.launchFile);
-        process.exitCode = res.exitCode;
-        return;
-      }
-
-      let channelId = null;
-      let workerName = opts.worker || null;
-      let promptParts = opts.positionals;
-
-      if (!opts.last && opts.positionals.length > 0) {
-        const realRoot = assertOrdinaryProjectRoot(opts.target);
-        const firstArg = opts.positionals[0];
-        let matchedMeta = null;
-        try {
-          matchedMeta = loadChannelMeta(realRoot, firstArg);
-        } catch {
-          matchedMeta = null;
-        }
-        // 未指定 --provider，或首参明确命中已有频道 ID 时，均按接管频道处理（支持 `--provider` 覆写）。
-        if (!opts.provider || matchedMeta) {
-          channelId = firstArg;
-          promptParts = opts.positionals.slice(1);
-          if (!workerName && promptParts.length > 0 && matchedMeta?.workers) {
-            if (Object.prototype.hasOwnProperty.call(matchedMeta.workers, promptParts[0])) {
-              workerName = promptParts[0];
-              promptParts = promptParts.slice(1);
-            }
-          }
-        }
-      }
-
-      const prompt = promptParts.join(" ").trim() || readOptionalStdinText();
-      const res = openInteractiveAgent(opts.target, {
-        channelId,
-        worker: workerName,
-        last: opts.last,
-        provider: opts.provider,
-        model: opts.model,
-        readOnly: opts.readOnlyExplicit,
-        resumeSessionId: opts.resume,
-        prompt,
-        files: opts.files,
-        jsonlFiles: opts.jsonlFiles,
-        inline: opts.inline,
-      });
-
       if (opts.json) {
-        console.log(JSON.stringify(res, null, 2));
-      } else if (res.openedWindow) {
-        const modelTag = res.model ? ` (${res.model})` : "";
-        const modeTag = res.readOnly ? " [只读]" : "";
-        const resumeTag = res.resumeSessionId ? ` (resume ${String(res.resumeSessionId).slice(0, 8)})` : "";
-        const place = /(?:new|window)$/.test(res.openedWindow) ? "新窗口" : "分屏";
-        console.log(`已在 ${res.openedWindow} ${place}打开原版 ${res.provider}${modelTag}${modeTag}${resumeTag} 交互终端`);
+        console.log(JSON.stringify(report, null, 2));
+      } else if (report.ok) {
+        if (report.dryRun) {
+          console.log(`[dry-run] ${report.hint}`);
+        } else if (report.alreadyInstalled) {
+          console.log(`✓ herdr-core (hc ${report.version}) 已安装: ${report.bin}`);
+        } else {
+          console.log(`✓ 已安装 herdr-core (hc ${report.version}): ${report.bin}`);
+        }
+        if (report.hint && !report.dryRun) console.log(`  提示: ${report.hint}`);
+      } else {
+        console.error(`✕ ${report.error}`);
+        if (report.hint) console.error(`  提示: ${report.hint}`);
       }
+      if (!report.ok) process.exitCode = 1;
+      return;
+    }
+
+    if (sub === "doctor") {
+      const hc = probeHc();
+      const codexPath = resolveProviderExecutablePath("codex");
+      const claudePath = resolveProviderExecutablePath("claude");
+      const liveTerms = hc.available ? hcList().terminals : [];
+      const report = {
+        hc,
+        providers: {
+          codex: { available: probeProviderAvailability("codex"), path: codexPath },
+          claude: { available: probeProviderAvailability("claude"), path: claudePath },
+        },
+        liveTerminals: liveTerms.length,
+        redTeamMode: hc.available ? "hc (后台原版只读 TUI)" : "headless (零依赖流式兜底)",
+      };
+      if (opts.json) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log(`herdr-core (hc): ${hc.available ? `✓ v${hc.version} (${hc.bin})` : "✕ 未安装（执行 ft channel setup 可一键安装）"}`);
+        console.log(`codex:           ${report.providers.codex.available ? `✓ ${codexPath}` : "✕ 未检测到"}`);
+        console.log(`claude:          ${report.providers.claude.available ? `✓ ${claudePath}` : "✕ 未检测到"}`);
+        console.log(`活跃托管终端:    ${report.liveTerminals}`);
+        console.log(`红队默认模式:    ${report.redTeamMode}`);
+      }
+      return;
+    }
+
+    if (sub === "run") {
+      const workCwd = assertOrdinaryProjectRoot(opts.cwd || opts.target);
+      const labels = parseLabelPairs(opts.labels);
+      let cmdArgv = opts.rawCmd;
+      if (opts.provider) {
+        const promptText = assemblePrompt(workCwd, {
+          prompt: opts.positionals.join(" ").trim() || readOptionalStdinText(),
+          files: opts.files,
+          jsonlFiles: opts.jsonlFiles,
+        });
+        const inv = buildInteractiveProviderInvocation({
+          provider: opts.provider,
+          cwd: workCwd,
+          readOnly: opts.readOnly,
+          model: opts.model,
+          resumeSessionId: opts.resume,
+          prompt: promptText,
+        });
+        if (process.platform === "win32" && inv.isBatch && /[\r\n]/.test(promptText)) {
+          throw new Error("Windows .cmd 批处理入口不支持经 hc run 传递多行 Prompt；请改为单行指令或用 `ft red-team` 自动降级 stdin 模式");
+        }
+        cmdArgv = [inv.command, ...inv.args];
+        labels.ft_provider = opts.provider;
+      } else if (cmdArgv.length === 0) {
+        cmdArgv = opts.positionals;
+      }
+
+      const term = hcRun({
+        argv: cmdArgv,
+        cwd: workCwd,
+        name: opts.name || undefined,
+        bg: opts.bg,
+        rm: opts.rm,
+        labels,
+        timeoutSec: opts.timeoutSec,
+      });
+      if (opts.json) console.log(JSON.stringify(term, null, 2));
+      else console.log(`${term.name || term.address} (${term.state || "live"})  cwd=${term.cwd || workCwd}`);
+      return;
+    }
+
+    if (sub === "ls" || sub === "list") {
+      const data = hcList({ all: opts.all, label: opts.labels });
+      if (opts.json) {
+        console.log(JSON.stringify(data, null, 2));
+      } else if (data.terminals.length === 0) {
+        console.log("(无托管终端)");
+      } else {
+        for (const t of data.terminals) {
+          const idTag = t.name ? `${t.name} (${t.address})` : t.address;
+          console.log(`${idTag}  [${t.state || "live"}]  agent=${t.agent || "-"}  cwd=${t.cwd || "-"}`);
+        }
+      }
+      return;
+    }
+
+    if (sub === "get" || sub === "status") {
+      const target = resolveTargetTerminal(opts, { allowImplicitLast: true, subcommand: sub });
+      const info = hcGet(target);
+      if (!info) throw new Error(`未找到终端:${target}`);
+      if (opts.json) console.log(JSON.stringify(info, null, 2));
+      else console.log(`${info.name || info.address}  state=${info.state}  pid=${info.pid ?? "-"}  exit=${info.exit_code ?? "-"}  cwd=${info.cwd || "-"}`);
+      return;
+    }
+
+    if (sub === "attach") {
+      const target = resolveTargetTerminal(opts, { allowImplicitLast: true, subcommand: sub });
+      const res = hcAttach(target, { observe: opts.observe, history: opts.history });
       process.exitCode = res.exitCode;
       return;
     }
 
-    if (sub === "messages") {
-      const [channelId] = opts.positionals;
-      if (!channelId) throw new Error("用法: ft channel messages <id>");
-      const msgs = listMessages(opts.target, channelId, { worker: opts.worker || undefined });
-      if (opts.json) console.log(JSON.stringify(msgs, null, 2));
-      else {
-        for (const m of msgs) console.log(`[${m.ts}] ${m.worker} ${m.type}: ${m.text || m.preview || m.error || ""}`);
-      }
+    if (sub === "read") {
+      const target = resolveTargetTerminal(opts, { allowImplicitLast: true, subcommand: sub });
+      const res = hcRead(target, { lines: Number.isFinite(opts.lines) ? opts.lines : 40 });
+      if (opts.json) console.log(JSON.stringify(res, null, 2));
+      else if (res.text) console.log(res.text);
       return;
     }
 
-    if (sub === "logs") {
-      const [channelId, workerName] = opts.positionals;
-      if (!channelId || !workerName) throw new Error("用法: ft channel logs <id> <worker>");
-      console.log(readWorkerLogs(opts.target, channelId, workerName, { lines: opts.lines }));
+    if (sub === "send") {
+      const [target, ...rest] = opts.positionals;
+      if (!target) throw new Error("用法: ft channel send <target> <text>");
+      const text = rest.join(" ").trim() || readOptionalStdinText();
+      if (!text) throw new Error("发送内容不能为空");
+      const res = hcSend(target, text, {
+        force: opts.force,
+        ifState: opts.ifState || undefined,
+        wait: opts.wait,
+        timeoutSec: opts.timeoutSec,
+      });
+      if (opts.json) console.log(JSON.stringify(res, null, 2));
+      else console.log(`sent to ${target}`);
+      return;
+    }
+
+    if (sub === "wait") {
+      const target = resolveTargetTerminal(opts, { allowImplicitLast: false, subcommand: sub });
+      const res = hcWait(target, { output: opts.output || undefined, timeoutSec: opts.timeoutSec });
+      if (opts.json) console.log(JSON.stringify(res, null, 2));
+      else console.log(JSON.stringify(res));
       return;
     }
 
     if (sub === "interrupt") {
-      const [channelId, workerName] = opts.positionals;
-      if (!channelId) throw new Error("用法: ft channel interrupt <id> [<worker>]");
-      const res = await interruptWorker(opts.target, channelId, workerName || null);
+      const target = resolveTargetTerminal(opts, { allowImplicitLast: false, subcommand: sub });
+      const res = hcInterrupt(target, { timeoutSec: opts.timeoutSec });
       if (opts.json) console.log(JSON.stringify(res, null, 2));
-      else console.log(`interrupted: ${res.interrupted.join(", ") || "(none)"}`);
+      else console.log(`interrupted ${target}: ${res.outcome || "ok"}`);
       return;
     }
 
     if (sub === "kill") {
-      const [channelId] = opts.positionals;
-      if (!channelId) throw new Error("用法: ft channel kill <id>");
-      const res = await killChannel(opts.target, channelId, { removeDir: opts.remove });
+      const target = resolveTargetTerminal(opts, { allowImplicitLast: false, subcommand: sub });
+      const res = hcKill(target);
       if (opts.json) console.log(JSON.stringify(res, null, 2));
-      else console.log(`killed ${res.channelId} (workers=${res.killed.join(",") || "none"}, removed=${res.removed})`);
+      else console.log(`killed ${target}`);
       return;
     }
 
-    if (sub === "list") {
-      const items = listChannels(opts.target);
-      if (opts.json) console.log(JSON.stringify(items, null, 2));
-      else if (items.length === 0) console.log("无频道记录");
-      else {
-        for (const ch of items) {
-          const states = ch.workers.map((w) => `${w.name}:${w.state}`).join(", ") || "empty";
-          console.log(`${ch.channelId}  ${ch.createdAt}  [${states}]`);
-        }
-      }
+    if (sub === "rm") {
+      const target = resolveTargetTerminal(opts, { allowImplicitLast: false, subcommand: sub });
+      const removed = hcRm(target);
+      if (opts.json) console.log(JSON.stringify({ removed, target }, null, 2));
+      else console.log(`removed ${target}`);
       return;
     }
 
-    if (sub === "prune") {
-      const res = pruneChannels(opts.target, {
-        all: opts.all,
-        force: opts.force,
-        olderThanSec: opts.olderThanSec,
+    if (sub === "open") {
+      const prompt = opts.positionals.join(" ").trim() || readOptionalStdinText();
+      const res = openInteractiveAgent(opts.target, {
+        last: opts.last || (!opts.provider && !opts.resume && !prompt),
+        provider: opts.provider,
+        model: opts.model,
+        readOnly: opts.writable ? false : true,
+        writable: opts.writable,
+        observe: opts.observeExplicit ? opts.observe : false,
+        resumeSessionId: opts.resume,
+        prompt,
+        files: opts.files,
+        jsonlFiles: opts.jsonlFiles,
       });
-      if (opts.json) console.log(JSON.stringify(res, null, 2));
-      else console.log(`已清理 ${res.removed.length} 个频道，保留 ${res.kept.length} 个`);
+      process.exitCode = res.exitCode;
       return;
     }
 
-    throw new Error(`未知 channel 子命令:${sub}`);
+    throw new Error(`未知 channel 子命令:${sub}（可用: setup / doctor / run / ls / get / attach / read / send / wait / interrupt / kill / rm / open）`);
   } catch (error) {
     console.error(`错误:${error.message}`);
     process.exitCode = 1;

@@ -64,7 +64,7 @@ function printHelp() {
   ft hook <session-start|telemetry>                     无 Python 宿主 Hook 运行时
   ft task <new|list|current|complete>                   极简任务目录与状态管理
   ft spec lint [--json] [--strict]                      Spec 活规范确定性健康体检
-  ft channel <create|spawn|send|wait|status|watch|...>  多 Agent 纯 Node 协作通道
+  ft channel <setup|doctor|run|ls|attach|read|send|open> herdr-core (hc) 持久终端与协作通道
   ft red-team [--mode design|diff]                      物理只读跨端技术红队审查
   ft loop <start|next|status|red-team|commit|fail|stop> 极简显式 DAG 任务循环与本地提交
   ft mem <search|recent|note>                           跨会话记忆检索与决策记录

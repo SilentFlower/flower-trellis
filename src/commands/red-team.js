@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { hasHelpFlag } from "../lib/cli-args.js";
 import { runRedTeam } from "../core/channel/red-team.js";
-import { summarizeToolAction } from "../core/channel/watch-renderer.js";
+import { summarizeToolAction } from "../core/channel/tool-summary.js";
 
 function printRedTeamHelp(output = console) {
   output.log(`flower-trellis red-team — 物理只读跨端技术红队审查
@@ -15,19 +15,20 @@ function printRedTeamHelp(output = console) {
               [--resume <session-id|last>] [--role <file>] [--context <text-or-file>]
               [--file <path>...] [--jsonl <path>...]
               [--stall-timeout <sec>] [--hard-timeout <sec>]
-              [--tui | --headless | --interactive [--inline]]
-              [--allow-revise] [--keep-channel] [--json] [<prompt>]
+              [--hc [--open] | --headless | --interactive]
+              [--allow-revise] [--json] [<prompt>]
 
 说明:
-  默认静默后台运行（--headless，零弹窗且自动保存会话），仅在显式指定 --tui / --interactive
-  或配置 red_team.transport: tui 时打开原版 TUI；跑完可随时执行 ft channel open --last 打开查看/接管。
+  已安装 herdr-core (hc) 时默认在后台零弹窗运行原版只读 TUI，随时可用
+  \`ft channel attach --last --observe\` 实时只读围观（Ctrl+\\ 退围观绝不杀后台）；
+  未装 hc 或传 --headless 时自动使用零依赖流式模式（-p / codex exec），跑完可用 \`ft channel open --last\` 续聊。
 
 退出码:
   0   VERDICT: PASS（或带 --allow-revise）
   2   VERDICT: REVISE
   3   --interactive 已移交人工交互接管（未产出自动 VERDICT，不可作门禁通过）
   10  双端 Provider 均不可用或鉴权失败
-  11  Worker 崩溃 / 幽灵 PID
+  11  子进程崩溃 / 提前异常退出
   12  回复为空或缺失合法 VERDICT（追问后仍无效）
   13  只读越界 / 工作区内容指纹漂移
   124 hard_timeout 总超时
@@ -49,10 +50,9 @@ function parseRedTeamArgs(argv) {
     stallTimeoutSec: undefined,
     hardTimeoutSec: undefined,
     allowRevise: false,
-    keepChannel: false,
     transport: null,
+    open: false,
     interactive: false,
-    inline: false,
     json: false,
     positionals: [],
   };
@@ -72,11 +72,10 @@ function parseRedTeamArgs(argv) {
     else if (arg === "--stall-timeout") opts.stallTimeoutSec = Number(argv[++i]);
     else if (arg === "--hard-timeout") opts.hardTimeoutSec = Number(argv[++i]);
     else if (arg === "--allow-revise") opts.allowRevise = true;
-    else if (arg === "--keep-channel") opts.keepChannel = true;
-    else if (arg === "--tui") opts.transport = "tui";
+    else if (arg === "--hc" || arg === "--tui") opts.transport = "hc";
+    else if (arg === "--open") opts.open = true;
     else if (arg === "--headless") opts.transport = "headless";
     else if (arg === "--interactive" || arg === "-i") opts.interactive = true;
-    else if (arg === "--inline") opts.inline = true;
     else if (arg === "--json") opts.json = true;
     else if (arg.startsWith("-")) throw new Error(`未知参数:${arg}`);
     else opts.positionals.push(arg);
@@ -124,13 +123,14 @@ export async function redTeam(argv = []) {
       onEvent: opts.json
         ? undefined
         : (ev) => {
-          if (ev.type === "worker_start") {
-            if (ev.transport === "tui") {
-              const place = /(?:new|window)$/.test(ev.openedWindow || "") ? "新窗口" : "右侧分屏";
-              console.error(`[red-team] 已在 ${ev.openedWindow} ${place}弹出原版 ${ev.provider}${ev.model ? ` (${ev.model})` : ""} [read-only] TUI，等待回复并自动回收 VERDICT...`);
-            } else {
-              console.error(`[red-team] 启动 ${ev.provider}${ev.model ? ` (${ev.model})` : ""} [read-only]...`);
-            }
+          if (ev.type === "tui_started") {
+            const modelTag = ev.model ? ` (${ev.model})` : "";
+            const viewHint = ev.openedWindow
+              ? `已在 ${ev.openedWindow} 右侧分屏挂载围观`
+              : `随时执行 ft channel attach ${ev.terminalName} 实时围观（Ctrl+\\ 退围观不杀后台）`;
+            console.error(`[red-team] 已在 hc 后台启动原版 ${ev.provider}${modelTag} [read-only] TUI（${ev.terminalName}；${viewHint}）...`);
+          } else if (ev.type === "worker_started") {
+            console.error(`[red-team] 启动 ${ev.provider}${ev.model ? ` (${ev.model})` : ""} [read-only, headless]...`);
           } else if (ev.type === "transport_fallback") {
             console.error(`[red-team] ${ev.reason}`);
           } else if (ev.type === "tool_use") {
@@ -142,13 +142,7 @@ export async function redTeam(argv = []) {
 
     if (opts.json) {
       console.log(JSON.stringify(result, null, 2));
-    } else if (result.interactive) {
-      if (result.openedWindow) {
-        const modelTag = result.model ? ` (${result.model})` : "";
-        const place = /(?:new|window)$/.test(result.openedWindow) ? "新窗口" : "分屏";
-        console.log(`已在 ${result.openedWindow} ${place}打开原版 ${result.provider}${modelTag} 只读交互终端（人工接管）`);
-      }
-    } else {
+    } else if (result.transport !== "interactive") {
       if (result.output) console.log(result.output);
       if (result.error) console.error(`[red-team] 失败: ${result.error}`);
       console.error(

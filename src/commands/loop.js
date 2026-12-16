@@ -1,7 +1,7 @@
 /**
  * `ft loop` 极简原生显式 DAG 任务循环 CLI 入口（纯 Node.js，零业务仓脚本）。
  */
-import { summarizeToolAction } from "../core/channel/watch-renderer.js";
+import { summarizeToolAction } from "../core/channel/tool-summary.js";
 import {
   commitLoopTask,
   failLoopTask,
@@ -21,7 +21,7 @@ function printLoopHelp(output = console) {
                              [--require-red-team] [--allow-open-questions] [--target <dir>] [--json]
   ft loop next [--target <dir>] [--json]
   ft loop status [--target <dir>] [--json]
-  ft loop red-team [id] [--mode <design|diff>] [--tui|--headless] [--provider <codex|claude>]
+  ft loop red-team [id] [--mode <design|diff>] [--tui [--open]|--headless] [--provider <codex|claude>]
                         [--model <m>] [--context <text-or-file>] [--force] [--target <dir>] [--json]
   ft loop commit [id] [-m <msg>] [--files <p1,p2>...] [--allow-no-red-team] [--target <dir>] [--json]
   ft loop fail [id] [--reason <text>] [--retry] [--target <dir>] [--json]
@@ -47,6 +47,7 @@ function parseLoopArgs(argv) {
     allowOpenQuestions: false,
     mode: "diff",
     transport: null,
+    open: false,
     provider: null,
     model: null,
     context: null,
@@ -84,6 +85,7 @@ function parseLoopArgs(argv) {
       opts.mode = requireOptionValue(argv, i, arg);
       i += 1;
     } else if (arg === "--tui") opts.transport = "tui";
+    else if (arg === "--open") opts.open = true;
     else if (arg === "--headless") opts.transport = "headless";
     else if (arg === "--provider") {
       opts.provider = requireOptionValue(argv, i, arg);
@@ -211,6 +213,7 @@ export async function loop(argv = []) {
         id: taskId,
         mode: opts.mode,
         transport: opts.transport,
+        open: opts.open,
         provider: opts.provider,
         model: opts.model,
         context: opts.context,
@@ -219,8 +222,12 @@ export async function loop(argv = []) {
         onEvent: opts.json
           ? undefined
           : (ev) => {
-            if (ev.type === "worker_start") {
+            if (ev.type === "tui_started") {
+              console.error(`[loop:red-team] 已在 hc 后台启动 ${ev.provider} [read-only]（${ev.terminalName}；随时执行 ft channel attach ${ev.terminalName} 实时围观，Ctrl+\\ 退围观）...`);
+            } else if (ev.type === "worker_started" || ev.type === "worker_start") {
               console.error(`[loop:red-team] 启动 ${ev.provider} [read-only]...`);
+            } else if (ev.type === "transport_fallback") {
+              console.error(`[loop:red-team] ${ev.reason}`);
             } else if (ev.type === "tool_use") {
               const info = summarizeToolAction(ev.tool, ev.detail, { projectRoot: opts.target, maxLen: 88 });
               console.error(`[loop:red-team] ${info.icon} ${info.label}: ${info.summary}`);
