@@ -4,6 +4,53 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.1](https://github.com/SilentFlower/flower-trellis/compare/v0.6.14...v1.0.0-next.1) (2026-12-17)
+
+
+### ✨ 新功能 Features
+
+* **channel:** 为 init/update 与首次 channel/red-team 启用 herdr-core (hc) 默认自动安装 ([aaa7146](https://github.com/SilentFlower/flower-trellis/commit/aaa71468818e690c8c794cf07e94b7ee07cf5875))
+* **m0:** 冻结 0.6.14 迁移基线、离线回归 fixture 与模块处置清单 ([dcf9c2d](https://github.com/SilentFlower/flower-trellis/commit/dcf9c2d5c2541ea2ec9e731b805e5af59b1aa07c))
+* **m1:** 落地 1.0 同步迁移引擎、Core 3 运行时底座与上游 dist 解耦 ([86ee25f](https://github.com/SilentFlower/flower-trellis/commit/86ee25f84756726b16aa1813e4cc7e0343b40762))
+* **m2a:** 支持默认原版 TUI 红队闭环、原窗口分屏与新窗口降级及观察台渲染升级 ([9f1a4f2](https://github.com/SilentFlower/flower-trellis/commit/9f1a4f269e2f568040d5307003340b6196a6fbb5))
+* **m2a:** 落地 1.0 去上游主干、净室 channel/red-team/mem 与 14 核心 Skill ([8651d8a](https://github.com/SilentFlower/flower-trellis/commit/8651d8a7713f73d6fc8141063c88beeb489cd171))
+* **m2b:** 落地极简原生 ft loop 任务状态机引擎 (1.0.0-alpha.2) ([b153966](https://github.com/SilentFlower/flower-trellis/commit/b15396698c26dd1c7f5976d93419ec2ba7022b65))
+* **m3:** 完成 java-maven 插件收口、跨版本重放与 1.0.0-beta.1 升级加固 ([2396027](https://github.com/SilentFlower/flower-trellis/commit/23960279ea6809f737cc321cd99470dff714d3b4))
+* **mem,task,skills,budget:** 补齐流式压缩会话检索阅读、任务切换清理与模板渲染守卫 ([4a42d57](https://github.com/SilentFlower/flower-trellis/commit/4a42d5716ca4b1c185af5c8bd1a589ca8c8780f2))
+* **multirepo,hook,sync,templates:** 补齐 0.6 遗珠体验与仓库清单多仓全链路兼容 ([18c5f23](https://github.com/SilentFlower/flower-trellis/commit/18c5f2371ad808b09e7b4b7cdb3120d274f3ad34))
+* **multirepo,templates:** 补齐多仓包路径感知与子模块只读指纹，精炼收尾复用与自主 Spec 评估 ([542be2f](https://github.com/SilentFlower/flower-trellis/commit/542be2f0d964988e9355307faa1190260f27e857))
+* **red-team:** 将默认传输模式切换为 headless 静默后台运行并支持按需打开 TUI ([dab8a4f](https://github.com/SilentFlower/flower-trellis/commit/dab8a4f97180718fa9b32d8db859baae8a883b49))
+* **red-team:** 新增异步观测通信与自愈降级，补齐目录信任预检与 TUI 阻塞屏极速识别 ([1bf171a](https://github.com/SilentFlower/flower-trellis/commit/1bf171a86638a89d661df571df65bfc16f4d066b))
+* **release,spec,templates:** 新增 next 隔离发布通道、补回发版预览门禁与 ft-spec 通用无损瘦身原则 ([ab130a9](https://github.com/SilentFlower/flower-trellis/commit/ab130a9885b144030e9907c588e211ce405ef5a7))
+* **runtime,templates,sync:** 补回 Plan Mode 禁令、SessionStart 中文直注工作流、ft-plan 更名 ft-prd 并支持 1.0 模板退场 ([e02deac](https://github.com/SilentFlower/flower-trellis/commit/e02deac507eabc8ec09bbb2c98f3400fef0623fc))
+* **runtime:** 支持任务完结自动归档与 SessionStart/update 实时健康感知 ([d421567](https://github.com/SilentFlower/flower-trellis/commit/d4215671c540f83e73d4d64fe8e3c46d8e5b332a))
+* **spec:** 落地纯 Node.js 轻量 Spec/SOP 发现器 ft spec find 与 SessionStart 路由引导 ([c797a1d](https://github.com/SilentFlower/flower-trellis/commit/c797a1de5d8ce24ca66e4d0bf7e8edf40c87ce4f))
+* **sync:** 在 0.5/0.6 升 1.0 迁移中安全归档历史 .trellis/workspace ([d1701c2](https://github.com/SilentFlower/flower-trellis/commit/d1701c27cd411c9cbe3a0c982b7243beaa61ee56))
+* **templates:** 补强 8 个方法论核心 Skill 并将分发模板全面中文化 ([7dc5cfa](https://github.com/SilentFlower/flower-trellis/commit/7dc5cfa155df594a7e53eb3f4565754574427924))
+
+
+### 🐛 修复 Bug Fixes
+
+* **init,hook,spec:** 精简双平台交互菜单、补齐空规范冷启动指引与多仓规范初始化规则 ([6c0eea3](https://github.com/SilentFlower/flower-trellis/commit/6c0eea3ba680a276d217bf55e1deba2a28f4dbf3))
+* **m2a:** 修复默认 TUI 红队闭环两轮红队审查发现的全部 P1 问题 ([b1c9459](https://github.com/SilentFlower/flower-trellis/commit/b1c94593011b94afb895bee099840d2e5c962ec7))
+* **red-team:** 将 hc 轨道缺失 VERDICT 自动追问统一改为 headless stdin 续接 ([ea1fd6e](https://github.com/SilentFlower/flower-trellis/commit/ea1fd6e020446a5f7473960b4fd140aca99120d6))
+
+
+### ♻️ 重构 Refactor
+
+* **channel,red-team:** 基于 herdr-core (hc) 原语与 headless 双轨重写频道与红队架构 ([f42f655](https://github.com/SilentFlower/flower-trellis/commit/f42f65555a2f786a4f6e772c136107ead6a7623e))
+
+
+### 📝 文档 Docs
+
+* **m4:** 重写 1.0 README.md 并补齐 0.5/0.6 升级 1.0.0 迁移指南 ([20cf39c](https://github.com/SilentFlower/flower-trellis/commit/20cf39cc3ad90a6f4e6bbec746529aa498ea945b))
+* **v1.0:** 沉淀 1.0 独立化与瘦身 Roadmap 及全景架构图 ([95bcdf7](https://github.com/SilentFlower/flower-trellis/commit/95bcdf75ea637b0034a50aecdb572b5106f874ae))
+
+
+### 🧰 维护 Maintenance
+
+* **trellis:** 将本仓由 0.6.14 狗食升级至 Flower Trellis 1.0.0-beta.1 ([266c668](https://github.com/SilentFlower/flower-trellis/commit/266c6687c6c84fc1013f10db9f6fbf7befde0608))
+
 ## [0.6.14](https://github.com/SilentFlower/flower-trellis/compare/v0.6.13...v0.6.14) (2026-12-10)
 
 
