@@ -109,6 +109,128 @@ function extractTopLevelBlock(content, key) {
   return text ? { key, text } : null;
 }
 
+/** 去除行内 YAML 注释（保留引号内的 `#`）并剥离外层单/双引号。 */
+function parseYamlScalarValue(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("\"") || trimmed.startsWith("'")) {
+    const quote = trimmed[0];
+    let out = "";
+    for (let i = 1; i < trimmed.length; i += 1) {
+      const ch = trimmed[i];
+      if (quote === "\"" && ch === "\\" && i + 1 < trimmed.length) {
+        out += trimmed[i + 1];
+        i += 1;
+        continue;
+      }
+      if (ch === quote) break;
+      out += ch;
+    }
+    return out.trim();
+  }
+  return trimmed.replace(/\s+#.*$/, "").trim();
+}
+
+/**
+ * 读取项目 `.trellis/config.yaml` 中声明的 `packages` 列表（零外部 YAML 依赖）。
+ *
+ * 为什么独立解析而非引入完整 YAML 依赖：
+ * 1.0 运行时（`ft spec lint` / `ft spec find` / `ft red-team` 指纹）保持纯 Node.js 零外包依赖，
+ * 只需稳定提取 `packages.<name>.path / type / git` 即可支持多仓与 Git Submodule 边界解析。
+ *
+ * @param {string} target 目标项目根目录
+ * @returns {Array<{name: string, path: string, type: string|null, git: boolean}>} 已规范化的包声明列表
+ */
+export function readConfiguredPackages(target) {
+  const file = configPath(target);
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat || stat.isSymbolicLink() || !stat.isFile()) return [];
+
+  let content;
+  try {
+    content = fs.readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+
+  const lines = splitYamlLines(content);
+  const start = findBlockStart(lines, "packages");
+  if (start === -1) return [];
+  const end = findTopLevelBlockEnd(lines, start);
+
+  const entries = [];
+  let pkgIndent = null;
+  let current = null;
+
+  for (let i = start + 1; i < end; i += 1) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+
+    const indent = leadingWhitespace(line).length;
+    if (indent === 0) break;
+    if (pkgIndent === null) pkgIndent = indent;
+
+    if (indent === pkgIndent) {
+      const match = trimmed.match(/^(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^:#\s][^:#]*?))\s*:\s*(.*)$/);
+      if (!match) {
+        current = null;
+        continue;
+      }
+      const name = (match[1] || match[2] || match[3] || "").trim();
+      if (!name) {
+        current = null;
+        continue;
+      }
+      const rest = match[4].trim();
+      current = { name, path: "", type: null, git: false };
+      entries.push(current);
+
+      if (rest.startsWith("{") && rest.includes("}")) {
+        const inner = rest.slice(1, rest.lastIndexOf("}"));
+        for (const pair of inner.split(",")) {
+          const kv = pair.match(/^\s*([a-zA-Z0-9_-]+)\s*:\s*(.+)$/);
+          if (!kv) continue;
+          const k = kv[1].toLowerCase();
+          const v = parseYamlScalarValue(kv[2]);
+          if (k === "path") current.path = v;
+          else if (k === "type") current.type = v || null;
+          else if (k === "git") current.git = /^(?:true|yes|1)$/i.test(v);
+        }
+      } else {
+        const scalar = parseYamlScalarValue(rest);
+        if (scalar) current.path = scalar;
+      }
+      continue;
+    }
+
+    if (indent > pkgIndent && current) {
+      const propMatch = trimmed.match(/^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/);
+      if (!propMatch) continue;
+      const key = propMatch[1].toLowerCase();
+      const val = parseYamlScalarValue(propMatch[2]);
+      if (key === "path") current.path = val;
+      else if (key === "type") current.type = val || null;
+      else if (key === "git") current.git = /^(?:true|yes|1)$/i.test(val);
+    }
+  }
+
+  return entries
+    .map((entry) => {
+      const rel = (entry.path || entry.name)
+        .replaceAll("\\", "/")
+        .replace(/^\.\//, "")
+        .replace(/\/+$/, "");
+      return {
+        name: entry.name,
+        path: rel,
+        type: entry.type,
+        git: entry.git,
+      };
+    })
+    .filter((entry) => Boolean(entry.path) && !path.isAbsolute(entry.path) && !entry.path.split("/").includes(".."));
+}
+
 /** 在行数组中替换或追加指定顶层块。 */
 function replaceOrAppendTopLevelBlock(lines, key, text) {
   const blockLines = text.split("\n");

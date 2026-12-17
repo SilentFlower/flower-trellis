@@ -14,7 +14,7 @@ applies_to: [src/core/channel/**, src/commands/channel.js, src/commands/red-team
 1. **严禁敏感凭据入 `argv`**：`src/core/channel/red-team.js` 通过 `hc run` 透传环境隔离键时，只允许非敏感路径/模型键（如 `CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`*_MODEL`），**绝不允许把 `*_API_KEY` / `*_AUTH_TOKEN` 拼进 `argv`**（防止经 `ps` 或 `hc get` 泄露）；POSIX `env` 所有 `-u` 必须排在 `KEY=VAL` 之前。
 2. **严禁对 `wt.exe` 执行 `--help`**：Windows Terminal 的 `wt.exe --help` 会弹出 GUI 弹窗阻塞无头进程；探测 Windows Terminal 只能检查二进制存在性，`split-pane` 必须使用 `-V` 左右竖分屏并支持 WSL 的 `wt-wsl`。
 3. **Windows `.cmd` / `.bat` 包装器规则**：`headless-runner.js` 调用 Windows 批处理入口时必须经 `cmd.exe /d /s /c` + `formatWindowsCmdCommand` 逐参数独立双引号 + `windowsVerbatimArguments: true`；含多行 Prompt 或显式覆写会话目录的 Windows 红队自动走 `headless` 保一致。
-4. **物理只读双保险**：除 CLI 只读沙箱/工具白名单外，每轮（含缺失 `VERDICT` 追问）前后必须经 `src/core/channel/fingerprint.js` 核对工作区 SHA-256 指纹；`git status` 失败或超时严格 fail-closed 抛错，检测到任何文件漂移必须返回 `exit 13`。
+4. **物理只读双保险**：除 CLI 只读沙箱/工具白名单外，每轮（含缺失 `VERDICT` 追问）前后必须经 `src/core/channel/fingerprint.js` 核对工作区 SHA-256 指纹（含递归采集脏 Git Submodule 及 `.trellis/config.yaml` 声明的独立子仓 `HEAD` 与内部脏/未跟踪文件哈希，消除已脏子模块二次写入盲区）；`git status` 失败或超时严格 fail-closed 抛错，检测到任何文件漂移必须返回 `exit 13`。
 
 ## 可靠性、超时与自动安装契约
 

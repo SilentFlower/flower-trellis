@@ -8,6 +8,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { readConfiguredPackages } from "../../lib/config-preserver.js";
 import { assertOrdinaryProjectRoot, isWithinRoot } from "../sync/hash.js";
 
 /** 默认与安全上限常量。 */
@@ -595,7 +596,39 @@ function matchesTrigger(queryLower, triggerLower) {
   return new RegExp(`${prefix}${escapeRegExp(triggerLower)}${suffix}`).test(queryLower);
 }
 
-function scoreSingleSpec({ file, query, queryTokens, targetFiles, indexDescriptions }) {
+function buildPackageRelPathMap(realRoot) {
+  const map = new Map();
+  for (const pkg of readConfiguredPackages(realRoot)) {
+    const abs = path.resolve(realRoot, ...pkg.path.split("/"));
+    const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    const realPkg = fs.realpathSync(abs);
+    if (!isWithinRoot(realRoot, realPkg) || realPkg === realRoot) continue;
+    map.set(pkg.name, path.relative(realRoot, realPkg).replaceAll("\\", "/"));
+  }
+  return map;
+}
+
+function resolveSpecPackageRelPrefix(realRoot, specRel, packageRelPathMap) {
+  const firstSeg = specRel.split("/")[0];
+  if (!firstSeg || firstSeg === "guides" || firstSeg === "node_modules" || firstSeg.endsWith(".md") || firstSeg.startsWith(".")) {
+    return null;
+  }
+  if (packageRelPathMap.has(firstSeg)) {
+    return packageRelPathMap.get(firstSeg);
+  }
+  const fallbackAbs = path.join(realRoot, firstSeg);
+  const stat = fs.lstatSync(fallbackAbs, { throwIfNoEntry: false });
+  if (stat && !stat.isSymbolicLink() && stat.isDirectory()) {
+    const realFallback = fs.realpathSync(fallbackAbs);
+    if (isWithinRoot(realRoot, realFallback) && realFallback !== realRoot) {
+      return path.relative(realRoot, realFallback).replaceAll("\\", "/");
+    }
+  }
+  return null;
+}
+
+function scoreSingleSpec({ file, query, queryTokens, targetFiles, indexDescriptions, packageRelPrefix = null }) {
   const text = safeReadUtf8(file.abs);
   if (text === null) return null;
 
@@ -619,13 +652,23 @@ function scoreSingleSpec({ file, query, queryTokens, targetFiles, indexDescripti
     }
   }
 
-  // 2. 1.0 frontmatter `applies_to` 文件路径匹配（`--files` 传入时生效）。
+  // 2. 1.0 frontmatter `applies_to` 文件路径匹配（`--files` 传入时生效，同时支持多仓包内相对路径）。
   const matchedAppliesTo = [];
   if (targetFiles.length > 0 && metadata.appliesTo.length > 0) {
+    const candidateFiles = [...targetFiles];
+    if (packageRelPrefix) {
+      const prefixSlash = `${packageRelPrefix}/`;
+      for (const f of targetFiles) {
+        if (f.startsWith(prefixSlash)) {
+          const inner = f.slice(prefixSlash.length);
+          if (inner) candidateFiles.push(inner);
+        }
+      }
+    }
     let maxSpecificity = 0;
     for (const pattern of metadata.appliesTo) {
       const re = globToRegExp(pattern);
-      if (targetFiles.some((f) => re.test(f))) {
+      if (candidateFiles.some((f) => re.test(f))) {
         matchedAppliesTo.push(pattern);
         maxSpecificity = Math.max(maxSpecificity, globSpecificity(pattern));
       }
@@ -747,12 +790,14 @@ export function findProjectSpecs(projectRoot, options = {}) {
   }
 
   const { descriptions: indexDescriptions, directoryIndexes } = collectIndexDescriptions(specRootAbs, specFiles);
+  const packageRelPathMap = buildPackageRelPathMap(realRoot);
   const primaryCandidates = [];
   const fallbackIndexCandidates = [];
 
   for (const file of specFiles) {
     const isPureDirectoryIndex = file.isIndex && directoryIndexes.has(file.specRel);
-    const scored = scoreSingleSpec({ file, query, queryTokens, targetFiles, indexDescriptions });
+    const packageRelPrefix = resolveSpecPackageRelPrefix(realRoot, file.specRel, packageRelPathMap);
+    const scored = scoreSingleSpec({ file, query, queryTokens, targetFiles, indexDescriptions, packageRelPrefix });
     if (!scored) continue;
 
     if (isPureDirectoryIndex && !scored.hasExplicitSopMeta) {

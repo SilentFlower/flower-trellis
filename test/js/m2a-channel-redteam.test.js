@@ -403,6 +403,79 @@ test("M2a 配置读取、安全附件与物理只读 SHA-256 指纹（含对已�
   assert.throws(() => assemblePrompt(repo, { prompt: "x", files: ["../etc/passwd"] }));
 });
 
+test("M2a 多仓物理只读指纹：捕获已脏 Git Submodule 内二次写入/新建/提交与 .gitignore 独立子仓漂移", (t) => {
+  const workspace = makeTempDir(t, "ft-fp-multirepo-");
+  const upstreamSub = path.join(workspace, "upstream-sub");
+  const parent = path.join(workspace, "parent");
+  fs.mkdirSync(upstreamSub, { recursive: true });
+  fs.mkdirSync(parent, { recursive: true });
+
+  initGitRepo(upstreamSub);
+  initGitRepo(parent);
+
+  // 1. 添加真实 Git Submodule，并在拍基线前先制造脏状态（父仓 git status 已显示 ` M submod`）。
+  const addSub = spawnSync(
+    "git",
+    ["-c", "protocol.file.allow=always", "submodule", "add", "-q", upstreamSub, "submod"],
+    { cwd: parent, encoding: "utf8" },
+  );
+  assert.equal(addSub.status, 0, addSub.stderr);
+  spawnSync("git", ["commit", "-q", "-m", "add submodule"], { cwd: parent });
+
+  const submodDir = path.join(parent, "submod");
+  fs.writeFileSync(path.join(submodDir, "app.js"), "export const v = 2;\n", "utf8");
+
+  // 2. 添加被 .gitignore 忽略但写入 .trellis/config.yaml packages 的独立 polyrepo 子仓。
+  const polyDir = path.join(parent, "poly-svc");
+  fs.mkdirSync(polyDir, { recursive: true });
+  initGitRepo(polyDir);
+  fs.writeFileSync(path.join(parent, ".gitignore"), "poly-svc/\n", "utf8");
+  fs.mkdirSync(path.join(parent, ".trellis"), { recursive: true });
+  fs.writeFileSync(
+    path.join(parent, ".trellis", "config.yaml"),
+    [
+      "packages:",
+      "  submod:",
+      "    path: submod",
+      "    type: submodule",
+      "  poly-svc:",
+      "    path: poly-svc",
+      "    git: true",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  spawnSync("git", ["add", ".gitignore", ".trellis/config.yaml"], { cwd: parent });
+  spawnSync("git", ["commit", "-q", "-m", "configure packages"], { cwd: parent });
+
+  // 2a. 无改动时二次采样必须零漂移。
+  const baseline = captureWorkspaceFingerprint(parent);
+  assert.deepEqual(diffWorkspaceFingerprints(baseline, captureWorkspaceFingerprint(parent)), []);
+
+  // 2b. 对已脏子模块内的已脏文件二次篡改，必须捕获精确子路径。
+  fs.writeFileSync(path.join(submodDir, "app.js"), "export const v = 3;\n", "utf8");
+  const afterSubEdit = captureWorkspaceFingerprint(parent);
+  assert.deepEqual(diffWorkspaceFingerprints(baseline, afterSubEdit), ["submod/app.js"]);
+
+  // 2c. 在已脏子模块内新建未跟踪文件，必须捕获。
+  fs.writeFileSync(path.join(submodDir, "leak.txt"), "dirty\n", "utf8");
+  const afterSubCreate = captureWorkspaceFingerprint(parent);
+  assert.deepEqual(diffWorkspaceFingerprints(afterSubEdit, afterSubCreate), ["submod/leak.txt"]);
+
+  // 2d. 在子模块内私自 git commit（改变 HEAD 且清空脏文件），必须捕获。
+  spawnSync("git", ["config", "user.email", "test@example.com"], { cwd: submodDir });
+  spawnSync("git", ["config", "user.name", "Test"], { cwd: submodDir });
+  spawnSync("git", ["add", "."], { cwd: submodDir });
+  spawnSync("git", ["commit", "-q", "-m", "sneaky commit"], { cwd: submodDir });
+  const afterSubCommit = captureWorkspaceFingerprint(parent);
+  assert.ok(diffWorkspaceFingerprints(afterSubCreate, afterSubCommit).includes("submod"));
+
+  // 2e. 修改被 .gitignore 忽略的独立 polyrepo 子仓内文件，必须捕获。
+  fs.writeFileSync(path.join(polyDir, "app.js"), "export const v = 99;\n", "utf8");
+  const afterPolyEdit = captureWorkspaceFingerprint(parent);
+  assert.deepEqual(diffWorkspaceFingerprints(afterSubCommit, afterPolyEdit), ["poly-svc/app.js"]);
+});
+
 test("M2a tui-session-watcher：Codex turn_id 隔离、Claude isCompactSummary 过滤与人工接管冻结/中止", async (t) => {
   const tmp = makeTempDir(t, "ft-watcher-");
   assert.equal(encodeClaudeProjectDir("/root/project/flower-trellis"), "-root-project-flower-trellis");

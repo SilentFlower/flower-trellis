@@ -19,6 +19,7 @@ import {
   getCurrentTask,
   listTasks,
 } from "../../src/core/runtime/task.js";
+import { readConfiguredPackages } from "../../src/lib/config-preserver.js";
 import { flowerVersion } from "../../src/lib/versions.js";
 import { materializeLegacy0614Fixture } from "../helpers/migration-0614-fixture.js";
 
@@ -611,6 +612,86 @@ test("M1 ft spec find / route 覆盖 SOP 触发词、index 描述、applies_to�
   assert.equal(runCli(["spec", "find", "foo", "--limit", "0", "--target", target]).status, 2);
   assert.equal(runCli(["spec", "find", "foo", "--limit", "99", "--target", target]).status, 2);
   assert.equal(runCli(["spec", "find", "--files", "--target", target]).status, 2);
+});
+
+test("M1 多仓 / Monorepo 包根感知：config.yaml packages 消除 spec lint 误报并打通 spec find --files", (t) => {
+  const target = makeTempDir(t, "flower-m1-multirepo-spec-");
+  fs.mkdirSync(path.join(target, ".trellis", "spec", "platform", "backend"), { recursive: true });
+  fs.mkdirSync(path.join(target, ".trellis", "spec", "cleaning", "backend"), { recursive: true });
+  fs.mkdirSync(path.join(target, "packages", "ai-platform", "scripts", "ci"), { recursive: true });
+  fs.mkdirSync(path.join(target, "packages", "ai-platform", "src"), { recursive: true });
+  fs.mkdirSync(path.join(target, "cleaning", "src"), { recursive: true });
+
+  fs.writeFileSync(path.join(target, "packages", "ai-platform", "scripts", "ci", "deploy.py"), "# ok\n", "utf8");
+  fs.writeFileSync(path.join(target, "packages", "ai-platform", "src", "runtime.js"), "export const ok = 1;\n", "utf8");
+  fs.writeFileSync(path.join(target, "cleaning", "src", "worker.py"), "# worker\n", "utf8");
+
+  // 1. config.yaml 显式声明映射到子目录的 package，同时验证未声明的同名顶层子目录回退生效。
+  fs.writeFileSync(
+    path.join(target, ".trellis", "config.yaml"),
+    [
+      "packages:",
+      "  platform:",
+      "    path: packages/ai-platform",
+      "    type: submodule",
+      "  inline-demo: { path: ./cleaning, git: true }",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  const pkgs = readConfiguredPackages(target);
+  assert.deepEqual(
+    pkgs.map((p) => ({ name: p.name, path: p.path, type: p.type, git: p.git })),
+    [
+      { name: "platform", path: "packages/ai-platform", type: "submodule", git: false },
+      { name: "inline-demo", path: "cleaning", type: null, git: true },
+    ],
+  );
+
+  fs.writeFileSync(
+    path.join(target, ".trellis", "spec", "platform", "backend", "contract.md"),
+    [
+      "---",
+      "applies_to: [src/**]",
+      "---",
+      "# Platform Runtime Contract",
+      "",
+      "- Package-relative deploy script: `scripts/ci/deploy.py`",
+      "- Package-relative source file: `src/runtime.js`",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(target, ".trellis", "spec", "cleaning", "backend", "worker.md"),
+    "# Cleaning Worker\n\n- Fallback package path: `src/worker.py`\n",
+    "utf8",
+  );
+
+  // 2. spec lint 识别包根路径，零 dead-path / applies-to-missing 误报。
+  const cleanReport = lintProjectSpecs(target, { strict: true });
+  assert.equal(cleanReport.ok, true, JSON.stringify(cleanReport.findings));
+  assert.equal(cleanReport.errors, 0);
+
+  // 3. 真正不存在的路径仍必报 dead-path，绝不放水。
+  fs.appendFileSync(
+    path.join(target, ".trellis", "spec", "platform", "backend", "contract.md"),
+    "- Missing file: `scripts/ci/ghost.py`\n",
+    "utf8",
+  );
+  const badReport = lintProjectSpecs(target);
+  assert.equal(badReport.ok, false);
+  assert.equal(badReport.findings.filter((f) => f.rule === "dead-path").length, 1);
+  assert.equal(badReport.findings[0].target, "scripts/ci/ghost.py");
+
+  // 4. ft spec find --files 传入父仓相对路径时，自动命中包内相对 applies_to；不误中其他包。
+  const matched = findProjectSpecs(target, { files: ["packages/ai-platform/src/runtime.js"] });
+  assert.equal(matched.candidates.length, 1);
+  assert.equal(matched.candidates[0].path, ".trellis/spec/platform/backend/contract.md");
+  assert.equal(matched.candidates[0].confidence, "high");
+
+  const otherPkg = findProjectSpecs(target, { files: ["packages/other-pkg/src/runtime.js"] });
+  assert.equal(otherPkg.candidates.length, 0);
 });
 
 test("M1 默认 1.0 CLI 真实进程端到端跑通 update --dry-run / update --force / status / disable / enable / uninstall", (t) => {

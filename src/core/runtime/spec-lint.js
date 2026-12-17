@@ -10,6 +10,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { readConfiguredPackages } from "../../lib/config-preserver.js";
 import { assertOrdinaryProjectRoot, isWithinRoot } from "../sync/hash.js";
 
 /** 默认单文件体积预算（行 / 字节）。 */
@@ -63,12 +64,61 @@ function parseFrontmatterAppliesTo(lines) {
   return { appliesTo, bodyStartLine: endIndex + 2 };
 }
 
-function checkProjectPathExists(realRoot, relPosix) {
+function buildPackageRootMap(realRoot) {
+  const map = new Map();
+  for (const pkg of readConfiguredPackages(realRoot)) {
+    const abs = path.resolve(realRoot, ...pkg.path.split("/"));
+    const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    const realPkg = fs.realpathSync(abs);
+    if (!isWithinRoot(realRoot, realPkg) || realPkg === realRoot) continue;
+    map.set(pkg.name, realPkg);
+  }
+  return map;
+}
+
+/**
+ * 为 `.trellis/spec/<pkg>/...` 解析可选包根目录（优先 `.trellis/config.yaml` 的 `packages`，
+ * 其次回退到项目根下同名普通子目录），消除多仓 / Monorepo 包内相对路径的 `dead-path` 误报。
+ *
+ * @param {string} realRoot 项目根规范路径
+ * @param {string} specRel 规范文档相对路径（如 `.trellis/spec/pkg-a/backend/index.md`）
+ * @param {Map<string, string>} packageRootMap 配置包名到真实目录映射
+ * @returns {string[]} 额外包根目录列表
+ */
+function resolveSpecExtraRoots(realRoot, specRel, packageRootMap) {
+  const sub = specRel.replace(/^\.trellis\/spec\//, "");
+  const firstSeg = sub.split("/")[0];
+  if (!firstSeg || firstSeg === "guides" || firstSeg === "node_modules" || firstSeg.endsWith(".md") || firstSeg.startsWith(".")) {
+    return [];
+  }
+  if (packageRootMap.has(firstSeg)) {
+    return [packageRootMap.get(firstSeg)];
+  }
+  const fallbackAbs = path.join(realRoot, firstSeg);
+  const stat = fs.lstatSync(fallbackAbs, { throwIfNoEntry: false });
+  if (stat && !stat.isSymbolicLink() && stat.isDirectory()) {
+    const realFallback = fs.realpathSync(fallbackAbs);
+    if (isWithinRoot(realRoot, realFallback) && realFallback !== realRoot) {
+      return [realFallback];
+    }
+  }
+  return [];
+}
+
+function checkProjectPathExists(realRoot, relPosix, extraRoots = []) {
   const cleaned = relPosix.replace(/^\.\//, "").replace(/\/+$/, "");
   if (!cleaned) return { exists: true, escaped: false };
   const resolved = path.resolve(realRoot, ...cleaned.split("/"));
   if (!isWithinRoot(realRoot, resolved)) return { exists: false, escaped: true };
-  return { exists: fs.existsSync(resolved), escaped: false };
+  if (fs.existsSync(resolved)) return { exists: true, escaped: false };
+  for (const pkgRoot of extraRoots) {
+    const pkgResolved = path.resolve(pkgRoot, ...cleaned.split("/"));
+    if (isWithinRoot(pkgRoot, pkgResolved) && fs.existsSync(pkgResolved)) {
+      return { exists: true, escaped: false };
+    }
+  }
+  return { exists: false, escaped: false };
 }
 
 function listSpecMarkdownFiles(realRoot) {
@@ -91,7 +141,7 @@ function listSpecMarkdownFiles(realRoot) {
   return { specRootExists: true, files };
 }
 
-function lintSingleSpecFile(realRoot, fileSpec, budget) {
+function lintSingleSpecFile(realRoot, fileSpec, budget, extraRoots = []) {
   const normalized = fs.readFileSync(fileSpec.abs, "utf8").replace(/\r\n/g, "\n");
   const bytes = Buffer.byteLength(normalized, "utf8");
   const lines = normalized.length === 0 ? [] : normalized.split("\n");
@@ -124,7 +174,7 @@ function lintSingleSpecFile(realRoot, fileSpec, budget) {
       if (staticBase === ".") staticBase = "";
     }
     if (!staticBase) continue;
-    const status = checkProjectPathExists(realRoot, staticBase);
+    const status = checkProjectPathExists(realRoot, staticBase, extraRoots);
     if (!status.exists) {
       add(1, "error", "applies-to-missing", status.escaped
         ? `applies_to 路径越界项目根:${rawPattern}`
@@ -219,7 +269,7 @@ function lintSingleSpecFile(realRoot, fileSpec, budget) {
         add(lineNo, "warn", "hardcoded-line-ref", `硬编码源码行号引用（${token}）极易失真，建议改用符号名或语义边界`, token);
       }
 
-      const status = checkProjectPathExists(realRoot, pathOnly);
+      const status = checkProjectPathExists(realRoot, pathOnly, extraRoots);
       if (!status.exists) {
         add(lineNo, "error", "dead-path", status.escaped
           ? `引用路径越界项目根:${pathOnly}`
@@ -251,12 +301,14 @@ export function lintProjectSpecs(projectRoot, options = {}) {
     return { ok: true, specRootExists: false, scannedFiles: 0, totalBytes: 0, errors: 0, warnings: 0, budget, files: [], findings: [] };
   }
 
+  const packageRootMap = buildPackageRootMap(realRoot);
   const fileReports = [];
   const allFindings = [];
   let totalBytes = 0;
 
   for (const fileSpec of specFiles) {
-    const report = lintSingleSpecFile(realRoot, fileSpec, budget);
+    const extraRoots = resolveSpecExtraRoots(realRoot, fileSpec.rel, packageRootMap);
+    const report = lintSingleSpecFile(realRoot, fileSpec, budget, extraRoots);
     totalBytes += report.bytes;
     fileReports.push({
       file: report.file,

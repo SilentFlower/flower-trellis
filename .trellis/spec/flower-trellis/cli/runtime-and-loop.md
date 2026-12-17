@@ -17,6 +17,7 @@ applies_to: [src/core/runtime/**, src/core/loop/**, src/core/mem/**, src/lib/ver
 
 - **SOP / 规范路由发现（`ft spec find` / `route`）**：`src/core/runtime/spec-find.js` 以零依赖纯 Node.js 取代旧版 Python 路由脚本（业务仓框架脚本目录恒为 `0 B`），融合中英文分词 + 重叠 n-gram 归约、frontmatter `triggers`（ASCII 词边界保护）与 `applies_to` glob、`index.md` 描述采集、非路由正反例章节屏蔽与大文档（> 10 KB）章节行号加载计划；纯目录型 `index.md` 默认为子文档赋能而不抢占前排候选。
 - **确定性健康体检（`ft spec lint`）**：`src/core/runtime/spec-lint.js` 只做 100% 确定性跨语言体检：死链（`dead-link`）、死路径（`dead-path`）、体积预算（提醒 200 行/10 KB，红线 400 行/20 KB）、静态 ASCII 目录树（`ascii-tree`）、硬编码行号（`hardcoded-line-ref`）与 frontmatter `applies_to` 失效（`applies-to-missing`）。
+- **多仓 / Monorepo 包根感知**：`src/core/runtime/spec-lint.js` 与 `src/core/runtime/spec-find.js` 共用 `src/lib/config-preserver.js` 的 `readConfiguredPackages` 解析 `.trellis/config.yaml` 中声明的 `packages`（缺省时回退到项目根下同名普通子目录），使 `.trellis/spec/<pkg>/` 内的反引号路径与 `applies_to` 可同时匹配父仓根与对应包根目录，消除多仓 `dead-path` 误报。
 - 路径解析顺序：先剥 `#anchor`，再提取尾部 `:行号`（兼容 `file::symbol:42`），再剥离 `::symbol`（避免 Rust/C++ 符号误报死路径），再补检 `:行号`（兼容 `file:42::symbol`），确保行号告警不被截断吞掉。
 - 发现与体检均自动跳过 `.trellis/spec/` 下的可选 `archive/` 子目录、隐藏路径与符号链接。
 
