@@ -128,7 +128,7 @@ ftl channel doctor
 | **跨层实测** | `ftl-full-chain` | 语言无关的 UI + API + DB 跨层端到端验证与 `e2e-playbook.md` 沉淀 |
 | **质量核验** | `ftl-check` | 轻量规范、单测与跨层校验 |
 | **改动摘要** | `ftl-diff-brief` | 按需输出当前 `git diff` 的人话摘要 |
-| **精确提交** | `ftl-push` | 按精确文件范围执行本地 `git commit`（兼容旧触发词 `trellis-push`） |
+| **精确提交** | `ftl-push` | 按精确文件范围一次确认完成 `git commit + push`（无远端或指定时仅本地提交，兼容 `trellis-push`） |
 | **破局排查** | `ftl-break-loop` | 顽固 Bug 陷入死循环时的根因分析与破局工具 |
 | **跨会话记忆** | `ftl-mem` | 直连 `ftl mem` 检索历史会话决策与改动 |
 | **可视化图解** | `ftl-visualize` | 生成纯离线单文件 HTML/SVG 架构/流程/状态图解 |

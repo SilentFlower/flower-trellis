@@ -53,6 +53,8 @@ test("M2a 14 个核心 ftl-* Skill 预算、触发词与零 .trellis/scripts/ �
 
   const ftPush = rendered.files.get(".claude/skills/ftl-push/SKILL.md").toString("utf8");
   assert.match(ftPush, /trellis-push/, "ftl-push 必须保留 trellis-push 触发词承接 0.6.14 首次升级");
+  assert.match(ftPush, /一次确认默认 `commit \+ push`/, "ftl-push 普通交互必须支持一次确认默认 commit + push");
+  assert.match(ftPush, /未确认前、`ftl loop` 自动批跑及批量静默提交场景严禁擅自 `git push`/, "ftl-push 必须守住未确认与自动批跑严禁擅自 push 的安全红线");
   assert.match(ftPush, /git add -f \.trellis\//, "ftl-push 必须禁止因 .gitignore 忽略而强制 git add -f .trellis/");
   assert.match(ftPush, /MERGE_HEAD/, "ftl-push 必须包含已就绪 merge commit 不能带 pathspec 的保护");
   assert.match(ftPush, /仓库清单 \+ 脚本模式/, "ftl-push 必须明确区分 Submodule、仓库清单 Polyrepo 与顶层非 Git 仓多仓模式");
@@ -269,7 +271,7 @@ test("M2a Codex #9/#10 与工作流/发布/文档一致性守卫", () => {
 
   // 工作流、ftl-design、ftl-loop、README、迁移指南与 ROADMAP 一致性校验。
   const workflow = fs.readFileSync(path.join(ROOT, "templates/workflow.md"), "utf8");
-  assert.match(workflow, /待用户确认后再执行本地 `git commit`/);
+  assert.match(workflow, /待用户一次确认后执行 `git commit \+ push`（无远端或用户指定时仅本地 commit；自动批跑 `ftl loop` 与未确认场景严禁擅自 `git push`）/);
   assert.match(workflow, /--require-red-team/);
   const ftDesign = fs.readFileSync(path.join(ROOT, "templates/skills/ftl-design/SKILL.md"), "utf8");
   assert.match(ftDesign, /ftl red-team start --mode design/);

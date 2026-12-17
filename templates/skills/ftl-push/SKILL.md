@@ -1,20 +1,20 @@
 ---
 name: ftl-push
-description: "按精确文件范围执行本地 git commit（并在用户明确要求时安全推送远程），严格隔离脏工作区、核查特殊 Git 状态与敏感文件，绝不误提无关改动或绕过校验。兼容旧触发词 trellis-push（承接 0.6.14 首次升级提示）。触发：提交代码、commit、push、推送、ftl-push、trellis-push。"
+description: "按精确文件范围展示提交计划，经用户一次确认后默认执行 git commit + push（用户指定只提交、无远端或游离 HEAD 时仅本地 commit），严格隔离脏工作区、核查特殊 Git 状态与敏感文件，绝不误提无关改动、未经确认推送或绕过校验。兼容旧触发词 trellis-push（承接 0.6.14 首次升级提示）。触发：提交代码、commit、push、推送、ftl-push、trellis-push。"
 ---
 
 # `ftl-push` — 精确范围提交与安全推送
 
-按确认的精确文件范围提交代码，既能在脏工作区安全隔离无关改动，又能拦住误推送、误提交密钥与破坏性 Git 操作。
+按确认的精确文件范围一次完成提交与推送（支持按需降级为仅本地提交），既能在脏工作区安全隔离无关改动，又能拦住未经确认推送、误提交密钥与破坏性 Git 操作。
 
 ---
 
 ## 硬性安全边界（不可违反）
 
-1. **默认只做本地 `commit`，绝不擅自 `git push`**：只有用户明确要求推送（如“提交并推送”“push”）时才执行 `git push`；严禁对 `main` / `master` 等受保护分支执行 `push --force` 或自动改写已推送历史。
+1. **未确认严禁写入，普通交互一次确认默认 `commit + push`**：展示精确提交计划时，默认动作为 `commit + push` 到当前分支对应远端（无远端、游离 HEAD 或用户明确要求“只 commit / 不推”时降级为 `仅本地 commit`）；**获用户一次确认后再执行计划中的 `git commit` 与 `git push`**；未确认前、`ftl loop` 自动批跑及批量静默提交场景严禁擅自 `git push`；严禁对 `main` / `master` 等受保护分支执行 `push --force` 或自动改写已推送历史。
 2. **严禁盲目 `git add -A` / `git add .`**：工作区完全允许存在其他任务或用户未提交的 dirty/staged 文件；必须按精确文件路径 `git add -- <exact-files...>`，保留全部无关改动不动。
 3. **禁止跳过校验、强制穿透 `.gitignore` 或提交敏感/临时资产**：严禁 `--no-verify` 绕过 Git hooks；严禁把 `.env`、私钥、凭据、调试日志、`.trellis/.runtime/` 或意外生成的 `__pycache__` 提进仓库；**若目标项目在 `.gitignore` 中忽略了 `.trellis/`，遇到 `ignored by .gitignore` 视为用户刻意本地保留，严禁擅自用 `git add -f .trellis/` 强制穿透**（防止把 `.trellis/.backup-*`、`.trellis/.template-hashes.json`、`.trellis/.runtime/` 等缓存备份一并提进仓库），应明确告知并跳过或请用户自行决定是否调整 `.gitignore`。
-4. **未确认前不执行 Git 写入**：除非用户在同一轮指令中已明确授权直接提交/推送（如“直接提交并推送本次改动”），否则先展示提交计划（精确文件清单 + 保留的无关 dirty + 验证现状 + commit message），获确认后再执行。
+4. **未确认前不执行 Git 写入**：除非用户在同一轮指令中已明确授权直接提交/推送（如“直接提交并推送本次改动”），否则先展示提交计划（动作、精确文件清单、保留的无关 dirty、验证现状、commit message），获确认后再执行。
 
 ---
 
@@ -26,6 +26,7 @@ description: "按精确文件范围执行本地 git commit（并在用户明确�
    ```bash
    git status --short --untracked-files=all
    git branch --show-current
+   git remote
    git diff --stat
    git diff --cached --stat
    ```
@@ -50,7 +51,7 @@ description: "按精确文件范围执行本地 git commit（并在用户明确�
 ```markdown
 ## 提交计划（<分支名>）
 
-- **动作**：仅本地 commit（/ commit + push 到 origin/<branch>）
+- **动作**：commit + push 到 <remote>/<branch>（如仅需本地提交请说明；无远端或游离 HEAD 时写“仅本地 commit”）
 - **计划提交文件（N 项）**：
   - `path/to/file-a`（新增/修改/删除）
   - ...
@@ -60,7 +61,7 @@ description: "按精确文件范围执行本地 git commit（并在用户明确�
   `<type>(<scope>): <简明说明 Why 而非堆砌文件名>`
 ```
 
-### Step 4：执行前复核、精确暂存、提交与可选推送
+### Step 4：执行前复核、精确暂存、提交与推送
 0. **执行前二次状态复核**（尤其多仓衔接或存在并行窗口时）：按序执行每个仓库前，复核当前分支、`HEAD`、计划文件与计划外 `staged` 集合未偏离已确认计划；若多仓计划包含本地生成命令，前置仓完成后运行该命令并立即重验后续仓预计文件与 dirty/retained 基线，出现计划外改动立即停手重新规划。
 1. **当工作区无无关预暂存文件时**：
    ```bash
@@ -75,16 +76,16 @@ description: "按精确文件范围执行本地 git commit（并在用户明确�
    ```
    （若同时包含新建未追踪文件，须先向用户说明现有预暂存冲突，避免破坏他人索引）。
 3. **验证本地提交结果**：运行 `git show --stat --oneline HEAD` 与 `git status --short`，确认提交文件集合与计划 100% 一致，且原有计划外 `staged` 文件保持原状；若为已就绪 merge commit，额外运行 `git rev-list --parents -n 1 HEAD` 核对双父提交与首父文件集合。
-4. **可选推送（仅在用户明确要求时）**：
-   - 新分支首次推送：`git push -u origin <branch>`；
-   - 已有上游追踪分支：`git push origin <branch>`；
+4. **按确认计划推送（已确认动作含 `push` 时执行；用户指定只提交、无远端或游离 HEAD 时跳过）**：
+   - 新分支首次推送：`git push -u <remote> <branch>`（默认 `origin`）；
+   - 已有上游追踪分支：`git push <remote> <branch>`；
    - 遇到远端拒绝（non-fast-forward / 分支保护 / 鉴权失败）时**立即停止并如实报错**，绝不自动 `rebase` 或 `--force`；
    - **多仓失败止损**：多仓有序执行中任一前置仓提交、生成或推送失败，**立即停止后续仓库**，保留已成功状态并如实汇报恢复位置。
 
 ---
 
 ## 反模式（必须避免）
-- ❌ 未经明确要求顺手执行 `git push`；
+- ❌ 未经用户确认擅自执行 `git commit` 或 `git push`，或在用户明确要求“只 commit 不推”时仍顺手推送；
 - ❌ 嫌麻烦执行 `git add -A` 把旁人的修改、本地配置或临时脚本一并提交，或因 `.trellis/` 被忽略而擅自执行 `git add -f .trellis/`；
 - ❌ 使用 `git commit --amend` 或 `git push --force` 掩盖错误；
 - ❌ 在 commit message 中只写 `update files` 而不写清楚改动的意图与影响。
