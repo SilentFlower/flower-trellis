@@ -39,3 +39,5 @@ ft loop stop [--reset]
 ```
 
 当 `ft loop next` 返回 `completed` 或 `finished_with_blocks` 时，汇总已完成 commit 与阻塞原因，交由用户决定后续 `git push`。
+
+> **多仓边界**：`ft loop` 按单个 Git 仓库边界执行脏基线隔离与精确提交；在 Submodule 或“仓库清单 + 脚本”多仓工作区中如需批跑，请针对单个目标子仓分别执行（`--target <子仓路径>`）。

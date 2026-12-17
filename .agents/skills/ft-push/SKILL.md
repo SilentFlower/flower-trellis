@@ -13,7 +13,7 @@ description: "按精确文件范围执行本地 git commit（并在用户明确�
 
 1. **默认只做本地 `commit`，绝不擅自 `git push`**：只有用户明确要求推送（如“提交并推送”“push”）时才执行 `git push`；严禁对 `main` / `master` 等受保护分支执行 `push --force` 或自动改写已推送历史。
 2. **严禁盲目 `git add -A` / `git add .`**：工作区完全允许存在其他任务或用户未提交的 dirty/staged 文件；必须按精确文件路径 `git add -- <exact-files...>`，保留全部无关改动不动。
-3. **禁止跳过校验与提交敏感/临时资产**：严禁 `--no-verify` 绕过 Git hooks；严禁把 `.env`、私钥、凭据、调试日志、`.trellis/.runtime/` 或意外生成的 `__pycache__` 提进仓库。
+3. **禁止跳过校验、强制穿透 `.gitignore` 或提交敏感/临时资产**：严禁 `--no-verify` 绕过 Git hooks；严禁把 `.env`、私钥、凭据、调试日志、`.trellis/.runtime/` 或意外生成的 `__pycache__` 提进仓库；**若目标项目在 `.gitignore` 中忽略了 `.trellis/`，遇到 `ignored by .gitignore` 视为用户刻意本地保留，严禁擅自用 `git add -f .trellis/` 强制穿透**（防止把 `.trellis/.backup-*`、`.trellis/.template-hashes.json`、`.trellis/.runtime/` 等缓存备份一并提进仓库），应明确告知并跳过或请用户自行决定是否调整 `.gitignore`。
 4. **未确认前不执行 Git 写入**：除非用户在同一轮指令中已明确授权直接提交/推送（如“直接提交并推送本次改动”），否则先展示提交计划（精确文件清单 + 保留的无关 dirty + 验证现状 + commit message），获确认后再执行。
 
 ---
@@ -21,7 +21,7 @@ description: "按精确文件范围执行本地 git commit（并在用户明确�
 ## 执行步骤
 
 ### Step 1：发现仓库边界与只读预检
-1. 确定本次改动涉及的 Git 仓库根（父仓根，以及 `.trellis/config.yaml` 中声明的独立 Git / `submodule` 类型 package、`.gitmodules` 子模块或用户指定的子仓，同一 Git root 去重）。
+1. 确定本次改动涉及的 Git 仓库根（父仓根，以及 `.trellis/config.yaml` 中声明的独立 Git / `submodule` 类型 package、`.gitmodules` 子模块或用户指定的子仓，同一 Git root 去重）；**若顶层工作区本身不是 Git 仓库（常见于“仓库清单 + 脚本”多仓聚合目录），跳过顶层 Git 命令，直接仅对各已检出的独立子仓操作**，未检出的声明包自动跳过。
 2. 在每个候选仓库运行只读检查：
    ```bash
    git status --short --untracked-files=all
@@ -32,8 +32,11 @@ description: "按精确文件范围执行本地 git commit（并在用户明确�
 3. 检查是否存在**特殊 Git 状态**（任一命中必须先处理或告知用户，不可盲提交）：
    - **冲突未清**（`git ls-files -u` 非空）或正在 `rebase` / `cherry-pick` / `revert` 中 → 立即停止，交用户处理；
    - **游离 HEAD（detached HEAD）** → 停止推送，确认目标分支；
-   - **已有就绪的 merge（存在 `.git/MERGE_HEAD` 且无冲突）** → 注意 merge commit 会提交整个索引且不能带 pathspec，必须确认全部 staged 文件均属于本次计划范围、无无关预暂存文件，再执行无 pathspec 的 `git commit`。
-4. **多仓 / Git Submodule 依赖排序**：若本次改动同时涉及子仓与父仓，在同一份提交计划中按依赖顺序排定执行链：**先子仓 →（如需要，执行受版本控制的本地确定性生成命令，如同步快照/索引）→ 后父仓（含 submodule 指针更新或 `.trellis/spec/`）**，一次展示完整顺序与各仓精确文件清单并一次确认，绝不在计划外静默运行生成脚本。
+   - **已有就绪的 merge（存在 `.git/MERGE_HEAD` 且无冲突）** → 严禁套用 `git commit --only -- <files>`（merge commit 不能带 pathspec 且会提交整个索引）；仅普通提交模式允许收尾，必须先确认 `git ls-files -u` 为空、`git diff --cached --name-only` 与计划文件集合完全一致且无计划外预暂存文件，再执行无 pathspec 的 `git commit`，提交后用 `git rev-list --parents -n 1 HEAD` 确认具备双父提交（不自行发起、终止或解决冲突）。
+4. **多仓拓扑分类与依赖排序**（在同一份提交计划中一次展示各仓精确文件清单与顺序，并一次确认，绝不在计划外静默运行生成脚本）：
+   - **Git Submodule 模式**：**先子仓 commit/push →（如需要，执行受版本控制的本地确定性生成命令，如同步快照/索引）→ 后父仓更新 submodule gitlink 指针（及 `.trellis/spec/`）**；
+   - **独立 Git 子仓 / 仓库清单 + 脚本模式（Polyrepo）**：各受改动子仓**独立 commit/push**，**不要**回父仓更新 gitlink 指针；仅在本次实际改动了仓库清单/同步脚本或 `.trellis/` 时才提交父仓；
+   - **顶层非 Git 仓多仓工作区**：跳过顶层，仅对有改动的目标子仓逐一核验、展示计划并按序提交。
 
 ### Step 2：划定精确文件范围与敏感项扫描
 把工作区全部变动分为三类，逐项核对：
@@ -66,12 +69,12 @@ description: "按精确文件范围执行本地 git commit（并在用户明确�
    git diff --cached --stat
    git commit -m "<message>"
    ```
-2. **当索引中已存在需保留的无关 staged 文件时**：使用隔离路径提交，避免吞掉别人的暂存区：
+2. **当索引中已存在需保留的无关 staged 文件时**：使用隔离路径提交，避免吞掉别人的暂存区（**注意：若存在 `.git/MERGE_HEAD` 则不可使用 `--only -- <files>`，须先处理索引或交用户确认**）：
    ```bash
    git commit --only -m "<message>" -- <exact-tracked-planned-files>
    ```
    （若同时包含新建未追踪文件，须先向用户说明现有预暂存冲突，避免破坏他人索引）。
-3. **验证本地提交结果**：运行 `git show --stat --oneline HEAD` 与 `git status --short`，确认提交文件集合与计划 100% 一致，且原有计划外 `staged` 文件保持原状。
+3. **验证本地提交结果**：运行 `git show --stat --oneline HEAD` 与 `git status --short`，确认提交文件集合与计划 100% 一致，且原有计划外 `staged` 文件保持原状；若为已就绪 merge commit，额外运行 `git rev-list --parents -n 1 HEAD` 核对双父提交与首父文件集合。
 4. **可选推送（仅在用户明确要求时）**：
    - 新分支首次推送：`git push -u origin <branch>`；
    - 已有上游追踪分支：`git push origin <branch>`；
@@ -82,6 +85,6 @@ description: "按精确文件范围执行本地 git commit（并在用户明确�
 
 ## 反模式（必须避免）
 - ❌ 未经明确要求顺手执行 `git push`；
-- ❌ 嫌麻烦执行 `git add -A` 把旁人的修改、本地配置或临时脚本一并提交；
+- ❌ 嫌麻烦执行 `git add -A` 把旁人的修改、本地配置或临时脚本一并提交，或因 `.trellis/` 被忽略而擅自执行 `git add -f .trellis/`；
 - ❌ 使用 `git commit --amend` 或 `git push --force` 掩盖错误；
 - ❌ 在 commit message 中只写 `update files` 而不写清楚改动的意图与影响。

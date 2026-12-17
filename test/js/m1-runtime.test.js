@@ -10,6 +10,7 @@ import {
   readHookStdinJson,
   runSessionStartHook,
   runTelemetryHook,
+  shouldScheduleUpdateCacheRefresh,
 } from "../../src/core/runtime/hook.js";
 import { findProjectSpecs } from "../../src/core/runtime/spec-find.js";
 import { lintProjectSpecs } from "../../src/core/runtime/spec-lint.js";
@@ -20,6 +21,8 @@ import {
   listTasks,
 } from "../../src/core/runtime/task.js";
 import { readConfiguredPackages } from "../../src/lib/config-preserver.js";
+import { readUpdateCheck } from "../../src/lib/manifest.js";
+import { refreshProjectUpdateCache } from "../../src/lib/update-check-refresh.js";
 import { flowerVersion } from "../../src/lib/versions.js";
 import { materializeLegacy0614Fixture } from "../helpers/migration-0614-fixture.js";
 
@@ -725,3 +728,186 @@ test("M1 默认 1.0 CLI 真实进程端到端跑通 update --dry-run / update --
   assert.equal(un.status, 0, un.stderr);
   assert.equal(JSON.parse(un.stdout).status, "uninstalled");
 });
+
+test("M1 SessionStart 纯本地 project_out_of_sync 检测、提示抑制与过期缓存后台静默刷新", async (t) => {
+  const dir = makeTempDir(t, "flower-m1-sync-hint-");
+  fs.mkdirSync(path.join(dir, ".trellis"), { recursive: true });
+  fs.mkdirSync(path.join(dir, ".flower"), { recursive: true });
+  const current = flowerVersion();
+
+  // 1. 项目版本落后于本机 CLI → 零网络提示运行 ft update --dry-run / ft update，并触发后台缓存刷新。
+  fs.writeFileSync(path.join(dir, ".trellis", ".version"), "1.0.0-beta.0\n", "utf8");
+  const refreshCalls = [];
+  const laggingHook = runSessionStartHook({
+    target: dir,
+    env: {},
+    launchUpdateRefresh: (root) => refreshCalls.push(root),
+  });
+  assert.match(
+    laggingHook.hookSpecificOutput.additionalContext,
+    new RegExp(`当前项目版本（1\\.0\\.0-beta\\.0）落后于本机 CLI（${current.replace(/\./g, "\\.")}），可运行 \`ft update --dry-run\``),
+  );
+  assert.equal(refreshCalls.length, 1, "缺失缓存且存在版本证据时应触发一次后台刷新");
+
+  // 2. 项目版本高于本机 CLI → 建议升级本机 CLI（ft self-update），不误导用户降级项目。
+  fs.writeFileSync(path.join(dir, ".trellis", ".version"), "9.9.9\n", "utf8");
+  const aheadHook = runSessionStartHook({ target: dir, env: {} });
+  assert.match(
+    aheadHook.hookSpecificOutput.additionalContext,
+    /当前项目版本（9\.9\.9）高于本机 CLI.*ft self-update/,
+  );
+
+  // 3. 命中 self-check 同口径的 project promptSuppressedKey（skip）时静默不重复打扰。
+  fs.writeFileSync(path.join(dir, ".trellis", ".version"), "1.0.0-beta.0\n", "utf8");
+  const promptKey = `project:flower:1.0.0-beta.0>${current}:trellis:1.0.0-beta.0>${current}`;
+  fs.writeFileSync(
+    path.join(dir, ".flower", "update-check.tmp"),
+    `${JSON.stringify({
+      lastCheckedAt: new Date().toISOString(),
+      lastRemote: { latest: "0.6.14", beta: current },
+      lastStatus: "up_to_date",
+      promptSuppressedKey: promptKey,
+      promptSuppressionReason: "skip",
+    })}\n`,
+    "utf8",
+  );
+  const suppressedHook = runSessionStartHook({
+    target: dir,
+    env: {},
+    launchUpdateRefresh: (root) => refreshCalls.push(root),
+  });
+  assert.doesNotMatch(suppressedHook.hookSpecificOutput.additionalContext, /当前项目版本/);
+  assert.equal(refreshCalls.length, 1, "缓存新鲜时不应重复触发后台刷新");
+
+  // 4. 离线失败写入后的 30 分钟内不得重复触发后台刷新（防断网风暴）。
+  fs.rmSync(path.join(dir, ".flower", "update-check.tmp"), { force: true });
+  const now = new Date("2026-12-17T03:00:00.000Z");
+  const offlineRes = await refreshProjectUpdateCache(dir, {
+    env: {},
+    now,
+    fetchImpl: async () => {
+      throw new Error("network down");
+    },
+  });
+  assert.equal(offlineRes.status, "offline");
+  const offlineCache = readUpdateCheck(dir);
+  assert.equal(offlineCache.lastStatus, "offline");
+  assert.equal(
+    shouldScheduleUpdateCacheRefresh(dir, offlineCache, true, {}, Date.now()),
+    false,
+    "刚写入的离线缓存文件 30 分钟内不得再次触发后台刷新",
+  );
+  assert.equal(
+    shouldScheduleUpdateCacheRefresh(dir, offlineCache, true, { FLOWER_NO_UPDATE_CHECK: "1" }, Date.now() + 60 * 60 * 1000),
+    false,
+  );
+
+  // 5. 后台在线刷新成功后写回远端 tags，且绝不污染 lastPromptedAt 提示冷却字段。
+  const onlineRes = await refreshProjectUpdateCache(dir, {
+    env: {},
+    now,
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({ latest: "9.8.0", beta: "9.8.0-beta.1" }),
+    }),
+  });
+  assert.equal(onlineRes.status, "update_available");
+  const freshCache = readUpdateCheck(dir);
+  assert.equal(freshCache.lastRemote?.latest, "9.8.0");
+  assert.equal(freshCache.lastPromptedAt, null, "后台静默刷新绝不能提前消耗 24h 提示冷却");
+  assert.equal(freshCache.lastPromptedKey, null);
+});
+
+test("M1 仓库清单 + 脚本模式（Polyrepo）：未检出包 spec lint 降误报、spec find 路由与 SessionStart 多仓拓扑注入", (t) => {
+  const root = makeTempDir(t, "flower-m1-polyrepo-");
+  const svcA = path.join(root, "repos", "svc-a");
+  fs.mkdirSync(path.join(svcA, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(svcA, "src"), { recursive: true });
+  fs.writeFileSync(path.join(svcA, "src", "main.js"), "export const a = 1;\n", "utf8");
+
+  fs.mkdirSync(path.join(root, ".trellis", "spec", "svc-a"), { recursive: true });
+  fs.mkdirSync(path.join(root, ".trellis", "spec", "svc-b"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, ".trellis", "config.yaml"),
+    [
+      "packages:",
+      "  svc-a:",
+      "    path: repos/svc-a",
+      "    git: true",
+      "  svc-b:",
+      "    path: repos/svc-b",
+      "    git: true",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(root, ".trellis", "spec", "svc-a", "index.md"),
+    "# svc-a\n\n- 入口：`src/main.js`\n",
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(root, ".trellis", "spec", "svc-b", "index.md"),
+    "# svc-b\n\n- [API 规范](./api.md)\n",
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(root, ".trellis", "spec", "svc-b", "api.md"),
+    [
+      "---",
+      "applies_to: [src/**]",
+      "---",
+      "# svc-b API 规范",
+      "",
+      "- 参考 [索引](./index.md) 与 `.trellis/config.yaml`",
+      "- 未检出子仓源码路径：`src/handler.py`",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  // 1. 未检出声明包 svc-b 跳过包内源码路径报错（--strict 零 error 零 warn），并记录 skippedPackages。
+  const report = lintProjectSpecs(root, { strict: true });
+  assert.equal(report.ok, true, JSON.stringify(report.findings));
+  assert.equal(report.errors, 0);
+  assert.equal(report.warnings, 0);
+  assert.deepEqual(report.skippedPackages, [{ name: "svc-b", path: "repos/svc-b" }]);
+
+  // CLI 输出携带温和 INFO 提示且返回码为 0。
+  const cliLint = runCli(["spec", "lint", "--strict", "--target", root]);
+  assert.equal(cliLint.status, 0, cliLint.stderr || cliLint.stdout);
+  assert.match(cliLint.stdout, /\[INFO\] 以下声明包尚未检出.*svc-b\(repos\/svc-b\)/);
+
+  // 2. ft spec find --files 对未检出声明包的逻辑路径依然可命中规范。
+  const found = findProjectSpecs(root, { files: ["repos/svc-b/src/handler.py"] });
+  assert.equal(found.candidates.length, 1);
+  assert.equal(found.candidates[0].path, ".trellis/spec/svc-b/api.md");
+  assert.equal(found.candidates[0].confidence, "high");
+
+  // 3. SessionStart 在顶层非 Git 仓工作区中输出多仓拓扑与未检出跳过提示；单仓本仓静默无噪音。
+  const polyHook = runSessionStartHook({ target: root, env: {} });
+  assert.ok(polyHook);
+  assert.match(
+    polyHook.hookSpecificOutput.additionalContext,
+    /多仓工作区（顶层非 Git 仓）：svc-a\(独立git\), svc-b\(未检出\)。/,
+  );
+  assert.match(
+    polyHook.hookSpecificOutput.additionalContext,
+    /健康（1 个未检出包已跳过包内路径核验）/,
+  );
+  const singleHook = runSessionStartHook({ target: ROOT, env: {} });
+  assert.doesNotMatch(singleHook.hookSpecificOutput.additionalContext, /多仓(?:包|工作区)/);
+
+  // 4. 未检出包里的断链（dead-link）与工作区根元文件死路径（.trellis/missing.md）依然必须报 error。
+  fs.appendFileSync(
+    path.join(root, ".trellis", "spec", "svc-b", "api.md"),
+    "- 断链 [broken](./missing.md) 与缺失配置 `.trellis/missing.yaml`\n",
+    "utf8",
+  );
+  const bad = lintProjectSpecs(root);
+  assert.equal(bad.ok, false);
+  assert.ok(bad.findings.some((f) => f.rule === "dead-link" && f.target === "./missing.md"));
+  assert.ok(bad.findings.some((f) => f.rule === "dead-path" && f.target === ".trellis/missing.yaml"));
+});
+
+

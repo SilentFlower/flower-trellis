@@ -600,8 +600,14 @@ function buildPackageRelPathMap(realRoot) {
   const map = new Map();
   for (const pkg of readConfiguredPackages(realRoot)) {
     const abs = path.resolve(realRoot, ...pkg.path.split("/"));
+    if (!isWithinRoot(realRoot, abs)) continue;
     const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
-    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    if (!stat) {
+      // 未检出子仓仍保留配置的逻辑路径前缀，确保 `--files <pkg-path>/...` 可正常命中对应包规范。
+      map.set(pkg.name, pkg.path);
+      continue;
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
     const realPkg = fs.realpathSync(abs);
     if (!isWithinRoot(realRoot, realPkg) || realPkg === realRoot) continue;
     map.set(pkg.name, path.relative(realRoot, realPkg).replaceAll("\\", "/"));

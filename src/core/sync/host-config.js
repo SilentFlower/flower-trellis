@@ -8,11 +8,25 @@
  */
 import fs from "node:fs";
 import { parse as parseToml } from "smol-toml";
-import { keyPath, scanTomlStatements } from "../../lib/toml-default-adapter.js";
+import {
+  applyTomlDefaultBoolean,
+  keyPath,
+  parseTomlSectionHeader,
+  scanTomlStatements,
+} from "../../lib/toml-default-adapter.js";
 import { resolveSafeProjectPath } from "./hash.js";
 import { loadLegacyBaseline } from "./managed-scopes.js";
 
 const V1_HOOK_MATCHER = "startup|resume|clear|compact";
+const DEFAULT_CODEX_CONFIG_TOML = [
+  "# Project-scoped Codex defaults for Flower Trellis.",
+  "# Keep AGENTS.md as the primary project instruction file.",
+  'project_doc_fallback_filenames = ["AGENTS.md"]',
+  "",
+  "[features]",
+  "default_mode_request_user_input = true",
+  "",
+].join("\n");
 
 /** 1.0 宿主 Hook 命令定义。 */
 export const V1_HOST_HOOK_COMMANDS = Object.freeze({
@@ -302,6 +316,97 @@ function planCodexTomlCleanup(rawToml, rule) {
 }
 
 /**
+ * 为已存在的 `.codex/config.toml` 无损补齐 Codex 协作默认值（仅补缺失项，绝不覆盖用户显式配置）。
+ *
+ * 为什么补齐这两项：
+ * 1. `project_doc_fallback_filenames = ["AGENTS.md"]` 确保 Codex 始终读取项目根 `AGENTS.md`；
+ * 2. `features.default_mode_request_user_input = true` 使 Codex 默认模式可向用户同步提问，与 0.6.14 体验对齐。
+ *
+ * @param {string} rawToml 原始 TOML 文本
+ * @returns {{nextContent:string|null,added:string[],warnings:string[]}} 默认值补齐规划
+ */
+function ensureCodexTomlDefaults(rawToml) {
+  let parsed;
+  try {
+    parsed = parseToml(rawToml, { integersAsBigInt: true });
+  } catch {
+    return { nextContent: null, added: [], warnings: [".codex/config.toml 无法解析，跳过默认配置补齐"] };
+  }
+
+  let updated = rawToml;
+  const added = [];
+  const warnings = [];
+  const newline = updated.includes("\r\n") ? "\r\n" : "\n";
+
+  // 1. 仅当未显式配置 `project_doc_fallback_filenames` 时，在顶层（首个 section 之前）补入默认值。
+  if (parsed.project_doc_fallback_filenames === undefined) {
+    try {
+      const statements = scanTomlStatements(updated);
+      let firstHeader = updated.length;
+      for (const stmt of statements) {
+        if (stmt.code.trimStart().startsWith("[")) {
+          firstHeader = Math.min(firstHeader, stmt.start);
+          break;
+        }
+      }
+      const assignment = 'project_doc_fallback_filenames = ["AGENTS.md"]';
+      let insertPos = firstHeader;
+      // 若首个 section 前紧贴注释行，向上退到注释块顶部，避免把 section 说明注释与表头拆开。
+      while (insertPos > 0) {
+        const lineEnd = updated[insertPos - 1] === "\n" ? insertPos - 1 : insertPos;
+        const prevNl = updated.lastIndexOf("\n", Math.max(0, lineEnd - 1));
+        const lineStart = prevNl >= 0 ? prevNl + 1 : 0;
+        const line = updated.slice(lineStart, lineEnd).trim();
+        if (line.startsWith("#")) {
+          insertPos = lineStart;
+        } else {
+          break;
+        }
+      }
+      const before = updated.slice(0, insertPos);
+      const after = updated.slice(insertPos);
+      const prefixSep = before && !before.endsWith("\n") ? newline : "";
+      const suffixSep = after ? (after.startsWith("\n") || after.startsWith("\r\n") ? newline : `${newline}${newline}`) : newline;
+      const candidate = `${before}${prefixSep}${assignment}${suffixSep}${after}`;
+      parseToml(candidate, { integersAsBigInt: true });
+      updated = candidate;
+      added.push("project_doc_fallback_filenames");
+    } catch {
+      warnings.push(".codex/config.toml 补齐 project_doc_fallback_filenames 失败，已保留原状");
+    }
+  }
+
+  // 2. 仅当未显式配置 `features.default_mode_request_user_input` 时补入布尔默认值 true。
+  const featuresTable = parsed.features;
+  const hasExplicitRequestUserInput = Boolean(
+    featuresTable && typeof featuresTable === "object" && !Array.isArray(featuresTable)
+    && Object.hasOwn(featuresTable, "default_mode_request_user_input"),
+  );
+  if (!hasExplicitRequestUserInput) {
+    const res = applyTomlDefaultBoolean({
+      value: updated,
+      operation: {
+        operation: "replace",
+        selector: { path: "features.default_mode_request_user_input" },
+        content: { value: true },
+      },
+      parseSectionHeader: parseTomlSectionHeader,
+    });
+    if (res.error) {
+      warnings.push(`.codex/config.toml ${res.error}`);
+    } else if (typeof res.value === "string" && res.value !== updated) {
+      updated = res.value;
+      added.push("features.default_mode_request_user_input");
+    }
+  }
+
+  if (added.length === 0 || updated === rawToml) {
+    return { nextContent: null, added: [], warnings };
+  }
+  return { nextContent: updated, added, warnings };
+}
+
+/**
  * 替换、追加或移除 Markdown 文件中的受管标记块，完整保留块外全部用户文本。
  *
  * @param {string|null} currentText 原文件内容（文件不存在时为 null）
@@ -408,7 +513,7 @@ export function planHostConfigSync(realRoot, options) {
     }
   }
 
-  // 3. `.claude/settings.local.json` 与 `.codex/config.toml`（仅迁移且存在时清理旧确认项）
+  // 3. `.claude/settings.local.json`（仅迁移清理）与 `.codex/config.toml`（迁移清理 + Codex 默认值无损补齐）
   if (cleanLegacy) {
     const localRaw = readText(".claude/settings.local.json");
     if (localRaw !== null) {
@@ -424,14 +529,45 @@ export function planHostConfigSync(realRoot, options) {
         }
       }
     }
+  }
 
-    const tomlRaw = readText(".codex/config.toml");
-    if (tomlRaw !== null) {
-      const res = planCodexTomlCleanup(tomlRaw, rules[".codex/config.toml"]);
-      if (res.warning) warnings.push(res.warning);
-      if (res.nextContent !== null && res.removed.length > 0) {
-        writes.push({ path: ".codex/config.toml", content: res.nextContent, removed: res.removed, added: [] });
+  const codexEnabled = platforms.includes("codex");
+  const tomlRaw = readText(".codex/config.toml");
+  if (tomlRaw === null) {
+    if (codexEnabled) {
+      writes.push({
+        path: ".codex/config.toml",
+        content: DEFAULT_CODEX_CONFIG_TOML,
+        removed: [],
+        added: ["project_doc_fallback_filenames", "features.default_mode_request_user_input"],
+      });
+    }
+  } else if (cleanLegacy || codexEnabled) {
+    let workingToml = tomlRaw;
+    let cleanupFailed = false;
+    const removed = [];
+    const added = [];
+    if (cleanLegacy) {
+      const res = planCodexTomlCleanup(workingToml, rules[".codex/config.toml"]);
+      if (res.warning) {
+        warnings.push(res.warning);
+        cleanupFailed = true;
       }
+      if (res.nextContent !== null && res.removed.length > 0) {
+        workingToml = res.nextContent;
+        removed.push(...res.removed);
+      }
+    }
+    if (codexEnabled && !cleanupFailed) {
+      const defaultsRes = ensureCodexTomlDefaults(workingToml);
+      if (defaultsRes.warnings.length > 0) warnings.push(...defaultsRes.warnings);
+      if (defaultsRes.nextContent !== null && defaultsRes.added.length > 0) {
+        workingToml = defaultsRes.nextContent;
+        added.push(...defaultsRes.added);
+      }
+    }
+    if ((removed.length > 0 || added.length > 0) && workingToml !== tomlRaw) {
+      writes.push({ path: ".codex/config.toml", content: workingToml, removed, added });
     }
   }
 

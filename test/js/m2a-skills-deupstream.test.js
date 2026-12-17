@@ -52,6 +52,26 @@ test("M2a 14 个核心 ft-* Skill 预算、触发词与零 .trellis/scripts/ 渲
 
   const ftPush = rendered.files.get(".claude/skills/ft-push/SKILL.md").toString("utf8");
   assert.match(ftPush, /trellis-push/, "ft-push 必须保留 trellis-push 触发词承接 0.6.14 首次升级");
+  assert.match(ftPush, /git add -f \.trellis\//, "ft-push 必须禁止因 .gitignore 忽略而强制 git add -f .trellis/");
+  assert.match(ftPush, /MERGE_HEAD/, "ft-push 必须包含已就绪 merge commit 不能带 pathspec 的保护");
+  assert.match(ftPush, /仓库清单 \+ 脚本模式/, "ft-push 必须明确区分 Submodule、仓库清单 Polyrepo 与顶层非 Git 仓多仓模式");
+
+  const ftDiffBrief = rendered.files.get(".claude/skills/ft-diff-brief/SKILL.md").toString("utf8");
+  assert.match(ftDiffBrief, /顶层目录本身非 Git 仓/, "ft-diff-brief 必须涵盖顶层非 Git 仓多仓遍历口径");
+
+  const ftLoop = rendered.files.get(".claude/skills/ft-loop/SKILL.md").toString("utf8");
+  assert.match(ftLoop, /多仓边界/, "ft-loop 必须诚实声明单 Git 仓库边界");
+
+  const ftCheck = rendered.files.get(".claude/skills/ft-check/SKILL.md").toString("utf8");
+  assert.match(ftCheck, /主路径 vs 兜底防线/, "ft-check 必须包含主路径与兜底防线分栏审视");
+  assert.match(ftCheck, /机械引用/, "ft-check 必须界定局部机械事实漂移与公共契约/Why 注释边界");
+
+  const ftSpec = rendered.files.get(".claude/skills/ft-spec/SKILL.md").toString("utf8");
+  assert.match(ftSpec, /包边界、运行时分层、核心抽象/, "ft-spec 初始化模式必须包含 6 维度代码反推引导");
+
+  const ftMem = rendered.files.get(".claude/skills/ft-mem/SKILL.md").toString("utf8");
+  assert.match(ftMem, /何时该查 \/ 何时别查/, "ft-mem 必须提供主动调用与避免滥用场景准则");
+  assert.match(ftMem, /不强制落盘/, "ft-mem 必须明确查询结果按需内化而非强制写盘");
 
   const ftRedTeam = rendered.files.get(".claude/skills/ft-red-team/SKILL.md").toString("utf8");
   assert.match(ftRedTeam, /2 轮/, "ft-red-team 必须声明最多 2 轮硬停损分诊");

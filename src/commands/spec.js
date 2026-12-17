@@ -157,6 +157,12 @@ export async function spec(ctx, options = {}) {
       `Spec 健康体检: 扫描 ${report.scannedFiles} 份文档（${(report.totalBytes / 1024).toFixed(1)} KB），`
       + `error=${report.errors}，warn=${report.warnings}`,
     );
+    if (report.skippedPackages?.length > 0) {
+      const skippedText = report.skippedPackages
+        .map((pkg) => (pkg.name === pkg.path ? pkg.name : `${pkg.name}(${pkg.path})`))
+        .join(", ");
+      output.log(`  [INFO] 以下声明包尚未检出，已跳过对应包内源码路径核验: ${skippedText}`);
+    }
     for (const item of report.findings) {
       output.log(`  [${item.severity.toUpperCase()}] ${item.file}:${item.line} (${item.rule}) ${item.message}`);
     }

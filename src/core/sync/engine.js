@@ -31,6 +31,10 @@ import {
 } from "../../lib/update-transaction.js";
 import { flowerVersion } from "../../lib/versions.js";
 import {
+  detectWorkspacePackages,
+  formatPackagesConfigBlock,
+} from "../../lib/workspace-packages.js";
+import {
   validatePluginLock,
   validatePluginsFile,
   validatePluginState,
@@ -581,12 +585,16 @@ export function initProject(projectRoot, options = {}) {
     }
   }
 
-  // 默认 .trellis/config.yaml 仅在缺失时写入。
+  // 默认 .trellis/config.yaml 仅在缺失时写入；若探测到多仓/子模块拓扑则自动生成 packages 声明。
   const configAbs = resolveSafeProjectPath(realRoot, ".trellis/config.yaml", { expectKind: "file" });
+  const detectedPackages = !fs.existsSync(configAbs) ? detectWorkspacePackages(realRoot) : [];
   if (!fs.existsSync(configAbs)) {
-    fileWrites.push({ path: ".trellis/config.yaml", content: Buffer.from(rendered.defaultConfigYaml, "utf8") });
+    const initialConfigYaml = detectedPackages.length > 0
+      ? `${rendered.defaultConfigYaml.trimEnd()}\n\n${formatPackagesConfigBlock(detectedPackages)}\n`
+      : rendered.defaultConfigYaml;
+    fileWrites.push({ path: ".trellis/config.yaml", content: Buffer.from(initialConfigYaml, "utf8") });
     addedOrUpdated.push(".trellis/config.yaml");
-    nextHashes[".trellis/config.yaml"] = computeTemplateHash(rendered.defaultConfigYaml);
+    nextHashes[".trellis/config.yaml"] = computeTemplateHash(initialConfigYaml);
   }
 
   // .trellis/.gitignore 仅在缺失时写入。
@@ -649,6 +657,7 @@ export function initProject(projectRoot, options = {}) {
       archived: [],
     },
     hostConfigChanges: hostPlan.writes.map(({ path: p, removed, added }) => ({ path: p, removed, added })),
+    detectedPackages,
     warnings: hostPlan.warnings,
   };
 }

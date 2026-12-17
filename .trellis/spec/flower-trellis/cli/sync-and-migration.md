@@ -19,7 +19,7 @@ applies_to: [src/core/sync/**, src/lib/update-transaction.js, src/lib/config-pre
 
 ## 宿主配置精准清理与可选插件提示
 
-- `src/core/sync/host-config.js` 在 `.claude/settings.json`、`.codex/hooks.json`、`.codex/config.toml` 中按旧 Flower/Trellis 标记精准移除废弃 Python Hook，写入纯 Node.js `ft hook session-start` / `ft hook telemetry`，完整保留用户自配 Hook、环境变量与配置段落。
-- `.trellis/config.yaml` 通过 `src/lib/config-preserver.js` 无损保留 `packages`、`default_package`、`red_team`、`channel`、`session_auto_commit`。
+- `src/core/sync/host-config.js` 在 `.claude/settings.json`、`.codex/hooks.json`、`.codex/config.toml` 中按旧 Flower/Trellis 标记精准移除废弃 Python Hook，写入纯 Node.js `ft hook session-start` / `ft hook telemetry`，并在启用 `codex` 时通过 `src/lib/toml-default-adapter.js` 无损补齐 `.codex/config.toml` 缺失的 `project_doc_fallback_filenames = ["AGENTS.md"]` 与 `features.default_mode_request_user_input = true`（严禁覆盖用户显式配置，语法损坏时 fail-closed 保留原文），完整保留用户自配 Hook、环境变量与配置段落。
+- `.trellis/config.yaml` 通过 `src/lib/config-preserver.js` 无损保留 `packages`、`default_package`、`red_team`、`channel`、`session_auto_commit`；首次 `ft init` 创建缺失的 `.trellis/config.yaml` 时，经 `src/lib/workspace-packages.js` 自动探测 `.gitmodules`（标 `type: submodule`）与 1~2 级独立 `.git/` 子仓（标 `git: true`，自动重名消歧、跳过构建缓存）生成初始 `packages:` 段，单仓保持零额外输出。
 - `flower/java-maven` 装回提示仅在项目根目录或一层子目录存在 `pom.xml`，或用户魔改过旧 Maven 验证脚本时触发，并自动过滤已安装插件；不得因 0.6 全量旧文件或空 `.runtime` 目录向非 Java 仓误报。
 - 停用态（`ft disable`）下严禁静默执行 `ft update` 或 `ft uninstall`，必须引导先 `ft enable`。

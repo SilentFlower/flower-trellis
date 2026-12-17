@@ -121,12 +121,63 @@ function insertLines(text, position, addition, newline) {
 }
 
 /**
+ * 解析 TOML section header（兼容带引号键中的 `]` 以及行尾注释）。
+ *
+ * @param {string} line 单条 TOML 语句文本
+ * @returns {{header:{array:boolean,name:string}|null,error?:string}} 解析结果
+ */
+export function parseTomlSectionHeader(line) {
+  const value = line.trim();
+  if (!value.startsWith("[")) return { header: null };
+  // section 名可包含带引号的 `]`，闭合后也可跟注释，因此不能用单个正则截断。
+  const array = value.startsWith("[[");
+  const openLength = array ? 2 : 1;
+  const closeLength = array ? 2 : 1;
+  let quote = "";
+  let escaped = false;
+  let end = -1;
+  for (let index = openLength; index < value.length; index += 1) {
+    const character = value[index];
+    if (quote) {
+      if (quote === '"' && escaped) {
+        escaped = false;
+      } else if (quote === '"' && character === "\\") {
+        escaped = true;
+      } else if (character === quote) {
+        quote = "";
+      }
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      continue;
+    }
+    if (array && value.slice(index, index + 2) === "]]") {
+      end = index + 2;
+      break;
+    }
+    if (!array && character === "]") {
+      end = index + 1;
+      break;
+    }
+  }
+  if (end === -1 || quote) return { error: `TOML section header 无法解析:${value}` };
+  const rest = value.slice(end).trim();
+  if (rest && !rest.startsWith("#")) {
+    return { error: `TOML section header 无法解析:${value}` };
+  }
+  const name = value.slice(openLength, end - closeLength).trim();
+  if (!name) return { error: `TOML section header 无法解析:${value}` };
+  return { header: { array, name } };
+}
+
+/**
  * 补入二级 TOML 布尔默认键；已有显式值保留，歧义与损坏结构失败关闭。
  *
- * @param {{value:string,operation:object,parseSectionHeader:Function}} context Patch 上下文
+ * @param {{value:string,operation:object,parseSectionHeader?:Function}} context Patch 上下文
  * @returns {{value?:string,source?:string,error?:string}} 无写盘变换结果
  */
-export function applyTomlDefaultBoolean({ value, operation, parseSectionHeader }) {
+export function applyTomlDefaultBoolean({ value, operation, parseSectionHeader = parseTomlSectionHeader }) {
   try {
     if (operation.operation !== "replace") throw new Error("toml-default-boolean 只支持 replace");
     const parts = keyPath(operation.selector.path || "");

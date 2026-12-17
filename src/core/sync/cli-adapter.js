@@ -104,6 +104,12 @@ export function runV1InitCommand(ctx, output = console) {
     output.log(JSON.stringify(report, null, 2));
   } else {
     output.log(`Flower Trellis ${report.version} init ${dryRun ? "预览" : "完成"} (${report.platforms.join(", ")})`);
+    if (report.detectedPackages?.length > 0) {
+      const pkgSummary = report.detectedPackages
+        .map((pkg) => `${pkg.name}(${pkg.type === "submodule" ? "submodule" : "git"})`)
+        .join(", ");
+      output.log(`  · 自动探测多仓包 (${report.detectedPackages.length}): ${pkgSummary}`);
+    }
     printSection(output, "【新增 / 更新】", report.addedOrUpdated);
   }
   return report;

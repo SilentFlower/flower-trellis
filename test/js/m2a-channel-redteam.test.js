@@ -474,6 +474,64 @@ test("M2a 多仓物理只读指纹：捕获已脏 Git Submodule 内二次写入/
   fs.writeFileSync(path.join(polyDir, "app.js"), "export const v = 99;\n", "utf8");
   const afterPolyEdit = captureWorkspaceFingerprint(parent);
   assert.deepEqual(diffWorkspaceFingerprints(afterSubCommit, afterPolyEdit), ["poly-svc/app.js"]);
+
+  // 2f. 即使尚未在 config.yaml 声明，被 .gitignore 忽略的 2 级嵌套独立子仓同样被自动探测并捕获漂移。
+  const unconfiguredPoly = path.join(parent, "repos", "hidden-svc");
+  fs.mkdirSync(unconfiguredPoly, { recursive: true });
+  initGitRepo(unconfiguredPoly);
+  fs.appendFileSync(path.join(parent, ".gitignore"), "repos/\n", "utf8");
+  const baseWithHidden = captureWorkspaceFingerprint(parent);
+  fs.writeFileSync(path.join(unconfiguredPoly, "app.js"), "export const v = 777;\n", "utf8");
+  assert.deepEqual(
+    diffWorkspaceFingerprints(baseWithHidden, captureWorkspaceFingerprint(parent)),
+    ["repos/hidden-svc/app.js"],
+  );
+});
+
+test("M2a 顶层非 Git 仓多仓工作区（仓库清单 + 脚本模式）物理只读指纹：子仓走 Git 采集、跳过构建缓存并捕获散落清单漂移", (t) => {
+  const root = makeTempDir(t, "ft-fp-nongit-poly-");
+  const svcA = path.join(root, "repos", "svc-a");
+  fs.mkdirSync(svcA, { recursive: true });
+  initGitRepo(svcA);
+
+  // 顶层无 .git，包含仓库清单、同步脚本、构建缓存目录以及声明但尚未检出的 svc-b。
+  fs.writeFileSync(path.join(root, "repos.yaml"), "repos:\n  - svc-a\n  - svc-b\n", "utf8");
+  fs.mkdirSync(path.join(root, ".trellis"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, ".trellis", "config.yaml"),
+    "packages:\n  svc-a:\n    path: repos/svc-a\n    git: true\n  svc-b:\n    path: repos/svc-b\n    git: true\n",
+    "utf8",
+  );
+  fs.mkdirSync(path.join(root, "target"), { recursive: true });
+  fs.writeFileSync(path.join(root, "target", "cache.bin"), "ignored-build-artifact\n", "utf8");
+  fs.mkdirSync(path.join(root, ".venv", "bin"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".venv", "bin", "python"), "ignored-venv\n", "utf8");
+
+  // 子仓先制造已脏文件。
+  fs.writeFileSync(path.join(svcA, "app.js"), "export const v = 2;\n", "utf8");
+
+  const fp0 = captureWorkspaceFingerprint(root);
+  assert.equal(fp0.kind, "polyrepo");
+  assert.equal(Object.keys(fp0.entries).some((k) => k.startsWith("target/") || k.startsWith(".venv/")), false, "构建缓存与虚拟环境应跳过");
+  assert.deepEqual(diffWorkspaceFingerprints(fp0, captureWorkspaceFingerprint(root)), []);
+
+  // 1. 子仓已脏文件二次篡改 → 精确捕获。
+  fs.writeFileSync(path.join(svcA, "app.js"), "export const v = 3;\n", "utf8");
+  const fp1 = captureWorkspaceFingerprint(root);
+  assert.deepEqual(diffWorkspaceFingerprints(fp0, fp1), ["repos/svc-a/app.js"]);
+
+  // 2. 子仓私自 git commit 改变 HEAD → 精确捕获。
+  spawnSync("git", ["config", "user.email", "test@example.com"], { cwd: svcA });
+  spawnSync("git", ["config", "user.name", "Test"], { cwd: svcA });
+  spawnSync("git", ["add", "."], { cwd: svcA });
+  spawnSync("git", ["commit", "-q", "-m", "sneaky commit"], { cwd: svcA });
+  const fp2 = captureWorkspaceFingerprint(root);
+  assert.ok(diffWorkspaceFingerprints(fp1, fp2).includes("repos/svc-a"));
+
+  // 3. 顶层仓库清单文件被修改 → 精确捕获。
+  fs.writeFileSync(path.join(root, "repos.yaml"), "repos:\n  - svc-a\n  - svc-b\n  - svc-c\n", "utf8");
+  const fp3 = captureWorkspaceFingerprint(root);
+  assert.deepEqual(diffWorkspaceFingerprints(fp2, fp3), ["repos.yaml"]);
 });
 
 test("M2a tui-session-watcher：Codex turn_id 隔离、Claude isCompactSummary 过滤与人工接管冻结/中止", async (t) => {

@@ -6,8 +6,8 @@ applies_to: [src/core/runtime/**, src/core/loop/**, src/core/mem/**, src/lib/ver
 
 ## `ft hook`（宿主生命周期钩子）
 
-- **冷启动与依赖隔离**：`src/core/runtime/hook.js` 必须保持轻量零交互依赖，仅引入零依赖 `src/lib/version-compare.js` 做版本比较与通道推荐，绝不可静态导入含 `@inquirer/prompts` 的 `src/lib/update-check.js`。
-- **只读与静默容错**：`ft hook session-start` 严格只读不写盘，且不输出倒挂降级提示（遵循 `getUpdateRecommendation` 规则，尊重 `FLOWER_NO_UPDATE_CHECK`、`skip`、`snooze` 与 24h 冷却）；向上查找 `.trellis/` 遇到 `.git` 文件/目录/软链边界必须立即停止，防止 worktree 越界穿透到外层仓库。
+- **冷启动与依赖隔离**：`src/core/runtime/hook.js` 与后台刷新器 `src/lib/update-check-refresh.js` 必须保持轻量零交互依赖，仅引入零依赖 `src/lib/version-compare.js` 做版本比较与通道推荐，绝不可静态导入含 `@inquirer/prompts` 的 `src/lib/update-check.js`。
+- **零阻塞、版本对齐与后台静默刷新**：`ft hook session-start` 主进程零同步网络、不输出倒挂降级提示，并纯本地比对项目版本与本机 CLI 检测 `project_out_of_sync`（均尊重 `FLOWER_NO_UPDATE_CHECK`、`skip`、`snooze` 与 24h 冷却）；仅在 CLI 入口且缓存过期、存在项目版本证据并满足 30 分钟失败/并发冷却时 detached 异步唤起 `src/lib/update-check-refresh.js` 刷新 `.flower/update-check.tmp`（绝不写入 `lastPromptedAt`）；向上查找 `.trellis/` 遇到 `.git` 文件/目录/软链边界必须立即停止，防止 worktree 越界穿透到外层仓库。
 - **工作流直注、实时健康感知与内置 Plan Mode 禁令**：`ft hook session-start` 以项目 `.trellis/workflow.md` 为单一真相源直接注入 `<workflow>` 区块（严格拒读软链与仓外文件，单次注入上限 6,000 字符防撞穿宿主截断线；当文件缺失或未含 `EnterPlanMode` 禁令时自动兜底补回内置 Plan Mode 禁令）；并与 `ft update` 结尾共同只读运行 `lintProjectSpecs` 与未归档已完成任务计数——全健康时静默不刷屏，存在真实 error/warn 或堆积 `completed` 任务时主动点出病灶与清理入口。
 - **任务完结自动归档**：`ft task complete` 默认按月将任务目录移入 `.trellis/tasks/archive/`（归档目标冲突时在写盘前 fail-closed 阻断，传 `--no-archive` 留原地），同时提供 `ft task archive` 清理历史堆积；`ft loop commit` 内部保持 `archive: false` 确保单任务精确回滚与 DAG 依赖查询。
 - **管道防挂起**：`readHookStdinJson` 在 TTY 或短超时（默认 200ms）后必须立刻移除监听器并 `unref`，绝不阻塞 Claude Code / Codex 启动。
@@ -17,7 +17,7 @@ applies_to: [src/core/runtime/**, src/core/loop/**, src/core/mem/**, src/lib/ver
 
 - **SOP / 规范路由发现（`ft spec find` / `route`）**：`src/core/runtime/spec-find.js` 以零依赖纯 Node.js 取代旧版 Python 路由脚本（业务仓框架脚本目录恒为 `0 B`），融合中英文分词 + 重叠 n-gram 归约、frontmatter `triggers`（ASCII 词边界保护）与 `applies_to` glob、`index.md` 描述采集、非路由正反例章节屏蔽与大文档（> 10 KB）章节行号加载计划；纯目录型 `index.md` 默认为子文档赋能而不抢占前排候选。
 - **确定性健康体检（`ft spec lint`）**：`src/core/runtime/spec-lint.js` 只做 100% 确定性跨语言体检：死链（`dead-link`）、死路径（`dead-path`）、体积预算（提醒 200 行/10 KB，红线 400 行/20 KB）、静态 ASCII 目录树（`ascii-tree`）、硬编码行号（`hardcoded-line-ref`）与 frontmatter `applies_to` 失效（`applies-to-missing`）。
-- **多仓 / Monorepo 包根感知**：`src/core/runtime/spec-lint.js` 与 `src/core/runtime/spec-find.js` 共用 `src/lib/config-preserver.js` 的 `readConfiguredPackages` 解析 `.trellis/config.yaml` 中声明的 `packages`（缺省时回退到项目根下同名普通子目录），使 `.trellis/spec/<pkg>/` 内的反引号路径与 `applies_to` 可同时匹配父仓根与对应包根目录，消除多仓 `dead-path` 误报。
+- **多仓 / Monorepo / 仓库清单模式感知**：`src/core/runtime/spec-lint.js`、`src/core/runtime/spec-find.js` 与 `src/core/runtime/hook.js` 共用 `src/lib/config-preserver.js` 与 `src/lib/workspace-packages.js` 解析 `.trellis/config.yaml` 的 `packages`（未声明时自动探测 `.gitmodules` 与 1~2 级独立 `.git/` 子仓），使 `.trellis/spec/<pkg>/` 同时匹配父仓根与包根目录；对已声明但本机尚未检出的包自动跳过包内源码 `dead-path` / `applies-to-missing` 报错（仍核验断链、越界与工作区元文件）并在 `SessionStart` / `ft spec lint` 展示精简多仓拓扑（单仓静默零噪音）。
 - 路径解析顺序：先剥 `#anchor`，再提取尾部 `:行号`（兼容 `file::symbol:42`），再剥离 `::symbol`（避免 Rust/C++ 符号误报死路径），再补检 `:行号`（兼容 `file:42::symbol`），确保行号告警不被截断吞掉。
 - 发现与体检均自动跳过 `.trellis/spec/` 下的可选 `archive/` 子目录、隐藏路径与符号链接。
 

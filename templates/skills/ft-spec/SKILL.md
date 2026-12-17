@@ -20,8 +20,9 @@ description: "发现、读取、初始化、精炼更新或瘦身清理 `.trelli
 3. 若发现规范与真实代码明显冲突，以真实代码为准并在完成改动后同步修正规范。
 
 ### 2. 初始化规范（新项目）
-1. 仅按当前项目真实存在的分层创建最小索引（如 `backend/index.md`、`frontend/index.md`、`guides/index.md`），并在 `index.md` 表格/列表里为每篇子文档写清中文/英文用途摘要（`ft spec find` 会自动采集索引描述）。多仓 / Monorepo 项目在 `.trellis/config.yaml` 声明 `packages` 后，`.trellis/spec/<pkg>/` 内的代码路径与 `applies_to` 支持相对对应包根目录，由 `ft spec lint` 与 `ft spec find` 自动解析。
-2. 每份文件顶部可选标注适用范围与 SOP 触发词（专项流程如发版、热修、排障强烈建议补充 `triggers`）：
+1. **先从真实代码反推，严禁照空模板填空**：扫描包清单、构建脚本、代表性源码与测试（若项目已装代码索引/LSP 工具可优先辅助定位），按 6 个维度提取项目真实骨架：**包边界、运行时分层、核心抽象、输入校验与数据流、错误处理与容错约定、配置与环境来源**。每条重要规范都必须有真实源码文件、测试或项目文档锚点，不写泛泛而谈的通用套话。
+2. 仅按当前项目真实存在的分层创建最小索引（如 `backend/index.md`、`frontend/index.md`、`guides/index.md`），并在 `index.md` 表格/列表里为每篇子文档写清中文/英文用途摘要（`ft spec find` 会自动采集索引描述）。多仓 / Monorepo / 仓库清单模式在 `.trellis/config.yaml` 声明 `packages` 后，`.trellis/spec/<pkg>/` 内的代码路径与 `applies_to` 支持相对对应包根目录（由 `ft spec lint` 与 `ft spec find` 自动解析），且本机尚未检出的声明包会自动跳过包内源码路径报错、仅核验文档链接与体积预算。
+3. 每份文件顶部可选标注适用范围与 SOP 触发词（专项流程如发版、热修、排障强烈建议补充 `triggers`）：
    ```yaml
    ---
    applies_to: [src/api/**]
@@ -29,7 +30,7 @@ description: "发现、读取、初始化、精炼更新或瘦身清理 `.trelli
    triggers: [发版, 发布, release]  # 可选：命中即高置信度召回
    ---
    ```
-3. **严禁写入**：静态 ASCII 目录树（`├──`/`└──`）、源码行号引用（`:120-145`）、纯格式/命名等可交由 ESLint/Ruff/Checkstyle 检查的机械规则。
+4. **严禁写入**：静态 ASCII 目录树（`├──`/`└──`）、源码行号引用（`:120-145`）、纯格式/命名等可交由 ESLint/Ruff/Checkstyle 检查的机械规则。
 
 ### 3. 自主评估与精炼更新（先判定三态 → 再下沉程序 → 原地覆盖禁追加）
 

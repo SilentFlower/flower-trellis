@@ -22,6 +22,7 @@ import {
 } from "../../src/core/sync/managed-scopes.js";
 import {
   captureConfigPreserveSnapshot,
+  readConfiguredPackages,
   restoreConfigPreserveSnapshot,
   V1_PRESERVED_TOP_LEVEL_KEYS,
 } from "../../src/lib/config-preserver.js";
@@ -690,3 +691,98 @@ test("M1 1.0→1.x 模板改名退场：未修改旧 Skill 自动删净空目录
     userEdited,
   );
 });
+
+test("M1 Codex .codex/config.toml 自动补默认值、严格保留用户显式覆盖、单平台隔离与损坏容错", (t) => {
+  const tpl = makeTemplatesFixture(t);
+
+  // 1. 仅 --claude 绝不创建 .codex/config.toml。
+  const claudeOnly = makeTempDir(t, "flower-m1-toml-claude-");
+  initProject(claudeOnly, { templatesRoot: tpl, platforms: ["claude"] });
+  assert.equal(fs.existsSync(path.join(claudeOnly, ".codex/config.toml")), false);
+
+  // 2. 新建 --codex 自动写入默认值，二次 update 100% 幂等。
+  const codexFresh = makeTempDir(t, "flower-m1-toml-fresh-");
+  initProject(codexFresh, { templatesRoot: tpl, platforms: ["codex"] });
+  const freshToml = parseToml(fs.readFileSync(path.join(codexFresh, ".codex/config.toml"), "utf8"));
+  assert.deepEqual(freshToml.project_doc_fallback_filenames, ["AGENTS.md"]);
+  assert.equal(freshToml.features?.default_mode_request_user_input, true);
+
+  const dryAgain = updateProject(codexFresh, { templatesRoot: tpl, platforms: ["codex"], dryRun: true });
+  assert.equal(dryAgain.changed, 0);
+
+  // 3. 已有 .codex/config.toml 显式设置了 default_mode_request_user_input = false 与自定义表：只补缺失项、绝不覆盖用户值。
+  const codexCustom = makeTempDir(t, "flower-m1-toml-custom-");
+  fs.mkdirSync(path.join(codexCustom, ".codex"), { recursive: true });
+  const customRaw = [
+    "# Team Codex config",
+    'model = "gpt-5.4"',
+    "",
+    "# Keep explicit false",
+    "[features]",
+    "default_mode_request_user_input = false",
+    "custom_flag = true",
+    "",
+  ].join("\n");
+  fs.writeFileSync(path.join(codexCustom, ".codex/config.toml"), customRaw, "utf8");
+  initProject(codexCustom, { templatesRoot: tpl, platforms: ["codex"] });
+  const mergedRaw = fs.readFileSync(path.join(codexCustom, ".codex/config.toml"), "utf8");
+  const mergedToml = parseToml(mergedRaw);
+  assert.deepEqual(mergedToml.project_doc_fallback_filenames, ["AGENTS.md"]);
+  assert.equal(mergedToml.features?.default_mode_request_user_input, false, "用户显式 false 绝不能被覆盖为 true");
+  assert.equal(mergedToml.features?.custom_flag, true);
+  assert.equal(mergedToml.model, "gpt-5.4");
+  assert.match(mergedRaw, /# Team Codex config/);
+  assert.match(mergedRaw, /# Keep explicit false/);
+
+  // 4. 损坏 TOML 必须 fail-closed 保留原文件并输出 warning。
+  const codexBroken = makeTempDir(t, "flower-m1-toml-broken-");
+  fs.mkdirSync(path.join(codexBroken, ".codex"), { recursive: true });
+  const brokenRaw = "[features\nbroken = true\n";
+  fs.writeFileSync(path.join(codexBroken, ".codex/config.toml"), brokenRaw, "utf8");
+  const brokenReport = initProject(codexBroken, { templatesRoot: tpl, platforms: ["codex"] });
+  assert.equal(fs.readFileSync(path.join(codexBroken, ".codex/config.toml"), "utf8"), brokenRaw);
+  assert.ok(brokenReport.warnings.some((w) => w.includes(".codex/config.toml")));
+});
+
+test("M1 ft init 多仓自动探测：自动识别 .gitmodules 与 1~2 级独立子仓、重名消歧、跳过构建缓存且二次 update 幂等", (t) => {
+  const tpl = makeTemplatesFixture(t);
+
+  // 1. 单仓初始化不写 packages 段，detectedPackages 为空。
+  const single = makeTempDir(t, "flower-m1-init-single-");
+  const singleReport = initProject(single, { templatesRoot: tpl, platforms: ["claude"] });
+  assert.deepEqual(singleReport.detectedPackages, []);
+  assert.deepEqual(readConfiguredPackages(single), []);
+
+  // 2. 多仓混合（submodule + 重名 2 级独立子仓 + node_modules 干扰目录）。
+  const multi = makeTempDir(t, "flower-m1-init-multi-");
+  fs.writeFileSync(
+    path.join(multi, ".gitmodules"),
+    [
+      '[submodule "sub-core"]',
+      "\tpath = sub-core",
+      "\turl = https://example.com/sub-core.git",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  fs.mkdirSync(path.join(multi, "sub-core"), { recursive: true });
+  fs.writeFileSync(path.join(multi, "sub-core", ".git"), "gitdir: ../.git/modules/sub-core\n", "utf8");
+  fs.mkdirSync(path.join(multi, "services", "api", ".git"), { recursive: true });
+  fs.mkdirSync(path.join(multi, "tools", "api", ".git"), { recursive: true });
+  fs.mkdirSync(path.join(multi, "node_modules", "fake-pkg", ".git"), { recursive: true });
+  fs.mkdirSync(path.join(multi, "target", "nested", ".git"), { recursive: true });
+
+  const multiReport = initProject(multi, { templatesRoot: tpl, platforms: ["claude"] });
+  assert.deepEqual(multiReport.detectedPackages, [
+    { name: "services-api", path: "services/api", type: null, git: true },
+    { name: "sub-core", path: "sub-core", type: "submodule", git: false },
+    { name: "tools-api", path: "tools/api", type: null, git: true },
+  ]);
+  assert.deepEqual(readConfiguredPackages(multi), multiReport.detectedPackages);
+
+  // 初始化后立刻 dry-run 必须 100% 幂等（changed === 0）。
+  const dryAgain = updateProject(multi, { templatesRoot: tpl, platforms: ["claude"], dryRun: true });
+  assert.equal(dryAgain.changed, 0);
+});
+
+

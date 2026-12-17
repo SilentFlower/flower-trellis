@@ -33,6 +33,7 @@ const ASCII_TREE_LINE_RE = /(?:├──|└──)/;
 const MD_LINK_RE = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 const BACKTICK_RE = /`([^`\n]+)`/g;
 const RUNTIME_EPHEMERAL_PREFIXES = [".trellis/.runtime/", ".claude/worktrees/", ".flower/"];
+const WORKSPACE_ROOT_META_PREFIXES = [".trellis/", ".claude/", ".codex/", ".agents/", ".flower/", ".github/"];
 const DOT_PAIR_SHORTHAND_RE = /^\.[a-z0-9_-]+\/\.[a-z0-9_-]+$/i;
 const JSON_FIELD_SUFFIX_RE = /(\.json)\.[A-Za-z0-9_.-]+$/;
 
@@ -64,46 +65,61 @@ function parseFrontmatterAppliesTo(lines) {
   return { appliesTo, bodyStartLine: endIndex + 2 };
 }
 
-function buildPackageRootMap(realRoot) {
-  const map = new Map();
+function buildPackageContext(realRoot) {
+  const rootMap = new Map();
+  const missingMap = new Map();
   for (const pkg of readConfiguredPackages(realRoot)) {
     const abs = path.resolve(realRoot, ...pkg.path.split("/"));
+    if (!isWithinRoot(realRoot, abs)) continue;
     const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
-    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    if (!stat) {
+      // 仓库清单 + 脚本模式常见按需拉取部分子仓：记录已声明但未检出的包，后续跳过包内源码路径误报。
+      missingMap.set(pkg.name, { name: pkg.name, path: pkg.path });
+      continue;
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
     const realPkg = fs.realpathSync(abs);
     if (!isWithinRoot(realRoot, realPkg) || realPkg === realRoot) continue;
-    map.set(pkg.name, realPkg);
+    rootMap.set(pkg.name, realPkg);
   }
-  return map;
+  return { rootMap, missingMap };
 }
 
 /**
- * 为 `.trellis/spec/<pkg>/...` 解析可选包根目录（优先 `.trellis/config.yaml` 的 `packages`，
- * 其次回退到项目根下同名普通子目录），消除多仓 / Monorepo 包内相对路径的 `dead-path` 误报。
+ * 为 `.trellis/spec/<pkg>/...` 解析可选包根目录或未检出包标记（优先 `.trellis/config.yaml` 的 `packages`，
+ * 其次回退到项目根下同名普通子目录），消除多仓 / Monorepo 包内相对路径与未检出包的 `dead-path` 误报。
  *
  * @param {string} realRoot 项目根规范路径
  * @param {string} specRel 规范文档相对路径（如 `.trellis/spec/pkg-a/backend/index.md`）
- * @param {Map<string, string>} packageRootMap 配置包名到真实目录映射
- * @returns {string[]} 额外包根目录列表
+ * @param {{rootMap:Map<string,string>,missingMap:Map<string,{name:string,path:string}>}} packageContext 配置包映射与未检出包集合
+ * @returns {{extraRoots:string[],missingPackage:{name:string,path:string}|null}} 包根与未检出状态
  */
-function resolveSpecExtraRoots(realRoot, specRel, packageRootMap) {
+function resolveSpecPackageContext(realRoot, specRel, packageContext) {
   const sub = specRel.replace(/^\.trellis\/spec\//, "");
   const firstSeg = sub.split("/")[0];
   if (!firstSeg || firstSeg === "guides" || firstSeg === "node_modules" || firstSeg.endsWith(".md") || firstSeg.startsWith(".")) {
-    return [];
+    return { extraRoots: [], missingPackage: null };
   }
-  if (packageRootMap.has(firstSeg)) {
-    return [packageRootMap.get(firstSeg)];
+  if (packageContext.rootMap.has(firstSeg)) {
+    return { extraRoots: [packageContext.rootMap.get(firstSeg)], missingPackage: null };
+  }
+  if (packageContext.missingMap.has(firstSeg)) {
+    return { extraRoots: [], missingPackage: packageContext.missingMap.get(firstSeg) };
   }
   const fallbackAbs = path.join(realRoot, firstSeg);
   const stat = fs.lstatSync(fallbackAbs, { throwIfNoEntry: false });
   if (stat && !stat.isSymbolicLink() && stat.isDirectory()) {
     const realFallback = fs.realpathSync(fallbackAbs);
     if (isWithinRoot(realRoot, realFallback) && realFallback !== realRoot) {
-      return [realFallback];
+      return { extraRoots: [realFallback], missingPackage: null };
     }
   }
-  return [];
+  return { extraRoots: [], missingPackage: null };
+}
+
+function isWorkspaceRootMetaPath(relPosix) {
+  const cleaned = relPosix.replace(/^\.\//, "");
+  return WORKSPACE_ROOT_META_PREFIXES.some((prefix) => cleaned.startsWith(prefix));
 }
 
 function checkProjectPathExists(realRoot, relPosix, extraRoots = []) {
@@ -141,12 +157,15 @@ function listSpecMarkdownFiles(realRoot) {
   return { specRootExists: true, files };
 }
 
-function lintSingleSpecFile(realRoot, fileSpec, budget, extraRoots = []) {
+function lintSingleSpecFile(realRoot, fileSpec, budget, pkgInfo = { extraRoots: [], missingPackage: null }) {
+  const extraRoots = pkgInfo.extraRoots || [];
+  const missingPackage = pkgInfo.missingPackage || null;
   const normalized = fs.readFileSync(fileSpec.abs, "utf8").replace(/\r\n/g, "\n");
   const bytes = Buffer.byteLength(normalized, "utf8");
   const lines = normalized.length === 0 ? [] : normalized.split("\n");
   const lineCount = normalized.endsWith("\n") ? lines.length - 1 : lines.length;
   const findings = [];
+  let skippedUnclonedPaths = 0;
   const add = (line, severity, rule, message, target) => findings.push(
     target === undefined
       ? { file: fileSpec.rel, line, severity, rule, message }
@@ -176,6 +195,10 @@ function lintSingleSpecFile(realRoot, fileSpec, budget, extraRoots = []) {
     if (!staticBase) continue;
     const status = checkProjectPathExists(realRoot, staticBase, extraRoots);
     if (!status.exists) {
+      if (missingPackage && !status.escaped && !isWorkspaceRootMetaPath(staticBase)) {
+        skippedUnclonedPaths += 1;
+        continue;
+      }
       add(1, "error", "applies-to-missing", status.escaped
         ? `applies_to 路径越界项目根:${rawPattern}`
         : `applies_to 声明的代码目录/文件已不存在:${rawPattern}`, rawPattern);
@@ -271,6 +294,10 @@ function lintSingleSpecFile(realRoot, fileSpec, budget, extraRoots = []) {
 
       const status = checkProjectPathExists(realRoot, pathOnly, extraRoots);
       if (!status.exists) {
+        if (missingPackage && !status.escaped && !isWorkspaceRootMetaPath(pathOnly)) {
+          skippedUnclonedPaths += 1;
+          continue;
+        }
         add(lineNo, "error", "dead-path", status.escaped
           ? `引用路径越界项目根:${pathOnly}`
           : `引用路径在当前工作区不存在:${pathOnly}`, pathOnly);
@@ -278,7 +305,7 @@ function lintSingleSpecFile(realRoot, fileSpec, budget, extraRoots = []) {
     }
   }
 
-  return { file: fileSpec.rel, lines: lineCount, bytes, findings };
+  return { file: fileSpec.rel, lines: lineCount, bytes, findings, skippedUnclonedPaths };
 }
 
 /**
@@ -286,7 +313,7 @@ function lintSingleSpecFile(realRoot, fileSpec, budget, extraRoots = []) {
  *
  * @param {string} projectRoot 目标项目根目录
  * @param {{warnLines?:number,errorLines?:number,warnBytes?:number,errorBytes?:number,strict?:boolean}} [options] 检查选项
- * @returns {{ok:boolean,specRootExists:boolean,scannedFiles:number,totalBytes:number,errors:number,warnings:number,budget:object,files:object[],findings:object[]}} 诊断报告
+ * @returns {{ok:boolean,specRootExists:boolean,scannedFiles:number,totalBytes:number,errors:number,warnings:number,budget:object,skippedPackages:Array<{name:string,path:string}>,files:object[],findings:object[]}} 诊断报告
  */
 export function lintProjectSpecs(projectRoot, options = {}) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
@@ -298,17 +325,32 @@ export function lintProjectSpecs(projectRoot, options = {}) {
   };
   const { specRootExists, files: specFiles } = listSpecMarkdownFiles(realRoot);
   if (!specRootExists) {
-    return { ok: true, specRootExists: false, scannedFiles: 0, totalBytes: 0, errors: 0, warnings: 0, budget, files: [], findings: [] };
+    return {
+      ok: true,
+      specRootExists: false,
+      scannedFiles: 0,
+      totalBytes: 0,
+      errors: 0,
+      warnings: 0,
+      budget,
+      skippedPackages: [],
+      files: [],
+      findings: [],
+    };
   }
 
-  const packageRootMap = buildPackageRootMap(realRoot);
+  const packageContext = buildPackageContext(realRoot);
+  const skippedPackageMap = new Map();
   const fileReports = [];
   const allFindings = [];
   let totalBytes = 0;
 
   for (const fileSpec of specFiles) {
-    const extraRoots = resolveSpecExtraRoots(realRoot, fileSpec.rel, packageRootMap);
-    const report = lintSingleSpecFile(realRoot, fileSpec, budget, extraRoots);
+    const pkgInfo = resolveSpecPackageContext(realRoot, fileSpec.rel, packageContext);
+    const report = lintSingleSpecFile(realRoot, fileSpec, budget, pkgInfo);
+    if (pkgInfo.missingPackage && report.skippedUnclonedPaths > 0) {
+      skippedPackageMap.set(pkgInfo.missingPackage.name, pkgInfo.missingPackage);
+    }
     totalBytes += report.bytes;
     fileReports.push({
       file: report.file,
@@ -322,6 +364,7 @@ export function lintProjectSpecs(projectRoot, options = {}) {
 
   const errors = allFindings.filter((f) => f.severity === "error").length;
   const warnings = allFindings.filter((f) => f.severity === "warn").length;
+  const skippedPackages = [...skippedPackageMap.values()].sort((a, b) => a.name.localeCompare(b.name));
   return {
     ok: options.strict === true ? (errors === 0 && warnings === 0) : errors === 0,
     specRootExists: true,
@@ -330,6 +373,7 @@ export function lintProjectSpecs(projectRoot, options = {}) {
     errors,
     warnings,
     budget,
+    skippedPackages,
     files: fileReports,
     findings: allFindings,
   };

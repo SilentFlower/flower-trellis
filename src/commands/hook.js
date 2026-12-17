@@ -57,6 +57,7 @@ export async function hook(ctx, options = {}) {
       cwd: ctx.target,
       platform,
       stdinData,
+      allowBackgroundRefresh: true,
     });
     if (payload) {
       output.log(JSON.stringify(payload));

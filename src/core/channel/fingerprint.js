@@ -11,6 +11,12 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { readConfiguredPackages } from "../../lib/config-preserver.js";
+import {
+  IGNORED_BUILD_CACHE_DIRS,
+  discoverNestedGitRepos,
+  hasUsableGitMarker,
+  parseGitmodules,
+} from "../../lib/workspace-packages.js";
 import { isWithinRoot } from "../sync/hash.js";
 
 function isRuntimePath(relPath) {
@@ -68,8 +74,7 @@ function collectGitRepoEntries({ repoCwd, repoGitRoot, keyPrefix, entries, visit
       entries[entryKey] = `${statusCode}:symlink:${fs.readlinkSync(abs)}`;
     } else if (stat?.isDirectory()) {
       // Git Submodule 或嵌套 Git 仓库在父仓 `git status` 中仅以目录项出现，必须深入采集其 HEAD 与内部脏文件哈希。
-      const nestedGit = fs.lstatSync(path.join(abs, ".git"), { throwIfNoEntry: false });
-      if (nestedGit) {
+      if (hasUsableGitMarker(abs)) {
         const subReal = fs.realpathSync(abs);
         const subHead = readGitHeadSha(subReal);
         entries[entryKey] = `${statusCode}:gitrepo:${subHead}`;
@@ -93,10 +98,50 @@ function collectGitRepoEntries({ repoCwd, repoGitRoot, keyPrefix, entries, visit
 }
 
 /**
- * 抓取项目工作区只读核对指纹（含脏 Git Submodule 与 `.trellis/config.yaml` 声明的独立子仓）。
+ * 补充采集项目内的独立 Git 子仓与未在父仓 `git status` 现身的子模块（覆盖 `.gitignore` 忽略、
+ * `ignore = dirty` 子模块、以及顶层本身非 Git 仓的仓库清单 + 脚本多仓工作区）。
  *
  * @param {string} realRoot 项目根规范路径
- * @returns {{kind:"git"|"fs",entries:Record<string,string>}} 指纹对象
+ * @param {string} baseRoot 相对键基准根目录（顶层为 Git 仓时取 gitRoot，否则取 realRoot）
+ * @param {Record<string, string>} entries 输出指纹映射
+ * @param {Set<string>} visitedGitRoots 已采集 Git 根集合（原地去重防重复扫描）
+ * @param {string} statusPrefix 状态前缀（父仓 Git 模式为 `"  :"`，非 Git 顶层为空串）
+ * @returns {void}
+ */
+function collectExtraNestedGitRepos(realRoot, baseRoot, entries, visitedGitRoots, statusPrefix) {
+  const candidateRelPaths = new Set();
+  for (const pkg of readConfiguredPackages(realRoot)) candidateRelPaths.add(pkg.path);
+  for (const sub of parseGitmodules(realRoot)) candidateRelPaths.add(sub.path);
+  for (const nested of discoverNestedGitRepos(realRoot, { maxDepth: 2 })) candidateRelPaths.add(nested.path);
+
+  const ordered = [...candidateRelPaths].sort((a, b) => a.localeCompare(b));
+  for (const rel of ordered) {
+    const pkgAbs = path.resolve(realRoot, ...rel.split("/"));
+    const pkgStat = fs.lstatSync(pkgAbs, { throwIfNoEntry: false });
+    if (!pkgStat || pkgStat.isSymbolicLink() || !pkgStat.isDirectory()) continue;
+    const pkgReal = fs.realpathSync(pkgAbs);
+    if (!isWithinRoot(realRoot, pkgReal) || visitedGitRoots.has(pkgReal)) continue;
+    if (!hasUsableGitMarker(pkgReal)) continue;
+
+    visitedGitRoots.add(pkgReal);
+    const pkgPrefix = path.relative(baseRoot, pkgReal).replaceAll("\\", "/");
+    const subHead = readGitHeadSha(pkgReal);
+    entries[pkgPrefix] = `${statusPrefix}gitrepo:${subHead}`;
+    collectGitRepoEntries({
+      repoCwd: pkgReal,
+      repoGitRoot: pkgReal,
+      keyPrefix: pkgPrefix,
+      entries,
+      visitedGitRoots,
+    });
+  }
+}
+
+/**
+ * 抓取项目工作区只读核对指纹（含脏 Git Submodule、`.trellis/config.yaml` 声明子仓与非 Git 顶层多仓工作区）。
+ *
+ * @param {string} realRoot 项目根规范路径
+ * @returns {{kind:"git"|"polyrepo"|"fs",entries:Record<string,string>}} 指纹对象
  */
 export function captureWorkspaceFingerprint(realRoot) {
   const gitTop = spawnSync("git", ["rev-parse", "--show-toplevel"], {
@@ -120,42 +165,28 @@ export function captureWorkspaceFingerprint(realRoot) {
       visitedGitRoots,
     });
 
-    // 补充覆盖 `.trellis/config.yaml` 声明的独立 Git 子仓（如被 .gitignore 忽略的 polyrepo 或 ignore=dirty 子模块）。
-    for (const pkg of readConfiguredPackages(realRoot)) {
-      const pkgAbs = path.resolve(realRoot, ...pkg.path.split("/"));
-      const pkgStat = fs.lstatSync(pkgAbs, { throwIfNoEntry: false });
-      if (!pkgStat || pkgStat.isSymbolicLink() || !pkgStat.isDirectory()) continue;
-      const pkgReal = fs.realpathSync(pkgAbs);
-      if (!isWithinRoot(realRoot, pkgReal) || visitedGitRoots.has(pkgReal)) continue;
-      const nestedGit = fs.lstatSync(path.join(pkgReal, ".git"), { throwIfNoEntry: false });
-      if (!nestedGit) continue;
-
-      visitedGitRoots.add(pkgReal);
-      const pkgPrefix = path.relative(gitRoot, pkgReal).replaceAll("\\", "/");
-      const subHead = readGitHeadSha(pkgReal);
-      entries[pkgPrefix] = `  :gitrepo:${subHead}`;
-      collectGitRepoEntries({
-        repoCwd: pkgReal,
-        repoGitRoot: pkgReal,
-        keyPrefix: pkgPrefix,
-        entries,
-        visitedGitRoots,
-      });
-    }
+    collectExtraNestedGitRepos(realRoot, gitRoot, entries, visitedGitRoots, "  :");
 
     return { kind: "git", entries };
   }
 
+  // 顶层本身非 Git 仓（仓库清单 + 脚本聚合适配）：优先对内部独立子仓走 Git status + HEAD 轻量采集，
+  // 顶层其余散落文件走跳过构建产物目录的轻量遍历，避免在大仓 `target/`/`dist/`/`.venv/` 上卡慢。
   const entries = {};
+  const visitedGitRoots = new Set();
+  collectExtraNestedGitRepos(realRoot, realRoot, entries, visitedGitRoots, "");
+
   const walk = (absDir, relDir = "") => {
     for (const entry of fs.readdirSync(absDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.name === ".git" || entry.name === "node_modules") continue;
+      if (entry.name === ".git" || IGNORED_BUILD_CACHE_DIRS.has(entry.name)) continue;
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
       if (rel === ".trellis/.runtime" || rel.startsWith(".trellis/.runtime/")) continue;
       const abs = path.join(absDir, entry.name);
       if (entry.isSymbolicLink()) {
         entries[rel] = `symlink:${fs.readlinkSync(abs)}`;
       } else if (entry.isDirectory()) {
+        const dirReal = fs.realpathSync(abs);
+        if (visitedGitRoots.has(dirReal)) continue;
         walk(abs, rel);
       } else if (entry.isFile()) {
         entries[rel] = crypto.createHash("sha256").update(fs.readFileSync(abs)).digest("hex");
@@ -163,7 +194,7 @@ export function captureWorkspaceFingerprint(realRoot) {
     }
   };
   walk(realRoot);
-  return { kind: "fs", entries };
+  return { kind: visitedGitRoots.size > 0 ? "polyrepo" : "fs", entries };
 }
 
 /**

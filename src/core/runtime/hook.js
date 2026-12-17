@@ -6,13 +6,18 @@
  * 2. 彻底消除 Windows `python3 -X utf8` 兼容坑，业务仓 `.trellis/scripts/` 保持 0 KB；
  * 3. `ft hook telemetry` 直接复用既有 `queueTelemetryEvent`，全异常静默容错永不干扰宿主 AI。
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { readUpdateCheck } from "../../lib/manifest.js";
+import { fileURLToPath } from "node:url";
+import { LEGACY_SKILL_GARDEN_PLUGIN_ID } from "../../constants.js";
+import { readManifest, readUpdateCheck } from "../../lib/manifest.js";
 import { queueTelemetryEvent } from "../../lib/telemetry-queue.js";
-import { getUpdateRecommendation } from "../../lib/version-compare.js";
-import { flowerVersion } from "../../lib/versions.js";
+import { isRemoteCacheFresh } from "../../lib/update-check-cache.js";
+import { compareVersions, getUpdateRecommendation } from "../../lib/version-compare.js";
+import { flowerVersion, trellisVersion } from "../../lib/versions.js";
+import { resolveWorkspacePackages } from "../../lib/workspace-packages.js";
+import { ProjectStore } from "../../plugin/state/project-store.js";
 import { readActiveLoopSummary } from "../loop/index.js";
 import { isWithinRoot } from "../sync/hash.js";
 import { lintProjectSpecs } from "./spec-lint.js";
@@ -168,6 +173,103 @@ function countSpecFiles(projectRoot) {
 }
 
 const UPDATE_PROMPT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+const UPDATE_REFRESH_COOLDOWN_MS = 30 * 60 * 1000;
+
+function keyPart(value) {
+  return String(value || "unknown").replace(/\s+/g, "_");
+}
+
+function readSafeProjectTrellisVersion(projectRoot) {
+  try {
+    const versionPath = path.join(projectRoot, ".trellis", ".version");
+    const stat = fs.lstatSync(versionPath, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink() || !stat.isFile()) return null;
+    const real = fs.realpathSync(versionPath);
+    if (!isWithinRoot(projectRoot, real)) return null;
+    const text = fs.readFileSync(real, "utf8").trim();
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+
+function readProjectVersionInfo(projectRoot) {
+  const projectTrellis = readSafeProjectTrellisVersion(projectRoot);
+  const isV1Trellis = Boolean(projectTrellis && Number.parseInt(projectTrellis.split(".")[0], 10) >= 1);
+  let manifest = null;
+  let pluginLock = null;
+  try {
+    manifest = readManifest(projectRoot);
+  } catch {
+    manifest = null;
+  }
+  try {
+    pluginLock = new ProjectStore(projectRoot).readLock();
+  } catch {
+    pluginLock = null;
+  }
+  const skillGardenLock = pluginLock?.plugins?.find(({ id }) => id === LEGACY_SKILL_GARDEN_PLUGIN_ID);
+  const projectFlower = skillGardenLock?.version
+    || (typeof manifest?.flowerVersion === "string" && manifest.flowerVersion.trim() ? manifest.flowerVersion.trim() : null)
+    || (isV1Trellis ? projectTrellis : null);
+  return {
+    projectFlower,
+    projectTrellis,
+    hasEvidence: Boolean(manifest || pluginLock || isV1Trellis),
+  };
+}
+
+/**
+ * 判断是否应在本次 SessionStart 后非阻塞唤起一次后台远程版本缓存刷新。
+ *
+ * 为什么同时检查缓存新鲜度与文件 mtime 30 分钟冷却：
+ * 断网离线时 `writeUpdateCheck` 不会更新 `lastCheckedAt`，但会更新 `.flower/update-check.tmp` mtime；
+ * 用 30 分钟冷却可避免用户连续开多个离线会话时反复 spawn 子进程。
+ *
+ * @param {string} projectRoot 项目根规范路径
+ * @param {object} cache 归一化 updateCheck 缓存
+ * @param {boolean} hasEvidence 项目是否存在合法版本证据
+ * @param {NodeJS.ProcessEnv} [env] 环境变量
+ * @param {number} [nowMs] 当前毫秒时间戳
+ * @returns {boolean} 是否需要触发后台刷新
+ */
+export function shouldScheduleUpdateCacheRefresh(projectRoot, cache, hasEvidence, env = process.env, nowMs = Date.now()) {
+  if (!hasEvidence) return false;
+  if (env.FLOWER_NO_UPDATE_CHECK || env.FLOWER_UPDATE_REFRESH_CHILD) return false;
+  if (!cache?.enabled || cache.policy === "off") return false;
+  if (isRemoteCacheFresh(cache, new Date(nowMs))) return false;
+  try {
+    const cacheFile = path.join(projectRoot, ".flower", "update-check.tmp");
+    const stat = fs.lstatSync(cacheFile, { throwIfNoEntry: false });
+    if (stat && stat.isFile() && nowMs - stat.mtimeMs < UPDATE_REFRESH_COOLDOWN_MS) {
+      return false;
+    }
+  } catch {
+    // 读取 mtime 失败时按需放行，由子进程自身兜底容错。
+  }
+  return true;
+}
+
+function launchUpdateCacheRefresh(projectRoot, options = {}) {
+  const env = options.env || process.env;
+  try {
+    if (typeof options.launchUpdateRefresh === "function") {
+      options.launchUpdateRefresh(projectRoot);
+      return;
+    }
+    const runnerPath = fileURLToPath(new URL("../../lib/update-check-refresh.js", import.meta.url));
+    const child = spawn(process.execPath, [runnerPath, projectRoot], {
+      env: { ...env, FLOWER_UPDATE_REFRESH_CHILD: "1" },
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.on("error", () => {});
+    child.unref();
+  } catch {
+    // 后台刷新失败绝不阻塞 SessionStart。
+  }
+}
 
 function isUpdatePromptSuppressed(cache, promptKey, nowMs) {
   if (cache.promptSuppressedKey === promptKey) {
@@ -184,6 +286,33 @@ function isUpdatePromptSuppressed(cache, promptKey, nowMs) {
   return false;
 }
 
+function summarizeWorkspacePackages(projectRoot, hasTopGit) {
+  try {
+    const resolved = resolveWorkspacePackages(projectRoot);
+    if (!resolved.packages.length) return null;
+    const labels = {
+      missing: "未检出",
+      submodule: "submodule",
+      git: "独立git",
+      dir: "目录包",
+    };
+    const preview = resolved.packages
+      .slice(0, 6)
+      .map((pkg) => `${pkg.name}(${labels[pkg.kind] || pkg.kind})`)
+      .join(", ");
+    const suffix = resolved.packages.length > 6 ? ` 等共 ${resolved.packages.length} 个` : "";
+    if (!hasTopGit) {
+      return `多仓工作区（顶层非 Git 仓）：${preview}${suffix}。`;
+    }
+    if (resolved.source === "detected") {
+      return `多仓包（自动探测，可在 .trellis/config.yaml 声明 packages）：${preview}${suffix}。`;
+    }
+    return `多仓包：${preview}${suffix}。`;
+  } catch {
+    return null;
+  }
+}
+
 function summarizeSpecHealth(projectRoot) {
   try {
     const report = lintProjectSpecs(projectRoot);
@@ -194,11 +323,14 @@ function summarizeSpecHealth(projectRoot) {
     const indexHint = indexFiles.length > 0
       ? ` [${indexFiles.slice(0, 3).join(", ")}${indexFiles.length > 3 ? ", ..." : ""}]`
       : "";
+    const skippedNote = report.skippedPackages?.length > 0
+      ? `（${report.skippedPackages.length} 个未检出包已跳过包内路径核验）`
+      : "";
     const findHint = report.scannedFiles > 0
       ? "涉及发版/SOP/跨模块改动前请先运行 `ft spec find \"<关键词>\"`。"
       : "";
     if (report.errors === 0 && report.warnings === 0) {
-      return `活规范：.trellis/spec/ 共 ${report.scannedFiles} 份文档（${indexes} 份索引）${indexHint} — 健康。${findHint}`;
+      return `活规范：.trellis/spec/ 共 ${report.scannedFiles} 份文档（${indexes} 份索引）${indexHint} — 健康${skippedNote}。${findHint}`;
     }
     // 优先展示有 error 的病灶文件（最多 3 个），避免静态“去跑 spec lint”造成盲视。
     const orderedFiles = [...report.files]
@@ -226,20 +358,53 @@ function summarizeUnarchivedCompletedTasks(projectRoot) {
   }
 }
 
-function readLocalUpdateHint(projectRoot, env = process.env, nowMs = Date.now()) {
+function readLocalUpdateHint(projectRoot, options = {}) {
+  const env = options.env || process.env;
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   try {
     if (env.FLOWER_NO_UPDATE_CHECK) return null;
     const cache = readUpdateCheck(projectRoot);
     if (!cache.enabled || cache.policy === "off") return null;
-    const current = flowerVersion();
-    // 复用 semver 与通道推荐规则，避免 1.0 prerelease 读取旧缓存时反向提示降级到 0.6.x。
-    const recommendation = getUpdateRecommendation(current, cache.lastRemote);
-    if (!recommendation?.version) return null;
-    const promptKey = `update:${recommendation.tag}:${recommendation.version}`;
-    if (isUpdatePromptSuppressed(cache, promptKey, nowMs)) return null;
-    return `发现可用更新（本地缓存）：flower-trellis ${current} -> ${recommendation.version}。准备好后可运行 \`ft self-update\`。`;
+
+    const versionInfo = readProjectVersionInfo(projectRoot);
+    const shouldRefresh = Boolean(options.allowBackgroundRefresh || typeof options.launchUpdateRefresh === "function");
+    if (shouldRefresh && shouldScheduleUpdateCacheRefresh(projectRoot, cache, versionInfo.hasEvidence, env, nowMs)) {
+      launchUpdateCacheRefresh(projectRoot, { env, launchUpdateRefresh: options.launchUpdateRefresh });
+    }
+
+    const currentFlower = flowerVersion();
+    const currentTrellis = trellisVersion();
+    // 1. 优先复用本地缓存的远程新版推荐（`ft self-update` 可一步完成 CLI + 项目同步），避免 prerelease 反向提示降级。
+    const recommendation = getUpdateRecommendation(currentFlower, cache.lastRemote);
+    if (recommendation?.version) {
+      const promptKey = `update:${recommendation.tag}:${recommendation.version}`;
+      if (!isUpdatePromptSuppressed(cache, promptKey, nowMs)) {
+        return `发现可用更新（本地缓存）：flower-trellis ${currentFlower} -> ${recommendation.version}。准备好后可运行 \`ft self-update\`。`;
+      }
+      return null;
+    }
+
+    // 2. 纯本地零网络检测 `project_out_of_sync`（全局 CLI 已升级但当前项目模板尚未追平，或项目版本高于本机 CLI）。
+    const hasFlowerMismatch = Boolean(versionInfo.projectFlower && versionInfo.projectFlower !== currentFlower);
+    const hasTrellisMismatch = Boolean(
+      versionInfo.hasEvidence && versionInfo.projectTrellis && versionInfo.projectTrellis !== currentTrellis,
+    );
+    if (hasFlowerMismatch || hasTrellisMismatch) {
+      const syncPromptKey = [
+        "project",
+        `flower:${keyPart(versionInfo.projectFlower)}>${keyPart(currentFlower)}`,
+        `trellis:${keyPart(versionInfo.projectTrellis)}>${keyPart(currentTrellis)}`,
+      ].join(":");
+      if (isUpdatePromptSuppressed(cache, syncPromptKey, nowMs)) return null;
+
+      if (versionInfo.projectFlower && compareVersions(versionInfo.projectFlower, currentFlower) > 0) {
+        return `当前项目版本（${versionInfo.projectFlower}）高于本机 CLI（${currentFlower}），建议运行 \`ft self-update\` 升级本机 CLI。`;
+      }
+      const displayProject = versionInfo.projectFlower || versionInfo.projectTrellis;
+      return `当前项目版本（${displayProject}）落后于本机 CLI（${currentFlower}），可运行 \`ft update --dry-run\` 预览并执行 \`ft update\` 同步。`;
+    }
   } catch {
-    // 缓存不可读时静默跳过。
+    // 缓存或版本证据不可读时静默跳过。
   }
   return null;
 }
@@ -313,7 +478,7 @@ function readWorkflowForSessionStart(projectRoot) {
 /**
  * 执行 `ft hook session-start`，返回宿主 JSON 载荷；无需注入时返回 null。
  *
- * @param {{target?:string|null,cwd?:string,platform?:string|null,stdinData?:object,env?:NodeJS.ProcessEnv}} [options] 执行选项
+ * @param {{target?:string|null,cwd?:string,platform?:string|null,stdinData?:object,env?:NodeJS.ProcessEnv,nowMs?:number,allowBackgroundRefresh?:boolean,launchUpdateRefresh?:Function}} [options] 执行选项
  * @returns {{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:string}}|null} 宿主 JSON 载荷
  */
 export function runSessionStartHook(options = {}) {
@@ -332,6 +497,9 @@ export function runSessionStartHook(options = {}) {
   const lines = [];
   const gitLine = readGitSummary(projectRoot);
   if (gitLine) lines.push(gitLine);
+
+  const packagesLine = summarizeWorkspacePackages(projectRoot, Boolean(gitLine));
+  if (packagesLine) lines.push(packagesLine);
 
   const currentTask = getCurrentTask(projectRoot);
   if (currentTask.status === "active") {
@@ -356,7 +524,12 @@ export function runSessionStartHook(options = {}) {
     );
   }
 
-  const updateHint = readLocalUpdateHint(projectRoot, env);
+  const updateHint = readLocalUpdateHint(projectRoot, {
+    env,
+    nowMs: options.nowMs,
+    allowBackgroundRefresh: options.allowBackgroundRefresh === true,
+    launchUpdateRefresh: options.launchUpdateRefresh,
+  });
   if (updateHint) lines.push(updateHint);
 
   const workflow = readWorkflowForSessionStart(projectRoot);

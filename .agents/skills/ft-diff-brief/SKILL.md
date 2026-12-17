@@ -30,7 +30,7 @@ description: "只读解析当前任务与真实 git diff，在对话内输出结
    git log --oneline -5
    ```
    - 若工作区完全干净，则改为核对 `git show --stat HEAD`（或用户指定的 `<base>..HEAD` 范围）；
-   - 若存在 dirty submodule 或 `.trellis/config.yaml` 声明了独立 Git package，用同样方式采集对应仓库根的状态。
+   - 若存在 dirty submodule、`.trellis/config.yaml` 声明的独立 Git package 或工作区内独立 `.git` 子仓，按仓库逐一采集状态并分仓汇总；若顶层目录本身非 Git 仓（仓库清单 + 脚本模式），跳过顶层 Git 命令、直接遍历各已检出子仓（自动跳过未检出包）。
 3. **按需读取关键文件局部 Patch**：
    - 只对决定核心行为变化的少数关键文件运行 `git diff -- <file>` / `git diff --cached -- <file>`；
    - 默认不整段粘贴大 patch。
