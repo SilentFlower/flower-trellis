@@ -111,6 +111,9 @@ export function runV1InitCommand(ctx, output = console) {
       output.log(`  · 自动探测多仓包 (${report.detectedPackages.length}): ${pkgSummary}`);
     }
     printSection(output, "【新增 / 更新】", report.addedOrUpdated);
+    if (!dryRun) {
+      output.log("\n· 下一步: 打开 Claude Code / Codex 后可直接说「初始化项目规范」，由 `ft-spec` 从真实代码反推生成 `.trellis/spec/`");
+    }
   }
   return report;
 }

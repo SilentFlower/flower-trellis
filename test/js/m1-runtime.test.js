@@ -24,6 +24,7 @@ import {
 } from "../../src/core/runtime/task.js";
 import { readConfiguredPackages } from "../../src/lib/config-preserver.js";
 import { readUpdateCheck } from "../../src/lib/manifest.js";
+import { INTERACTIVE_PLATFORMS } from "../../src/lib/pick-platforms.js";
 import { refreshProjectUpdateCache } from "../../src/lib/update-check-refresh.js";
 import { flowerVersion } from "../../src/lib/versions.js";
 import { materializeLegacy0614Fixture } from "../helpers/migration-0614-fixture.js";
@@ -944,5 +945,26 @@ test("M1 仓库清单 + 脚本模式（Polyrepo）：未检出包 spec lint 降�
   assert.ok(bad.findings.some((f) => f.rule === "dead-link" && f.target === "./missing.md"));
   assert.ok(bad.findings.some((f) => f.rule === "dead-path" && f.target === ".trellis/missing.yaml"));
 });
+
+test("M1 1.0 init 平台交互菜单仅含 Claude/Codex 且空 .trellis/spec 给出冷启动反推指引", (t) => {
+  assert.deepEqual(
+    INTERACTIVE_PLATFORMS.map((item) => item.value),
+    ["--claude", "--codex"],
+    "交互平台菜单只允许展示 1.0 真实支持的 Claude Code 与 Codex",
+  );
+
+  const fresh = makeTempDir(t, "flower-m1-fresh-coldstart-");
+  const initRes = runCli(["init", "--target", fresh, "-y", "--no-install-hc"]);
+  assert.equal(initRes.status, 0, initRes.stderr || initRes.stdout);
+  assert.match(initRes.stdout, /初始化项目规范.*ft-spec/);
+
+  const hook = runSessionStartHook({ target: fresh, env: {} });
+  assert.ok(hook);
+  const ctx = hook.hookSpecificOutput.additionalContext;
+  assert.match(ctx, /尚未初始化（0 份文档）/);
+  assert.match(ctx, /ft-spec/);
+  assert.doesNotMatch(ctx, /共 0 份文档（0 份索引） — 健康/);
+});
+
 
 

@@ -70,6 +70,8 @@ test("M2a 14 个核心 ft-* Skill 预算、触发词与零 .trellis/scripts/ 渲
 
   const ftSpec = rendered.files.get(".claude/skills/ft-spec/SKILL.md").toString("utf8");
   assert.match(ftSpec, /包边界、运行时分层、核心抽象/, "ft-spec 初始化模式必须包含 6 维度代码反推引导");
+  assert.match(ftSpec, /严禁凭包名猜写源码规范/, "ft-spec 多仓初始化必须禁止对未检出子仓猜写规范");
+  assert.match(ftSpec, /严禁复制粘贴造成双份漂移/, "ft-spec 多仓初始化必须声明子仓自带 spec 时的真源边界");
   assert.match(ftSpec, /可替代性/, "ft-spec prune 模式必须以可替代性作为删除判据防止静默删丢有效约束");
   assert.match(ftSpec, /条款去向对照/, "ft-spec prune 模式对无代码替代的实质删减必须先列去向对照确认再落盘");
 

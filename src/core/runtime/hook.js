@@ -329,6 +329,9 @@ function summarizeSpecHealth(projectRoot) {
     const findHint = report.scannedFiles > 0
       ? "涉及发版/SOP/跨模块改动前请先运行 `ft spec find \"<关键词>\"`。"
       : "";
+    if (report.scannedFiles === 0 && report.errors === 0 && report.warnings === 0) {
+      return "活规范：.trellis/spec/ 尚未初始化（0 份文档）— 可在对话说“初始化项目规范”，按 `ft-spec` 从真实代码反推生成。";
+    }
     if (report.errors === 0 && report.warnings === 0) {
       return `活规范：.trellis/spec/ 共 ${report.scannedFiles} 份文档（${indexes} 份索引）${indexHint} — 健康${skippedNote}。${findHint}`;
     }
