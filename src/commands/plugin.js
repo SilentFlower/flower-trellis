@@ -9,6 +9,7 @@ import {
   restoreUpdateSnapshot,
 } from "../lib/update-transaction.js";
 import { inspectV1Control } from "../core/sync/control.js";
+import { canonicalRealpath } from "../core/sync/hash.js";
 import { PLUGIN_ERROR_CODES, PluginError } from "../plugin/errors.js";
 import { PluginApplicationService } from "../plugin/application-service.js";
 import { stringifyCanonicalJson } from "../plugin/integrity/canonical-json.js";
@@ -658,9 +659,30 @@ async function executeWithCapabilityApproval(execute, preview, options, output) 
  * @param {string} cwd 当前工作目录
  * @returns {string} 项目内 POSIX 引用
  */
+function canonicalizePathMaybe(targetPath) {
+  const resolved = path.resolve(targetPath);
+  try {
+    return canonicalRealpath(resolved);
+  } catch {
+    const parts = [];
+    let cursor = resolved;
+    while (cursor !== path.dirname(cursor)) {
+      parts.unshift(path.basename(cursor));
+      cursor = path.dirname(cursor);
+      try {
+        return path.join(canonicalRealpath(cursor), ...parts);
+      } catch {
+        // 继续向上查找最近存在的祖先目录
+      }
+    }
+    return resolved;
+  }
+}
+
 function localReference(projectRoot, source, cwd) {
-  const absolute = path.resolve(cwd, source);
-  const relative = path.relative(projectRoot, absolute);
+  const realRoot = canonicalizePathMaybe(projectRoot);
+  const absolute = canonicalizePathMaybe(path.resolve(cwd, source));
+  const relative = path.relative(realRoot, absolute);
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
     throw new PluginRuntimeError(`local source 必须位于项目内:${source}`, {
       code: PLUGIN_RUNTIME_ERROR_CODES.USAGE_ERROR,

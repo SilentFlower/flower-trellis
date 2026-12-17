@@ -351,7 +351,14 @@ test("真实 bin 跨进程覆盖 GitLab OAuth、search、add、update 与禁用�
   assert.equal(lock.plugins[0].version, "1.1.0");
   assert.equal(state.plugins[0].version, "1.1.0");
   assert.equal(mock.requests.some(({ grantType }) => grantType === "urn:ietf:params:oauth:grant-type:device_code"), true);
-  assert.equal(mock.requests.some(({ grantType }) => grantType === "authorization_code"), true);
+  if (process.platform !== "win32") {
+    assert.equal(mock.requests.some(({ grantType }) => grantType === "authorization_code"), true);
+  } else {
+    assert.ok(
+      mock.requests.filter(({ grantType }) => grantType === "urn:ietf:params:oauth:grant-type:device_code").length >= 2,
+      "Windows 端 relogin 应走 device_code 流程",
+    );
+  }
   assert.equal(mock.requests.some(({ path: requestPath }) => requestPath.endsWith("/repository/archive.tar.gz")), true);
   assert.equal(mock.requests.every(({ authorized, path: requestPath }) => (
     !requestPath.startsWith("/api/v4/") || authorized

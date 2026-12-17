@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { updateAll } from "../../src/commands/update-all.js";
+import { canonicalRealpath } from "../../src/core/sync/hash.js";
 import { parseCliArgs } from "../../src/lib/cli-args.js";
 import { hasActiveTask } from "../../src/lib/self-check.js";
 import { discoverFlowerProjects, projectTaskSafety } from "../../src/lib/update-all-projects.js";
@@ -27,7 +28,7 @@ function projectManifest(version) {
 }
 
 function createRoot(t, names, version = "0.0.1") {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "flower-update-all-"));
+  const root = canonicalRealpath(fs.mkdtempSync(path.join(os.tmpdir(), "flower-update-all-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const name of names) {
     const target = path.join(root, name);
