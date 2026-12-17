@@ -4,6 +4,13 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.6](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.5...v1.0.0-next.6) (2026-12-17)
+
+
+### 🐛 修复 Bug Fixes
+
+* **ci,spec:** 移除 CI 矩阵中的 macos-latest 避免排队超时阻塞发版 ([01d43df](https://github.com/SilentFlower/flower-trellis/commit/01d43dfdb37b36e6031e5f5a5cb8fb6065e1dfe0))
+
 ## [1.0.0-next.5](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.4...v1.0.0-next.5) (2026-12-17)
 
 

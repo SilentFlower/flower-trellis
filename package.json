@@ -1,6 +1,6 @@
 {
   "name": "flower-trellis",
-  "version": "1.0.0-next.5",
+  "version": "1.0.0-next.6",
   "description": "100% MIT 净室 AI 工程协作框架（零上游、零原生编译、核心零 Python）",
   "type": "module",
   "bin": {
@@ -66,9 +66,9 @@
     "commit-and-tag-version": "^12.7.3"
   },
   "flowerReleaseNotes": {
-    "version": "1.0.0-next.5",
+    "version": "1.0.0-next.6",
     "source": "CHANGELOG.md",
-    "body": "### ✨ 新功能 Features\n\n* **templates,docs:** 将 ftl-push 交互默认行为调整为一次确认 commit + push 并保留自动批跑 commit-only 红线 ([6280e46](https://github.com/SilentFlower/flower-trellis/commit/6280e464111b1025e0a7dabbb7a0e446e520fc51))\n* **templates:** 优化 ftl-design 为详设落盘与一屏开工 Brief 拍板并补齐日常限制自然加粗提示 ([da45f0e](https://github.com/SilentFlower/flower-trellis/commit/da45f0ef0d7a35aae869eb602c820e4f6d75e1c4))",
+    "body": "### 🐛 修复 Bug Fixes\n\n* **ci,spec:** 移除 CI 矩阵中的 macos-latest 避免排队超时阻塞发版 ([01d43df](https://github.com/SilentFlower/flower-trellis/commit/01d43dfdb37b36e6031e5f5a5cb8fb6065e1dfe0))",
     "truncated": false
   },
   "optionalDependencies": {
