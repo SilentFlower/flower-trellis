@@ -4,6 +4,18 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.3](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.2...v1.0.0-next.3) (2026-12-17)
+
+
+### ♻️ 重构 Refactor
+
+* **cli,sync,templates,docs:** 全链路主命令与 14 个核心 Skill 统一收口为 ftl / ftl-* 以规避 Windows PowerShell ft 占位 ([870e440](https://github.com/SilentFlower/flower-trellis/commit/870e440e49d7715544329222c37913857f896284))
+
+
+### 🧰 维护 Maintenance
+
+* **trellis:** 同步本仓框架版本至 1.0.0-next.2 ([f54bb17](https://github.com/SilentFlower/flower-trellis/commit/f54bb17bb6ba5e3cddd57437766eb986f852a24d))
+
 ## [1.0.0-next.2](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.1...v1.0.0-next.2) (2026-12-17)
 
 

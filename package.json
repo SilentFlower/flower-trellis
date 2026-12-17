@@ -1,6 +1,6 @@
 {
   "name": "flower-trellis",
-  "version": "1.0.0-next.2",
+  "version": "1.0.0-next.3",
   "description": "100% MIT 净室 AI 工程协作框架（零上游、零原生编译、核心零 Python）",
   "type": "module",
   "bin": {
@@ -66,9 +66,9 @@
     "commit-and-tag-version": "^12.7.3"
   },
   "flowerReleaseNotes": {
-    "version": "1.0.0-next.2",
+    "version": "1.0.0-next.3",
     "source": "CHANGELOG.md",
-    "body": "### 🐛 修复 Bug Fixes\n\n* **ci,sync,loop,mem,channel,docs:** 修复三端路径CI、Codex审查10项一致性缺陷及工作流文档对齐 ([5da3751](https://github.com/SilentFlower/flower-trellis/commit/5da3751c1b781dc5052c52ee8ce6e1cba4747dd2))\n* **ci:** 统一 localReference 与 update-all 临时根路径规范化并补齐 Windows GitLab 登录断言 ([5e9674a](https://github.com/SilentFlower/flower-trellis/commit/5e9674aa6fd8e8b4deb4bbf9b25643c36a76a069))",
+    "body": "### ♻️ 重构 Refactor\n\n* **cli,sync,templates,docs:** 全链路主命令与 14 个核心 Skill 统一收口为 ftl / ftl-* 以规避 Windows PowerShell ft 占位 ([870e440](https://github.com/SilentFlower/flower-trellis/commit/870e440e49d7715544329222c37913857f896284))\n\n\n### 🧰 维护 Maintenance\n\n* **trellis:** 同步本仓框架版本至 1.0.0-next.2 ([f54bb17](https://github.com/SilentFlower/flower-trellis/commit/f54bb17bb6ba5e3cddd57437766eb986f852a24d))",
     "truncated": false
   },
   "optionalDependencies": {
