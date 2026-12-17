@@ -4,6 +4,13 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.4](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.3...v1.0.0-next.4) (2026-12-17)
+
+
+### 🐛 修复 Bug Fixes
+
+* **sync,red-team,budget,templates:** 修复红队审查单平台退场误报与旧 Hook 移除记录，补齐动态观测窗口与工作流防跳步纪律 ([2d728df](https://github.com/SilentFlower/flower-trellis/commit/2d728df2f22b74dbd1adfab78d55f973857e718d))
+
 ## [1.0.0-next.3](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.2...v1.0.0-next.3) (2026-12-17)
 
 

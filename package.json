@@ -1,6 +1,6 @@
 {
   "name": "flower-trellis",
-  "version": "1.0.0-next.3",
+  "version": "1.0.0-next.4",
   "description": "100% MIT 净室 AI 工程协作框架（零上游、零原生编译、核心零 Python）",
   "type": "module",
   "bin": {
@@ -66,9 +66,9 @@
     "commit-and-tag-version": "^12.7.3"
   },
   "flowerReleaseNotes": {
-    "version": "1.0.0-next.3",
+    "version": "1.0.0-next.4",
     "source": "CHANGELOG.md",
-    "body": "### ♻️ 重构 Refactor\n\n* **cli,sync,templates,docs:** 全链路主命令与 14 个核心 Skill 统一收口为 ftl / ftl-* 以规避 Windows PowerShell ft 占位 ([870e440](https://github.com/SilentFlower/flower-trellis/commit/870e440e49d7715544329222c37913857f896284))\n\n\n### 🧰 维护 Maintenance\n\n* **trellis:** 同步本仓框架版本至 1.0.0-next.2 ([f54bb17](https://github.com/SilentFlower/flower-trellis/commit/f54bb17bb6ba5e3cddd57437766eb986f852a24d))",
+    "body": "### 🐛 修复 Bug Fixes\n\n* **sync,red-team,budget,templates:** 修复红队审查单平台退场误报与旧 Hook 移除记录，补齐动态观测窗口与工作流防跳步纪律 ([2d728df](https://github.com/SilentFlower/flower-trellis/commit/2d728df2f22b74dbd1adfab78d55f973857e718d))",
     "truncated": false
   },
   "optionalDependencies": {
