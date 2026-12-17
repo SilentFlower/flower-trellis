@@ -233,7 +233,12 @@ async function handleAsyncSubcommand(sub, rest) {
       process.exitCode = snap.result?.exitCode ?? (snap.status === "completed" ? 0 : 11);
       return;
     }
-    console.log(`  · 下一步观测: ftl red-team wait ${snap.jobId} --timeout 45 --target ${JSON.stringify(snap.projectRoot)}`);
+    console.log(
+      `  · 下一步观测: ftl red-team wait ${snap.jobId} --target ${JSON.stringify(snap.projectRoot)}`,
+    );
+    console.log(
+      "  · 窗口提示: 默认 45s，可按任务复杂度追加 --timeout <秒>（如 30~120s；提前终结或遇异常会立刻返回）",
+    );
     return;
   }
 

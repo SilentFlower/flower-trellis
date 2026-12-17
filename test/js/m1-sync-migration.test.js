@@ -874,7 +874,7 @@ test("M1 旧版迁移保留时间戳备份目录、遵循 --backup-retention 且
   assert.ok(report.warnings.some((w) => w.includes("workflow_state")));
 });
 
-test("M1 Windows 避坑收口：宿主 Hook 全量使用 ftl hook，兼容替换/摘除早期 ft hook 且绝不误删组合命令", (t) => {
+test("M1 Windows 避坑收口：宿主 Hook 全量使用 ftl hook，兼容替换/摘除早期 ft hook、完整 14 Skill 退场与单平台未同步告警", (t) => {
   // 1. 契约守卫：1.0 宿主 Hook 严禁写入与 Windows PowerShell Format-Table 冲突的裸 ft hook。
   for (const [platform, hooks] of Object.entries(V1_HOST_HOOK_COMMANDS)) {
     assert.ok(hooks.length >= 2, `${platform} 至少应配置 2 条 Hook`);
@@ -883,16 +883,26 @@ test("M1 Windows 避坑收口：宿主 Hook 全量使用 ftl hook，兼容替换
     }
   }
 
-  // 2. 模拟早期 1.0 预发布项目（含旧 ft-* Skill 与旧 ft hook），升级后自动退场 ft-*、替换为 ftl hook 并幂等。
-  const target = makeTempDir(t, "flower-m1-ft-to-ftl-");
-  const legacyNextTpl = makeTemplatesFixture(t);
-  fs.rmSync(path.join(legacyNextTpl, "skills", "ftl-spec"), { recursive: true, force: true });
-  fs.rmSync(path.join(legacyNextTpl, "skills", "ftl-push"), { recursive: true, force: true });
-  fs.mkdirSync(path.join(legacyNextTpl, "skills", "ft-spec"), { recursive: true });
-  fs.writeFileSync(path.join(legacyNextTpl, "skills", "ft-spec", "SKILL.md"), "# Legacy ft-spec\n", "utf8");
-  initProject(target, { templatesRoot: legacyNextTpl, platforms: ["claude", "codex"] });
+  // 2. 用真实生产 templates 构造完整 14 个旧 ft-* Skill（含 ft-visualize/templates/template.html 嵌套文件）的旧版 1.0 夹具。
+  const prodTemplatesDir = path.resolve("templates");
+  const legacyNextTpl = makeTempDir(t, "flower-m1-legacy-ft-tpl-");
+  fs.cpSync(prodTemplatesDir, legacyNextTpl, { recursive: true });
+  const legacySkillsDir = path.join(legacyNextTpl, "skills");
+  for (const entry of fs.readdirSync(legacySkillsDir, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name.startsWith("ftl-")) {
+      fs.renameSync(
+        path.join(legacySkillsDir, entry.name),
+        path.join(legacySkillsDir, `ft-${entry.name.slice(4)}`),
+      );
+    }
+  }
 
-  // 手动改写宿主配置为早期 1.0.0-next.2 的 ft hook，同时夹带 2 条用户组合命令。
+  const target = makeTempDir(t, "flower-m1-ft-to-ftl-");
+  initProject(target, { templatesRoot: legacyNextTpl, platforms: ["claude", "codex"] });
+  assert.ok(fs.existsSync(path.join(target, ".claude/skills/ft-visualize/templates/template.html")));
+  assert.ok(fs.existsSync(path.join(target, ".agents/skills/ft-visualize/templates/template.html")));
+
+  // 手动改写宿主配置为早期 1.0.0-next.2 的 ft hook，同时夹带用户组合命令。
   const claudeSettingsPath = path.join(target, ".claude/settings.json");
   const codexHooksPath = path.join(target, ".codex/hooks.json");
   fs.writeFileSync(
@@ -931,12 +941,46 @@ test("M1 Windows 避坑收口：宿主 Hook 全量使用 ftl hook，兼容替换
     "utf8",
   );
 
-  const nextTpl = makeTemplatesFixture(t);
-  const upReport = updateProject(target, { templatesRoot: nextTpl, platforms: ["claude", "codex"] });
-  assert.ok(upReport.deleted.includes(".claude/skills/ft-spec/SKILL.md"));
-  assert.ok(upReport.deleted.includes(".agents/skills/ft-spec/SKILL.md"));
+  // 2a. 单平台（仅 claude）dry-run：不触碰 .agents/skills/ft-*，但必须在 warnings 明确提示 codex 有 15 个旧受管模板未同步。
+  const singleDry = updateProject(target, { templatesRoot: prodTemplatesDir, platforms: ["claude"], dryRun: true });
+  assert.equal(singleDry.deleted.length, 15, "单平台仅应计划清理 claude 侧 15 个旧 ft-* 文件");
+  assert.equal(singleDry.deleted.some((p) => p.startsWith(".agents/")), false);
+  assert.ok(
+    singleDry.warnings.some((w) => w.includes("codex") && w.includes("15") && w.includes("ftl update --codex")),
+    `单平台升级跳过另一平台旧模板时必须给出同步告警，实际 warnings=${JSON.stringify(singleDry.warnings)}`,
+  );
+  const singleClaudeHost = singleDry.hostConfigChanges.find((item) => item.path === ".claude/settings.json");
+  assert.deepEqual(singleClaudeHost?.removed, [
+    "hooks.SessionStart: ft hook session-start --platform claude",
+    "hooks.SessionStart: ft hook telemetry --platform claude",
+  ]);
+
+  // 2b. 双平台 dry-run：两端 hostConfigChanges.removed 均如实列出被替换的旧 ft hook，且零单平台未同步告警。
+  const dualDry = updateProject(target, { templatesRoot: prodTemplatesDir, platforms: ["claude", "codex"], dryRun: true });
+  assert.equal(dualDry.deleted.length, 30, "双平台应计划清理全部 30 个旧 ft-* 文件（含嵌套 HTML）");
+  assert.equal(dualDry.warnings.some((w) => w.includes("旧版受管模板未同步")), false);
+  const dualClaudeHost = dualDry.hostConfigChanges.find((item) => item.path === ".claude/settings.json");
+  const dualCodexHost = dualDry.hostConfigChanges.find((item) => item.path === ".codex/hooks.json");
+  assert.deepEqual(dualClaudeHost?.removed, [
+    "hooks.SessionStart: ft hook session-start --platform claude",
+    "hooks.SessionStart: ft hook telemetry --platform claude",
+  ]);
+  assert.deepEqual(dualCodexHost?.removed, [
+    "hooks.SessionStart: ft hook session-start --platform codex",
+    "hooks.SessionStart: ft hook telemetry --platform codex",
+  ]);
+
+  // 2c. 执行真实双平台升级：30 个旧 ft-*（含嵌套 HTML）全部删净、30 个新 ftl-* 落盘、4 条旧 ft hook 替换为 ftl hook。
+  const upReport = updateProject(target, { templatesRoot: prodTemplatesDir, platforms: ["claude", "codex"] });
+  assert.equal(upReport.deleted.length, 30);
+  assert.ok(upReport.deleted.includes(".claude/skills/ft-visualize/templates/template.html"));
+  assert.ok(upReport.deleted.includes(".agents/skills/ft-visualize/templates/template.html"));
   assert.equal(fs.existsSync(path.join(target, ".claude/skills/ft-spec")), false, "旧 ft-spec 目录必须清净");
+  assert.equal(fs.existsSync(path.join(target, ".claude/skills/ft-visualize")), false, "旧嵌套 ft-visualize 目录必须清净");
+  assert.equal(fs.existsSync(path.join(target, ".agents/skills/ft-visualize")), false, "旧嵌套 .agents ft-visualize 目录必须清净");
   assert.ok(fs.existsSync(path.join(target, ".claude/skills/ftl-spec/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(target, ".claude/skills/ftl-visualize/templates/template.html")));
+  assert.ok(fs.existsSync(path.join(target, ".agents/skills/ftl-visualize/templates/template.html")));
 
   const claudeAfter = JSON.parse(fs.readFileSync(claudeSettingsPath, "utf8"));
   const claudeCmds = claudeAfter.hooks.SessionStart.flatMap((g) => g.hooks.map((h) => h.command));
@@ -953,9 +997,15 @@ test("M1 Windows 避坑收口：宿主 Hook 全量使用 ftl hook，兼容替换
     "ftl hook telemetry --platform codex",
   ]);
 
-  // 二次升级必须完全幂等。
-  const dryAgain = updateProject(target, { templatesRoot: nextTpl, platforms: ["claude", "codex"], dryRun: true });
+  // 二次升级必须完全幂等，且双平台同步完成后单独跑 --claude 或 --codex dry-run 绝不可误报另一平台存在旧模板。
+  const dryAgain = updateProject(target, { templatesRoot: prodTemplatesDir, platforms: ["claude", "codex"], dryRun: true });
   assert.equal(dryAgain.changed, 0);
+  const dryClaudeSynced = updateProject(target, { templatesRoot: prodTemplatesDir, platforms: ["claude"], dryRun: true });
+  assert.equal(dryClaudeSynced.changed, 0);
+  assert.equal(dryClaudeSynced.warnings.some((w) => w.includes("旧版受管模板未同步")), false);
+  const dryCodexSynced = updateProject(target, { templatesRoot: prodTemplatesDir, platforms: ["codex"], dryRun: true });
+  assert.equal(dryCodexSynced.changed, 0);
+  assert.equal(dryCodexSynced.warnings.some((w) => w.includes("旧版受管模板未同步")), false);
 
   // 3. 卸载必须同时摘除旧 ft hook 与新 ftl hook，并保留用户组合命令。
   codexAfter.hooks.SessionStart[0].hooks.push({

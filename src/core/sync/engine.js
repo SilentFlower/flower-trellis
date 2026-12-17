@@ -1018,6 +1018,8 @@ export function updateProject(projectRoot, options = {}) {
   // 1.0 → 1.x 常规升级中，若上一版模板受管文件在新版已更名或移除（例如 Skill 改名），
   // 仅针对当前启用平台作用域按三方哈希安全退场，避免残留僵尸模板，同时绝不误删另一平台或用户魔改文件。
   if (!migration.isLegacy) {
+    let allPlatformFiles = null;
+    const skippedRetiredByPlatform = new Map();
     for (const [rel, expectedHex] of Object.entries(existingHashes)) {
       if (rendered.files.has(rel) || rel === ".trellis/config.yaml") continue;
       if (isSacredUserPath(rel) || isProtectedByExternalPlugin(rel, externalProtection)) continue;
@@ -1026,6 +1028,21 @@ export function updateProject(projectRoot, options = {}) {
         || (rel.startsWith(".agents/") && !rendered.platforms.includes("codex"))
       ) {
         nextHashes[rel] = expectedHex;
+        // 必须对照全平台最新模板集合判断另一平台文件是否真的已退役/改名，避免双平台已同步后单平台升级误报。
+        if (!allPlatformFiles) {
+          allPlatformFiles = renderV1Templates({
+            platforms: ["claude", "codex"],
+            templatesRoot: options.templatesRoot,
+          }).files;
+        }
+        if (!allPlatformFiles.has(rel)) {
+          const otherPlatform = rel.startsWith(".claude/") ? "claude" : "codex";
+          const otherAbs = resolveSafeProjectPath(realRoot, rel, { expectKind: "file" });
+          if (fs.existsSync(otherAbs)) {
+            if (!skippedRetiredByPlatform.has(otherPlatform)) skippedRetiredByPlatform.set(otherPlatform, []);
+            skippedRetiredByPlatform.get(otherPlatform).push(rel);
+          }
+        }
         continue;
       }
 
@@ -1043,6 +1060,12 @@ export function updateProject(projectRoot, options = {}) {
         kept.push(rel);
         nextHashes[rel] = expectedHex;
       }
+    }
+    // 共享工作流（.trellis/workflow.md / AGENTS.md）已切换新名，单平台升级仍守目录隔离边界，但主动告警引导同步另一平台。
+    for (const [otherPlatform, skippedFiles] of skippedRetiredByPlatform) {
+      warnings.push(
+        `检测到 ${otherPlatform} 平台仍有 ${skippedFiles.length} 个旧版受管模板未同步（例如 ${skippedFiles[0]}），而共享工作流已更新；如需同步请运行 \`ftl update --${otherPlatform}\` 或 \`ftl update\``,
+      );
     }
   }
 

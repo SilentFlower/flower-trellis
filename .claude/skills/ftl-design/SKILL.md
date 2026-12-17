@@ -59,7 +59,8 @@ description: "复杂或高风险单任务的写前技术方案与实现计划设
 对于高风险设计，把方案落盘到任务 `design.md`（或通过 `--context` 传入），按 `ftl-red-team` 异步协议发起写前只读红队并短窗等待（若处于 `ftl loop` 中可用 `ftl loop red-team --mode design` 绑定循环状态）：
 ```bash
 ftl red-team start --mode design --file .trellis/tasks/<task>/design.md --json "审查设计是否存在过度设计、多余抽象/新表、与现有代码契约不符或回滚/并发缺口"
-ftl red-team wait <jobId> --timeout 45 --json
+# 按设计复杂度自主设置 --timeout（如 60~120s；提前终结或遇异常会立即返回）
+ftl red-team wait <jobId> --timeout <sec> --json
 ```
 按 `ftl-red-team` 的**三分类分诊纪律**逐条核验红队意见：
 - ✅ 采纳真契约冲突、真数据/回滚漏口以及红队指出的 `[BLOAT]` 减法建议；

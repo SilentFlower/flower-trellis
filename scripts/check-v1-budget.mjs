@@ -36,7 +36,17 @@ const EXPECTED_SKILLS = [
 ];
 
 // 防止模板中手滑写回与 Windows PowerShell `Format-Table` 冲突的裸 `ft` 命令或已更名的旧 `ft-*` Skill 名称。
-const FORBIDDEN_TEMPLATE_FT_RE = /(?<![A-Za-z0-9_])ft(?: (?:init|update|uninstall|status|enable|disable|self-check|self-update|update-all|plugin|telemetry|channel|red-team|loop|mem|hook|task|spec|update-check|skill|-v|--version|-h|--help|<)|-(?:break-loop|channel|check|design|diff-brief|full-chain|loop|mem|prd|push|red-team|spec|update|visualize|\*))/g;
+const FORBIDDEN_TEMPLATE_FT_RE = /(?<![A-Za-z0-9_])ft(?:[ \t]+(?:init|update|uninstall|status|enable|disable|self-check|self-update|update-all|plugin|telemetry|channel|red-team|loop|mem|hook|task|spec|update-check|skill|trellis|help|-v|--version|-h|--help|-y|--yes|-f|--force|--dry-run|--claude|--codex|--target|--json|--install-hc|--no-install-hc|--no-update-check|<|\[init\])|-(?:break-loop|channel|check|design|diff-brief|full-chain|loop|mem|prd|push|red-team|spec|update|visualize|\*))/g;
+
+/**
+ * 扫描模板正文是否残留裸 `ft` CLI 命令或已更名的旧 `ft-*` Skill 名称。
+ *
+ * @param {string} text 待扫描文本
+ * @returns {string[]} 命中的违规片段列表
+ */
+export function scanForbiddenTemplateFt(text) {
+  return [...String(text || "").matchAll(FORBIDDEN_TEMPLATE_FT_RE)].map((m) => m[0]);
+}
 
 const OUTPUT_TEMPLATE_HINTS = {
   "bare-paragraph": "连续裸段落行会在终端/GFM 中折叠成一整段，请改用 `- **字段**：值` 列表项",
@@ -220,7 +230,7 @@ export function runV1BudgetCheck() {
     }
   }
   for (const [label, text] of textArtifacts) {
-    const matches = [...text.matchAll(FORBIDDEN_TEMPLATE_FT_RE)].map((m) => m[0]);
+    const matches = scanForbiddenTemplateFt(text);
     if (matches.length > 0) {
       errors.push(`模板含与 Windows PowerShell 冲突的裸 ft 命令或旧 ft-* 名称 (${label}): ${matches.slice(0, 5).join(", ")}`);
     }

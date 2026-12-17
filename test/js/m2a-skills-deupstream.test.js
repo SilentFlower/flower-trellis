@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { scanOutputTemplateMarkdown } from "../../scripts/check-v1-budget.mjs";
+import { scanForbiddenTemplateFt, scanOutputTemplateMarkdown } from "../../scripts/check-v1-budget.mjs";
 import { renderV1Templates } from "../../src/core/sync/templates.js";
 import {
   installCommonSkills,
@@ -279,6 +279,22 @@ test("M2a Codex #9/#10 与工作流/发布/文档一致性守卫", () => {
   assert.match(migrationDoc, /ftl update-all --root \/path\/to\/projects --yes/);
   const roadmap = fs.readFileSync(path.join(ROOT, "ROADMAP.md"), "utf8");
   assert.match(roadmap, /历史设计文档说明/);
+
+  // 模板防裸 ft 正反例校验与动态 wait --timeout / 工作流 3 条防走偏规则守卫。
+  assert.deepEqual(
+    scanForbiddenTemplateFt("ft help\nft trellis status\nft --claude\nft  update\nft-spec\nft-*"),
+    ["ft help", "ft trellis", "ft --claude", "ft  update", "ft-spec", "ft-*"],
+  );
+  assert.deepEqual(
+    scanForbiddenTemplateFt("left shift ftl update ftl-spec ft_project ft-rt-123\nft\nupdate"),
+    [],
+  );
+  assert.match(workflow, /动第一行代码前必须重新发一次 3~5 行对齐并等拍板/);
+  assert.match(workflow, /必须实际加载对应 Skill 执行，不得凭记忆口头手操替代/);
+  assert.match(workflow, /写后 Diff 闸口.*可独立触发/);
+  const ftRedTeam = fs.readFileSync(path.join(ROOT, "templates/skills/ftl-red-team/SKILL.md"), "utf8");
+  assert.match(ftRedTeam, /ftl red-team wait <jobId> --timeout <sec>/);
+  assert.match(ftDesign, /ftl red-team wait <jobId> --timeout <sec> --json/);
 });
 
 

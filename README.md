@@ -17,7 +17,7 @@
 - **100% MIT 净室与零环境包袱**：零 `@mindfoldhq/trellis`（零 AGPL）、零 `node-pty` 原生编译、零 `package.json postinstall`、核心运行零 Python 依赖，Node.js ≥ 20.17.0 即装即用。
 - **三尺度按需分层 + 动前 3~5 行轻护栏**：
   - **尺度一 · 日常改动**：改法唯一直接改；多方案或范围未对齐时，动代码前发 3~5 行人话意图预告，零文件仪式、无倒计时。
-  - **尺度二 · 单任务双红队门禁**：高风险改动（状态机/防重、迁移/索引、生产代码 >150 行、跨层协议）走写前设计红队（`ftl-design` + `ftl red-team --mode design`）与写后只读红队（`ftl red-team --mode diff` + 跨层实测）。
+  - **尺度二 · 单任务红队门禁（写前与写后按需解耦）**：高风险改动（状态机/防重、迁移/索引、跨层协议/迁移兼容或生产代码 >150 行）按需启用——方案存在架构/数据取舍时走写前设计红队（`ftl-design` + `ftl red-team --mode design`），方案明确时用 3~5 行意图预告替代；写完后可独立触发物理只读 Diff 红队（`ftl red-team --mode diff` + 跨层实测）。
   - **尺度三 · 整版本需求拆包与自动循环**：有原始需求文档时用 `ftl-prd` 逐字保真拆包 → `ftl loop` 显式 DAG 队列推进 + 脏基线隔离 + 精确本地 `commit-only`。
 - **物理只读跨端技术红队（`ftl red-team`）与持久终端通道（`ftl channel`）**：
   - 默认自动安装跨平台单二进制 `herdr-core (hc)`（Apache-2.0，支持 Linux / macOS / Windows ConPTY），后台零弹窗运行原版只读 Claude / Codex TUI，运行中随时 `ftl channel attach --last` 实时围观（`Ctrl+\` 退围观绝不杀后台）；

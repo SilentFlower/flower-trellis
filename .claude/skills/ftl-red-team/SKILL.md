@@ -23,10 +23,11 @@ ftl red-team start --mode diff "Audit current workspace changes"
 - 当前 `jobId`、所用异构/同构 Provider 与模式；
 - 若输出包含 `ftl channel attach <name> --observe`，一并贴给用户方便随时实时围观（`Ctrl+\` 退围观绝不杀后台）。
 
-### Step 2：分段 `wait` 观测与进度播报
+### Step 2：分段 `wait` 观测与进度播报（自主调整等待窗口）
 ```bash
-# 默认每 45s 返回一次进度心跳；若遇终结或触发主动介入提醒（卡住/阻塞屏/临近超时/工具过密）会立即提前返回
-ftl red-team wait <jobId> --timeout 45
+# 按改动规模与当前进度自主设置 --timeout <秒>（不传默认 45s；小改 30~45s、常规 60~90s、大 diff/复杂设计 90~120s，不超过宿主单次命令超时）
+# 无论窗口设多长，一旦红队提前终结或触发主动介入提醒（卡住/阻塞屏/临近超时/工具过密），都会立刻提前返回，不会空等
+ftl red-team wait <jobId> --timeout <sec>
 ```
 - 返回 `STATE=RUNNING`：用 **1 句话**向用户同步当前耗时、工具进度与红队最新思考，然后继续下一段 `wait`（如需看原版 TUI 屏幕可调用 `ftl red-team status <jobId> --screen`）；
 - 返回终态（`COMPLETED` / `FAILED`）：按退出码进入自愈或三分类分诊。

@@ -47,6 +47,7 @@ const LEGACY_V1_FT_HOOK_COMMANDS = Object.freeze([
   "ft hook session-start --platform codex",
   "ft hook telemetry --platform codex",
 ]);
+const LEGACY_V1_FT_HOOK_SET = new Set(LEGACY_V1_FT_HOOK_COMMANDS);
 
 /** 1.0 宿主 Hook 精确整命令白名单（避免误删用户拼接命令如 `ftl hook ... && custom` 或 `ft hook ... && custom`）。 */
 const V1_EXACT_HOOK_COMMANDS = new Set([
@@ -226,9 +227,10 @@ function cleanClaudeLegacyExtras(config, rule, matchedMcpServers, removed) {
  * @param {object} config 可变宿主 JSON 配置
  * @param {"claude"|"codex"} platform 平台名
  * @param {string[]} added 新增记录
+ * @param {string[]} [removed] 被替换的早期 `ft hook` 移除记录
  * @returns {void}
  */
-function ensureV1HostHooks(config, platform, added) {
+function ensureV1HostHooks(config, platform, added, removed = []) {
   const desiredHooks = V1_HOST_HOOK_COMMANDS[platform];
   if (!desiredHooks) return;
   if (!isPlainObject(config.hooks)) config.hooks = {};
@@ -240,7 +242,17 @@ function ensureV1HostHooks(config, platform, added) {
       cleanedGroups.push(group);
       continue;
     }
-    const filtered = group.hooks.filter((hook) => !isManagedV1HookEntry(hook));
+    const filtered = [];
+    for (const hook of group.hooks) {
+      if (isManagedV1HookEntry(hook)) {
+        // 仅将早期 1.0 预发布版被替换的 `ft hook` 记入 removed，保证 `--dry-run --json` 预览如实展示替换明细。
+        if (LEGACY_V1_FT_HOOK_SET.has(hook.command)) {
+          removed.push(`hooks.SessionStart: ${hook.command}`);
+        }
+        continue;
+      }
+      filtered.push(hook);
+    }
     if (filtered.length > 0 || filtered.length === group.hooks.length) {
       cleanedGroups.push({ ...group, hooks: filtered });
     }
@@ -515,7 +527,7 @@ export function planHostConfigSync(realRoot, options) {
       cleanJsonHooksObject(parsed, rules[rel], removed);
       if (platform === "claude") cleanClaudeLegacyExtras(parsed, rules[rel], matchedMcpServers, removed);
     }
-    if (platforms.includes(platform)) ensureV1HostHooks(parsed, platform, added);
+    if (platforms.includes(platform)) ensureV1HostHooks(parsed, platform, added, removed);
     const nextText = `${JSON.stringify(parsed, null, 2)}\n`;
     if (raw === null || nextText !== raw.replace(/\r\n/g, "\n")) {
       writes.push({ path: rel, content: nextText, removed, added });
