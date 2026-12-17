@@ -1,11 +1,11 @@
 ---
 name: ft-channel
-description: "通过基于 `herdr-core (hc)` 的 `ft channel` 编排 Claude Code / Codex 跨平台持久后台终端与多 Agent 协作（零 node-pty、只读围观 `--observe`、跨窗口 `read`/`send` 与一键 `setup` 安装）。触发：开频道、找 codex、找 claude、派给另一个模型、多 agent 协作、围观终端、channel。"
+description: "通过基于 `herdr-core (hc)` 的 `ft channel` 编排 Claude Code / Codex 跨平台持久后台终端与多 Agent 协作（只读围观 `--observe`、跨窗口 `read`/`send` 与一键 `setup` 安装）。触发：开频道、找 codex、找 claude、派给另一个模型、多 agent 协作、围观终端、channel。"
 ---
 
 # `ft-channel` — 基于 `herdr-core (hc)` 的持久终端与多 Agent 协作通道
 
-面向需要**双模型协作、后台持久运行原版交互 TUI、随时只读围观或跨窗口对话/干预**的场景。底层以 `herdr-core` (`hc`) 为全平台持久终端内核，零原生编译依赖。
+面向需要**双模型协作、后台持久运行原版交互 TUI、随时只读围观或跨窗口对话/干预**的场景。底层以 `herdr-core` (`hc`) 为跨平台持久终端内核。
 
 ## 常用工作流
 
