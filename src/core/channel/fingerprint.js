@@ -17,7 +17,7 @@ import {
   hasUsableGitMarker,
   parseGitmodules,
 } from "../../lib/workspace-packages.js";
-import { isWithinRoot } from "../sync/hash.js";
+import { canonicalRealpath, isWithinRoot } from "../sync/hash.js";
 
 function isRuntimePath(relPath) {
   return (
@@ -75,7 +75,7 @@ function collectGitRepoEntries({ repoCwd, repoGitRoot, keyPrefix, entries, visit
     } else if (stat?.isDirectory()) {
       // Git Submodule 或嵌套 Git 仓库在父仓 `git status` 中仅以目录项出现，必须深入采集其 HEAD 与内部脏文件哈希。
       if (hasUsableGitMarker(abs)) {
-        const subReal = fs.realpathSync(abs);
+        const subReal = canonicalRealpath(abs);
         const subHead = readGitHeadSha(subReal);
         entries[entryKey] = `${statusCode}:gitrepo:${subHead}`;
         if (!visitedGitRoots.has(subReal)) {
@@ -119,7 +119,7 @@ function collectExtraNestedGitRepos(realRoot, baseRoot, entries, visitedGitRoots
     const pkgAbs = path.resolve(realRoot, ...rel.split("/"));
     const pkgStat = fs.lstatSync(pkgAbs, { throwIfNoEntry: false });
     if (!pkgStat || pkgStat.isSymbolicLink() || !pkgStat.isDirectory()) continue;
-    const pkgReal = fs.realpathSync(pkgAbs);
+    const pkgReal = canonicalRealpath(pkgAbs);
     if (!isWithinRoot(realRoot, pkgReal) || visitedGitRoots.has(pkgReal)) continue;
     if (!hasUsableGitMarker(pkgReal)) continue;
 
@@ -138,12 +138,13 @@ function collectExtraNestedGitRepos(realRoot, baseRoot, entries, visitedGitRoots
 }
 
 /**
- * 抓取项目工作区只读核对指纹（含脏 Git Submodule、`.trellis/config.yaml` 声明子仓与非 Git 顶层多仓工作区）。
+ * 抓取项目工作区只读核对指纹（含主仓 HEAD、脏 Git Submodule、`.trellis/config.yaml` 声明子仓与非 Git 顶层多仓工作区）。
  *
- * @param {string} realRoot 项目根规范路径
- * @returns {{kind:"git"|"polyrepo"|"fs",entries:Record<string,string>}} 指纹对象
+ * @param {string} targetRoot 项目根目录路径
+ * @returns {{kind:"git"|"polyrepo"|"fs",head?:string,entries:Record<string,string>}} 指纹对象
  */
-export function captureWorkspaceFingerprint(realRoot) {
+export function captureWorkspaceFingerprint(targetRoot) {
+  const realRoot = canonicalRealpath(path.resolve(targetRoot));
   const gitTop = spawnSync("git", ["rev-parse", "--show-toplevel"], {
     cwd: realRoot,
     encoding: "utf8",
@@ -152,8 +153,9 @@ export function captureWorkspaceFingerprint(realRoot) {
   });
 
   if (gitTop.status === 0 && gitTop.stdout.trim()) {
-    // `git status --porcelain` 输出始终相对 Git 仓库根，子项目/monorepo 必须相对 gitRoot 解析真实路径。
-    const gitRoot = fs.realpathSync(gitTop.stdout.trim());
+    // `git status --porcelain` 输出始终相对 Git 仓库根，子项目/monorepo 必须相对规范 gitRoot 解析真实路径。
+    const gitRoot = canonicalRealpath(gitTop.stdout.trim());
+    const head = readGitHeadSha(gitRoot);
     const entries = {};
     const visitedGitRoots = new Set([gitRoot]);
 
@@ -167,7 +169,7 @@ export function captureWorkspaceFingerprint(realRoot) {
 
     collectExtraNestedGitRepos(realRoot, gitRoot, entries, visitedGitRoots, "  :");
 
-    return { kind: "git", entries };
+    return { kind: "git", head, entries };
   }
 
   // 顶层本身非 Git 仓（仓库清单 + 脚本聚合适配）：优先对内部独立子仓走 Git status + HEAD 轻量采集，
@@ -185,7 +187,7 @@ export function captureWorkspaceFingerprint(realRoot) {
       if (entry.isSymbolicLink()) {
         entries[rel] = `symlink:${fs.readlinkSync(abs)}`;
       } else if (entry.isDirectory()) {
-        const dirReal = fs.realpathSync(abs);
+        const dirReal = canonicalRealpath(abs);
         if (visitedGitRoots.has(dirReal)) continue;
         walk(abs, rel);
       } else if (entry.isFile()) {
@@ -198,15 +200,18 @@ export function captureWorkspaceFingerprint(realRoot) {
 }
 
 /**
- * 对比轮次前后工作区指纹，返回发生漂移的文件相对路径列表。
+ * 对比轮次前后工作区指纹，返回发生漂移的文件相对路径列表（含主仓 HEAD 变化 `.git/HEAD`）。
  *
- * @param {{entries:Record<string,string>}} before 轮次前指纹
- * @param {{entries:Record<string,string>}} after 轮次后指纹
+ * @param {{head?:string,entries:Record<string,string>}} before 轮次前指纹
+ * @param {{head?:string,entries:Record<string,string>}} after 轮次后指纹
  * @returns {string[]} 漂移路径列表
  */
 export function diffWorkspaceFingerprints(before, after) {
   const keys = new Set([...Object.keys(before.entries || {}), ...Object.keys(after.entries || {})]);
   const drifted = [];
+  if (typeof before.head === "string" && typeof after.head === "string" && before.head !== after.head) {
+    drifted.push(".git/HEAD");
+  }
   for (const key of keys) {
     if (before.entries?.[key] !== after.entries?.[key]) drifted.push(key);
   }

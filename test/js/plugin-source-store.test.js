@@ -81,7 +81,9 @@ test("用户 source store 支持禁用内置来源、恢复默认与自定义来
     builtin: false,
   });
   assert.equal(JSON.parse(fs.readFileSync(configFile, "utf8")).schemaVersion, 3);
-  assert.equal(fs.statSync(configFile).mode & 0o777, 0o600);
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(configFile).mode & 0o777, 0o600);
+  }
 });
 
 test("用户 source store 兼容读取 v1 GitLab 配置并在写入时迁移到 v3", (t) => {

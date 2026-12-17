@@ -14,10 +14,13 @@ import path from "node:path";
 import { LEGACY_SKILL_GARDEN_PLUGIN_ID } from "../../constants.js";
 import {
   captureConfigPreserveSnapshot,
+  listTopLevelKeys,
   restoreConfigPreserveSnapshot,
   V1_PRESERVED_TOP_LEVEL_KEYS,
 } from "../../lib/config-preserver.js";
+import { copyPath } from "../../lib/fs-utils.js";
 import { planLegacyManifestMigration } from "../../lib/manifest.js";
+import { describeInstalledCommonSkillSync } from "../../lib/skill-catalog.js";
 import {
   normalizeUpdateBackupRetention,
   pruneUpdateBackups,
@@ -29,6 +32,7 @@ import {
   extendUpdateSnapshot,
   restoreUpdateSnapshot,
 } from "../../lib/update-transaction.js";
+import { classifyVersionRelation } from "../../lib/version-compare.js";
 import { flowerVersion } from "../../lib/versions.js";
 import {
   detectWorkspacePackages,
@@ -262,6 +266,87 @@ function detectCommonVerticalSkills(realRoot, baseline) {
     skills: [...found].sort((a, b) => a.localeCompare(b)),
     protectedPrefixes,
   };
+}
+
+function listSourceFilesRecursively(sourceRoot, relBase = "") {
+  const out = [];
+  if (!fs.existsSync(sourceRoot)) return out;
+  for (const entry of fs.readdirSync(sourceRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.name === "__pycache__" || entry.name === ".DS_Store") continue;
+    const abs = path.join(sourceRoot, entry.name);
+    const stat = fs.lstatSync(abs);
+    if (stat.isSymbolicLink()) continue;
+    const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+    if (stat.isDirectory()) out.push(...listSourceFilesRecursively(abs, rel));
+    else if (stat.isFile() && !entry.name.endsWith(".pyc")) out.push({ rel, abs });
+  }
+  return out;
+}
+
+function belongsToEnabledPlatform(relPath, enabledPlatforms) {
+  if (relPath.startsWith(".claude/")) return enabledPlatforms.includes("claude");
+  if (relPath.startsWith(".agents/") || relPath.startsWith(".codex/")) return enabledPlatforms.includes("codex");
+  return true;
+}
+
+function formatBackupTimestamp(now = new Date()) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+}
+
+function allocateBackupDirRel(realRoot) {
+  const now = new Date();
+  for (let offsetSec = 0; offsetSec < 60; offsetSec += 1) {
+    const candidate = `.trellis/.backup-${formatBackupTimestamp(new Date(now.getTime() + offsetSec * 1000))}`;
+    if (!fs.existsSync(path.join(realRoot, ...candidate.split("/")))) {
+      return candidate;
+    }
+  }
+  return `.trellis/.backup-${formatBackupTimestamp(new Date(now.getTime() + 60_000))}`;
+}
+
+/**
+ * 规划 0.6 旧名内置垂直工具（如 `aliyun-dms-query` → `aliyun-ops`）的事务内迁移计划。
+ *
+ * 严格遵守单平台过滤、`--dry-run` 预览可见与 `resolveArchiveDestination` 重名防丢归档，
+ * 绝不越界触碰未选定平台，也绝不覆盖用户已经自定义过的目标目录或已有归档副本。
+ *
+ * @param {string} realRoot 项目根规范路径
+ * @param {string[]} enabledPlatforms 当前启用平台
+ * @param {Set<string>} reservedArchivePaths 本轮已预留归档目标
+ * @returns {{writes:Array<{path:string,content:Buffer}>,archives:Array<{from:string,to:string,content:Buffer,removeSource:boolean}>,oldDirs:string[]}} 迁名计划
+ */
+function planLegacyCommonSkillRenames(realRoot, enabledPlatforms, reservedArchivePaths) {
+  const writes = [];
+  const archives = [];
+  const oldDirs = [];
+  const { refreshes, removedTargets } = describeInstalledCommonSkillSync(realRoot);
+
+  for (const item of refreshes) {
+    if (!belongsToEnabledPlatform(item.target, enabledPlatforms)) continue;
+    const dstAbs = resolveSafeProjectPath(realRoot, item.target, { expectKind: "directory" });
+    if (fs.existsSync(dstAbs)) continue;
+    for (const srcFile of listSourceFilesRecursively(item.source)) {
+      const targetRel = `${item.target}/${srcFile.rel}`;
+      assertSafeRelativePath(targetRel, "旧垂直技能迁移目标");
+      writes.push({ path: targetRel, content: fs.readFileSync(srcFile.abs) });
+    }
+  }
+
+  for (const oldRel of new Set(removedTargets)) {
+    if (!belongsToEnabledPlatform(oldRel, enabledPlatforms)) continue;
+    const oldAbs = resolveSafeProjectPath(realRoot, oldRel, { expectKind: "directory" });
+    const stat = fs.lstatSync(oldAbs, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    oldDirs.push(oldRel);
+    for (const fileRel of listFilesRecursivelyStrict(realRoot, oldRel)) {
+      const buf = fs.readFileSync(path.join(realRoot, ...fileRel.split("/")));
+      const archiveTo = resolveArchiveDestination(realRoot, fileRel, buf, reservedArchivePaths);
+      archives.push({ from: fileRel, to: archiveTo, content: buf, removeSource: true });
+    }
+  }
+
+  return { writes, archives, oldDirs };
 }
 
 /**
@@ -961,13 +1046,33 @@ export function updateProject(projectRoot, options = {}) {
     }
   }
 
-  // 捕获 .trellis/config.yaml 用户保留配置段（1.0 白名单）。
+  // 事务内规划旧名内置垂直工具迁移（如 aliyun-dms-query → aliyun-ops）：严守单平台范围、dry-run 预览与防重名归档。
+  const commonRenamePlan = planLegacyCommonSkillRenames(realRoot, rendered.platforms, reservedArchivePaths);
+  for (const w of commonRenamePlan.writes) {
+    fileWrites.push(w);
+    addedOrUpdated.push(w.path);
+  }
+  for (const a of commonRenamePlan.archives) {
+    archives.push(a);
+  }
+
+  // 捕获 .trellis/config.yaml 用户保留配置段（1.0 白名单）；若旧配置含白名单外顶层字段，先无损归档原文件再重写。
   const configSnapshot = captureConfigPreserveSnapshot(realRoot, { keys: V1_PRESERVED_TOP_LEVEL_KEYS });
   const configAbs = resolveSafeProjectPath(realRoot, ".trellis/config.yaml", { expectKind: "file" });
   let shouldWriteConfig = false;
   if (!fs.existsSync(configAbs) || migration.isLegacy) {
     shouldWriteConfig = true;
     addedOrUpdated.push(".trellis/config.yaml");
+    if (migration.isLegacy && fs.existsSync(configAbs)) {
+      const rawConfigBuf = fs.readFileSync(configAbs);
+      const droppedKeys = listTopLevelKeys(rawConfigBuf.toString("utf8"))
+        .filter((k) => !V1_PRESERVED_TOP_LEVEL_KEYS.includes(k));
+      if (droppedKeys.length > 0) {
+        const archiveTo = resolveArchiveDestination(realRoot, ".trellis/config.yaml", rawConfigBuf, reservedArchivePaths);
+        archives.push({ from: ".trellis/config.yaml", to: archiveTo, content: rawConfigBuf, removeSource: false });
+        warnings.push(`.trellis/config.yaml 含白名单外顶层配置（${droppedKeys.join(", ")}），原配置已归档至 ${archiveTo}`);
+      }
+    }
   }
 
   for (const hw of hostPlan.writes) {
@@ -990,11 +1095,29 @@ export function updateProject(projectRoot, options = {}) {
     pluginHints.delete(id);
   }
 
-  // 计算结果对象（--dry-run 与真实执行统一口径）。
+  // 计算结果对象（--dry-run 与真实执行统一口径，含 `.trellis/.version` 真实版本变化）。
   const nextVersion = targetV1Version();
+  const versionPathAbs = resolveSafeProjectPath(realRoot, ".trellis/.version", { expectKind: "file" });
+  const previousVersion = fs.existsSync(versionPathAbs)
+    ? fs.readFileSync(versionPathAbs, "utf8").trim() || null
+    : null;
+  const versionRelation = classifyVersionRelation(previousVersion, nextVersion);
+  const versionChanged = previousVersion !== nextVersion;
+  if (versionChanged && !addedOrUpdated.includes(".trellis/.version")) {
+    addedOrUpdated.push(".trellis/.version");
+  }
+  if (!migration.isLegacy && versionRelation === "ahead") {
+    warnings.push(`当前项目版本（${previousVersion}）高于本机 CLI（${nextVersion}），继续写入将把项目版本改为 ${nextVersion}，建议先运行 \`ft self-update\` 升级本机 CLI`);
+  } else if (!migration.isLegacy && versionRelation === "cross_channel") {
+    warnings.push(`当前项目版本（${previousVersion}）与本机 CLI（${nextVersion}）处于不同预发布通道`);
+  }
+
+  let savedBackupDir = null;
   const buildReport = (status) => ({
     status,
     version: nextVersion,
+    previousVersion,
+    versionRelation,
     migratedFrom: migration.isLegacy ? migration.fromVersion : null,
     platforms: rendered.platforms,
     addedOrUpdated: [...new Set(addedOrUpdated)].sort((a, b) => a.localeCompare(b)),
@@ -1010,10 +1133,12 @@ export function updateProject(projectRoot, options = {}) {
     keptExternalPlugins: retirementPlan.keptExternalPlugins,
     transferredCommonSkills: commonVertical.skills,
     pluginHints: [...pluginHints].sort((a, b) => a.localeCompare(b)),
+    backupDir: savedBackupDir,
     warnings,
     changed: fileWrites.length + hostPlan.writes.length + deletes.length + archives.length
       + (shouldWriteConfig ? 1 : 0) + retirementPlan.retiredPlugins.length
-      + (legacyWorkspacePlan.removeEmptyDir ? 1 : 0),
+      + (legacyWorkspacePlan.removeEmptyDir ? 1 : 0)
+      + (versionChanged ? 1 : 0),
   });
 
   if (dryRun) {
@@ -1032,6 +1157,7 @@ export function updateProject(projectRoot, options = {}) {
       ...fileWrites.map((item) => item.path),
       ...hostPlan.writes.map((item) => item.path),
       ...legacyManifestWrites.map((item) => item.path),
+      ...commonRenamePlan.oldDirs,
       ...(fs.existsSync(path.join(realRoot, ".trellis", ".backup-flower")) ? [".trellis/.backup-flower"] : []),
       ...(legacyWorkspacePlan.includeWorkspaceScope ? [".trellis/workspace"] : []),
       ...(archives.length > 0 ? [LEGACY_PRESERVED_ROOT] : []),
@@ -1066,6 +1192,10 @@ export function updateProject(projectRoot, options = {}) {
       ...archives.filter((item) => item.removeSource).map((item) => item.from),
     ];
     pruneEmptyManagedDirectories(realRoot, removedForPrune);
+    for (const oldDirRel of commonRenamePlan.oldDirs) {
+      const oldDirAbs = resolveSafeProjectPath(realRoot, oldDirRel, { expectKind: "directory" });
+      if (fs.existsSync(oldDirAbs)) removeEmptyDirectoryTree(oldDirAbs);
+    }
     // 若 .trellis/.backup-flower 或旧 .trellis/workspace 已全部归档清空，移除空目录树。
     const backupFlowerAbs = path.join(realRoot, ".trellis", ".backup-flower");
     if (fs.existsSync(backupFlowerAbs)) {
@@ -1121,11 +1251,18 @@ export function updateProject(projectRoot, options = {}) {
       if (retirementPlan.nextState) store.writeState(retirementPlan.nextState);
     }
 
-    // Step 4d: 落盘新基线哈希与 1.0 版本号。
+    // Step 4d: 落盘新基线哈希与 1.0 版本号；0.5/0.6 → 1.0 重大迁移在提交前落盘可手工拷回的时间戳整仓备份。
     onStep?.("before-finalize", { version: nextVersion });
     writeTemplateHashes(realRoot, nextHashes);
     const versionAbs = resolveSafeProjectPath(realRoot, ".trellis/.version", { ensureParents: true, expectKind: "file" });
     atomicWriteFile(versionAbs, `${nextVersion}\n`, 0o644);
+
+    if (migration.isLegacy && fs.existsSync(snapshot.dataRoot)) {
+      const backupRel = allocateBackupDirRel(realRoot);
+      const backupDestAbs = resolveSafeProjectPath(realRoot, backupRel, { ensureParents: true, expectKind: "directory" });
+      copyPath(snapshot.dataRoot, backupDestAbs);
+      savedBackupDir = backupRel;
+    }
 
     disposeUpdateSnapshot(snapshot);
   } catch (error) {

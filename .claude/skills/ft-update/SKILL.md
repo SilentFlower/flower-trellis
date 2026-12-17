@@ -20,7 +20,7 @@ description: "手动检查和执行单项目或父目录下多个项目的 flowe
   ```
 - 按返回状态处置：
   - `update_available`：展示当前版本、推荐版本、release notes 摘要与推荐命令；
-  - `project_out_of_sync`：展示本机 CLI 与项目版本差异（或项目版本高于本机 CLI）及同步命令；
+  - `project_out_of_sync`：展示本机 CLI 与项目版本差异及推荐同步命令；若项目版本**高于**本机 CLI（`ahead`），`ft self-update --project-only` 会被拒绝降级，应先升级本机 CLI；若为跨预发布通道（`cross_channel`），须经用户显式确认后再切换；
   - `up_to_date`：说明版本记录一致（不代表受管文件未被本地修改）；
   - `project_unknown`：说明项目版本证据缺失，先核对 `.trellis/.version` 与 `.flower/plugin-lock.json`（若为未初始化分支/worktree 按需 `ft init`），**绝不用本机 CLI 版本替代项目安装证据**；
   - `disabled` / `offline` / `skipped`：如实说明原因，**严禁直接修改 `.flower/update-check.tmp` 或用 `ft update-check reset` 伪造可执行状态**。
@@ -29,10 +29,14 @@ description: "手动检查和执行单项目或父目录下多个项目的 flowe
 - **区分意图**：用户仅询问、查看或对比版本时，只展示检查结果并等待确认；用户明确要求执行升级时，该授权覆盖指定范围内的安全升级，不对每个项目重复追问 `safety.reasons`。
 - **透明预览与交集核对**（尤其是 `dirty_worktree`、`active_task`、`not_git_repo` 或 `update-all` 跳过的项目）：
   ```bash
+  # 常规 ft update 预演
   ft update --dry-run --json --target <target>
+
+  # 计划执行 ft self-update / ft update-all 时，必须带 --force 对齐其真实覆写/归档集合
+  ft update --force --dry-run --json --target <target>
   ```
   读取三栏计划（新增/更新、自动清理、保留/归档），并与目标仓库当前 `git status --porcelain` 及活动任务路径求交集：
-  - **无路径交集**：说明不会覆盖当前未提交业务改动或任务文件，可执行 `ft update --target <target>` 或 `ft self-update --target <target> --yes`（如只需追平项目版本加 `--project-only`）；
+  - **无路径交集**：说明不会覆盖当前未提交业务改动或任务文件，可执行与预演模式一致的 `ft update --target <target>` 或 `ft self-update --target <target> --yes`（如只需追平项目版本且项目未领先本机 CLI 时可加 `--project-only`）；
   - **存在真实路径交集、预演失败或归属不明**：仅停下该受影响项目，向用户列明具体冲突路径（虽 `--force` 仍会将魔改受管文件归档至 `.trellis/.legacy-preserved/`，仍严禁在未确认前直接覆盖工作区正在改的文件），其余无冲突独立项目可继续。
 
 ### 3. 执行升级与升级后本地提交

@@ -11,7 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readConfiguredPackages } from "../../lib/config-preserver.js";
-import { assertOrdinaryProjectRoot, isWithinRoot } from "../sync/hash.js";
+import { assertOrdinaryProjectRoot, canonicalRealpath, isWithinRoot } from "../sync/hash.js";
 
 /** 默认单文件体积预算（行 / 字节）。 */
 export const DEFAULT_SPEC_LINT_BUDGET = Object.freeze({
@@ -78,7 +78,7 @@ function buildPackageContext(realRoot) {
       continue;
     }
     if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
-    const realPkg = fs.realpathSync(abs);
+    const realPkg = canonicalRealpath(abs);
     if (!isWithinRoot(realRoot, realPkg) || realPkg === realRoot) continue;
     rootMap.set(pkg.name, realPkg);
   }
@@ -109,7 +109,7 @@ function resolveSpecPackageContext(realRoot, specRel, packageContext) {
   const fallbackAbs = path.join(realRoot, firstSeg);
   const stat = fs.lstatSync(fallbackAbs, { throwIfNoEntry: false });
   if (stat && !stat.isSymbolicLink() && stat.isDirectory()) {
-    const realFallback = fs.realpathSync(fallbackAbs);
+    const realFallback = canonicalRealpath(fallbackAbs);
     if (isWithinRoot(realRoot, realFallback) && realFallback !== realRoot) {
       return { extraRoots: [realFallback], missingPackage: null };
     }

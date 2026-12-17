@@ -16,7 +16,14 @@ import {
   stopLoop,
 } from "../../src/core/loop/index.js";
 import { runSessionStartHook } from "../../src/core/runtime/hook.js";
-import { completeTask, createTask } from "../../src/core/runtime/task.js";
+import {
+  archiveTask,
+  clearCurrentTask,
+  completeTask,
+  createTask,
+  switchTask,
+} from "../../src/core/runtime/task.js";
+import { canonicalRealpath } from "../../src/core/sync/hash.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const CLI = path.join(ROOT, "bin", "flower-trellis.js");
@@ -24,7 +31,7 @@ const CLI = path.join(ROOT, "bin", "flower-trellis.js");
 function makeTempGitRepo(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const realDir = fs.realpathSync(dir);
+  const realDir = canonicalRealpath(dir);
   const git = (args) => {
     const res = spawnSync("git", args, { cwd: realDir, encoding: "utf8" });
     assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
@@ -321,10 +328,10 @@ test("M2b Round 1 红队 10 项 P1 回归：--files 目录拦截、部分提交�
     () => commitLoopTask(repo, { files: ["src"], message: "feat: bad dir" }),
     /不允许传入目录/,
   );
-  // Round2 P1-1：--files 通配符经 --literal-pathspecs 禁止展开，绝不把 src/wip.js 带进提交
+  // Round2 P1-1 & Codex #5：--files 通配符先被自有改动集合白名单拦截，绝不触碰 Git 或带进 src/wip.js
   assert.throws(
     () => commitLoopTask(repo, { files: ["src/*.js"], message: "feat: bad glob" }),
-    /git commit 失败/,
+    /不属于当前任务自有改动范围/,
   );
   assert.match(git(["status", "--porcelain"]), /^M  src\/wip\.js$/m, "通配符失败后受保护文件必须原样保持暂存");
 
@@ -391,7 +398,7 @@ test("M2b Round 1 红队 10 项 P1 回归：--files 目录拦截、部分提交�
   // 5. P1-4：Monorepo 子目录（--target apps/web）绝不把兄弟目录 apps/api 纳入自动提交
   const monoDir = fs.mkdtempSync(path.join(os.tmpdir(), "flower-m2b-mono-"));
   t.after(() => fs.rmSync(monoDir, { recursive: true, force: true }));
-  const monoReal = fs.realpathSync(monoDir);
+  const monoReal = canonicalRealpath(monoDir);
   const mgit = (args) => assert.equal(spawnSync("git", args, { cwd: monoReal, encoding: "utf8" }).status, 0);
   mgit(["init"]);
   mgit(["config", "user.email", "m@e.com"]);
@@ -429,7 +436,7 @@ test("M2b Round 1 红队 10 项 P1 回归：--files 目录拦截、部分提交�
   assert.notEqual(missingNumCli.status, 0);
   assert.match(missingNumCli.stderr, /缺少必填值/);
 
-  // 7. P1-10 & Round2 P1-10：部分提交后 state.json 落盘失败，再次 next 自愈推进并将遗留文件晋升保护
+  // 7. P1-10 & Round2 P1-10 & Codex #6：真实 commitLoopTask 在 git commit 后 state 落盘前崩溃，再次 next 验证 pendingCommit 证据后自愈推进并晋升遗留文件
   const tHeal1 = createTask(webRoot, { slug: "heal-1", title: "Heal 1" });
   const tHeal2 = createTask(webRoot, { slug: "heal-2", title: "Heal 2" });
   stopLoop(webRoot, { reset: true });
@@ -437,11 +444,18 @@ test("M2b Round 1 红队 10 项 P1 回归：--files 目录拦截、部分提交�
   nextLoopTask(webRoot);
   fs.writeFileSync(path.join(webRoot, "healed.js"), "export const h = 1;\n", "utf8");
   fs.writeFileSync(path.join(webRoot, "healed-leftover.js"), "export const lo = 1;\n", "utf8");
-  mgit(["add", "apps/web/healed.js"]);
-  mgit(["commit", "-m", "feat(web): healed partial"]);
-  completeTask(webRoot, { id: tHeal1.id });
+  assert.throws(
+    () => commitLoopTask(webRoot, {
+      files: ["healed.js"],
+      message: "feat(web): healed partial",
+      onAfterGitCommit() {
+        throw new Error("simulated crash before loop state flush");
+      },
+    }),
+    /simulated crash before loop state flush/,
+  );
   const healedNext = nextLoopTask(webRoot);
-  assert.equal(healedNext.task.id, tHeal2.id, "部分提交已落盘但 state 未更新时，next 必须自愈并推进至下一任务");
+  assert.equal(healedNext.task.id, tHeal2.id, "真实 git commit 落盘但 state 未更新时，next 必须验证 pendingCommit 后自愈并推进至下一任务");
   assert.ok(
     getLoopStatus(webRoot).protectedPaths.includes("apps/web/healed-leftover.js"),
     "自愈推进时必须把部分提交遗留文件晋升入保护基线",
@@ -472,3 +486,86 @@ test("M2b Round 1 红队 10 项 P1 回归：--files 目录拦截、部分提交�
   });
   assert.equal(receivedOpen, true, "runLoopRedTeam 必须将 open 选项透传给 runRedTeam");
 });
+
+test("M2b Codex #5/#6 回归：--files 严禁脱离自有审查集合、活跃循环锁定手工任务变更且外部伪造提交不触发自愈", async (t) => {
+  const { repo, git } = makeTempGitRepo(t, "flower-m2b-c56-");
+  const t1 = createTask(repo, { slug: "c5-first", title: "First" });
+  const t2 = createTask(repo, { slug: "c5-second", title: "Second" });
+  fs.writeFileSync(path.join(repo, t1.path, "prd.md"), "# First\n", "utf8");
+  fs.writeFileSync(path.join(repo, t2.path, "prd.md"), "# Second\n", "utf8");
+  git(["add", "."]);
+  git(["commit", "-m", "chore: seed tasks"]);
+
+  // 1. start → 修改无关文件（落在 start 与 next 之间）→ next → 写任务文件 → diff PASS
+  startLoop(repo, {
+    tasks: [t1.id, t2.id],
+    dependsOn: [`${t2.id}:${t1.id}`],
+    requireRedTeam: true,
+  });
+  fs.writeFileSync(path.join(repo, "unrelated-before-next.txt"), "drift\n", "utf8");
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "task1.js"), "export const t1 = 1;\n", "utf8");
+  await runLoopRedTeam(repo, {
+    mode: "diff",
+    runRedTeamImpl: async () => ({ exitCode: 0, verdict: "PASS", sessionId: "s-c5", output: "VERDICT: PASS" }),
+  });
+
+  // Codex #5a：--files 严禁夹带其他队列任务目录文件或不在本任务自有改动集合中的文件。
+  fs.writeFileSync(path.join(repo, t2.path, "prd.md"), "# Second edited\n", "utf8");
+  assert.throws(
+    () => commitLoopTask(repo, { files: ["task1.js", `${t2.path}/prd.md`], message: "feat: smuggle t2 prd" }),
+    /禁止通过 --files 提交队列任务元数据文件|不属于当前任务自有改动范围/,
+  );
+  git(["checkout", "--", `${t2.path}/prd.md`]);
+
+  // Codex #5b：新增未审查文件在 diff PASS 后试图通过 --files 夹带，同样因指纹失效或范围外被拦下。
+  fs.writeFileSync(path.join(repo, "unreviewed.js"), "export const bad = 1;\n", "utf8");
+  assert.throws(
+    () => commitLoopTask(repo, { files: ["task1.js", "unreviewed.js"], message: "feat: smuggle unreviewed" }),
+    /发生变动|不属于当前任务自有改动范围/,
+  );
+  fs.rmSync(path.join(repo, "unreviewed.js"), { force: true });
+
+  // Codex #5c：传入在 start→next 之间产生的无关文件或不在自有集合中的既有已跟踪文件（README.md），均在 Git 写盘前被拒绝。
+  assert.throws(
+    () => commitLoopTask(repo, { files: ["task1.js", "unrelated-before-next.txt"], message: "feat: smuggle pre-next file" }),
+    /不属于当前任务自有改动范围/,
+  );
+  assert.throws(
+    () => commitLoopTask(repo, { files: ["README.md"], message: "feat: commit unrelated tracked file" }),
+    /不属于当前任务自有改动范围/,
+  );
+
+  // Codex #6a：循环运行期间手工 switch / clear / complete / archive 受管任务全部被 CLI/runtime 阻断。
+  assert.throws(() => completeTask(repo, { id: t1.id }), /运行中的 ft loop/);
+  assert.throws(() => switchTask(repo, t2.id), /运行中的 ft loop/);
+  assert.throws(() => clearCurrentTask(repo), /运行中的 ft loop/);
+  assert.throws(() => archiveTask(repo, { id: t1.id }), /运行中的 ft loop/);
+
+  // Codex #6b：外部手工篡改 task.json 为 completed 并做一笔无关 git commit，绝不能触发自愈推进并放行下游 t2。
+  const t1JsonPath = path.join(repo, t1.path, "task.json");
+  const originalT1Json = fs.readFileSync(t1JsonPath, "utf8");
+  const forged = JSON.parse(originalT1Json);
+  forged.status = "completed";
+  fs.writeFileSync(t1JsonPath, `${JSON.stringify(forged, null, 2)}\n`, "utf8");
+  fs.writeFileSync(path.join(repo, "forged-unrelated.txt"), "forged\n", "utf8");
+  git(["add", "forged-unrelated.txt"]);
+  git(["commit", "-m", "chore: external unrelated commit"]);
+
+  const stillOnT1 = nextLoopTask(repo);
+  assert.equal(stillOnT1.task.id, t1.id, "缺少 pendingCommit 证据的外部提交绝不能伪造推进循环与放行下游");
+  assert.equal(stillOnT1.resumed, true);
+  assert.equal(getLoopStatus(repo).tasks.find((x) => x.id === t1.id)?.status, "in_progress");
+
+  // 恢复 task.json 并允许在 ownedFiles 内部精确收缩提交 task1.js。
+  fs.writeFileSync(t1JsonPath, originalT1Json, "utf8");
+  await runLoopRedTeam(repo, {
+    mode: "diff",
+    runRedTeamImpl: async () => ({ exitCode: 0, verdict: "PASS", sessionId: "s-c5-2", output: "VERDICT: PASS" }),
+  });
+  const okCommit = commitLoopTask(repo, { files: ["task1.js"], message: "feat(t1): exact owned commit" });
+  assert.deepEqual(okCommit.committedFiles.sort(), [`${t1.path}/task.json`, "task1.js"]);
+  assert.deepEqual(okCommit.promotedLeftovers, []);
+  assert.equal(fs.existsSync(path.join(repo, "unrelated-before-next.txt")), true);
+});
+

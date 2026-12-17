@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readConfiguredPackages } from "../../lib/config-preserver.js";
-import { assertOrdinaryProjectRoot, isWithinRoot } from "../sync/hash.js";
+import { assertOrdinaryProjectRoot, canonicalRealpath, isWithinRoot } from "../sync/hash.js";
 
 /** 默认与安全上限常量。 */
 export const DEFAULT_SPEC_FIND_LIMIT = 3;
@@ -504,7 +504,7 @@ function safeReadUtf8(absPath) {
 function collectIndexDescriptions(specRootAbs, specFiles) {
   const descriptions = new Map();
   const directoryIndexes = new Set();
-  const specRootReal = fs.realpathSync(specRootAbs);
+  const specRootReal = canonicalRealpath(specRootAbs);
 
   for (const file of specFiles) {
     if (!file.isIndex) continue;
@@ -532,8 +532,8 @@ function collectIndexDescriptions(specRootAbs, specFiles) {
         const resolved = path.resolve(path.dirname(file.abs), decodedHref);
         const stat = fs.lstatSync(resolved, { throwIfNoEntry: false });
         if (!stat || stat.isSymbolicLink() || !stat.isFile()) continue;
-        const targetReal = fs.realpathSync(resolved);
-        if (!isWithinRoot(specRootReal, targetReal) || targetReal === fs.realpathSync(file.abs)) continue;
+        const targetReal = canonicalRealpath(resolved);
+        if (!isWithinRoot(specRootReal, targetReal) || targetReal === canonicalRealpath(file.abs)) continue;
 
         const targetSpecRel = path.relative(specRootReal, targetReal).replace(/\\/g, "/");
         directoryIndexes.add(file.specRel);
@@ -608,7 +608,7 @@ function buildPackageRelPathMap(realRoot) {
       continue;
     }
     if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
-    const realPkg = fs.realpathSync(abs);
+    const realPkg = canonicalRealpath(abs);
     if (!isWithinRoot(realRoot, realPkg) || realPkg === realRoot) continue;
     map.set(pkg.name, path.relative(realRoot, realPkg).replaceAll("\\", "/"));
   }
@@ -626,7 +626,7 @@ function resolveSpecPackageRelPrefix(realRoot, specRel, packageRelPathMap) {
   const fallbackAbs = path.join(realRoot, firstSeg);
   const stat = fs.lstatSync(fallbackAbs, { throwIfNoEntry: false });
   if (stat && !stat.isSymbolicLink() && stat.isDirectory()) {
-    const realFallback = fs.realpathSync(fallbackAbs);
+    const realFallback = canonicalRealpath(fallbackAbs);
     if (isWithinRoot(realRoot, realFallback) && realFallback !== realRoot) {
       return path.relative(realRoot, realFallback).replaceAll("\\", "/");
     }

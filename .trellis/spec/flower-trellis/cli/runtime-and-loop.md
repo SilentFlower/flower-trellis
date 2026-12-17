@@ -6,7 +6,7 @@ applies_to: [src/core/runtime/**, src/core/loop/**, src/core/mem/**, src/lib/ver
 
 ## `ft hook`（宿主生命周期钩子）
 
-- **冷启动与依赖隔离**：`src/core/runtime/hook.js` 与后台刷新器 `src/lib/update-check-refresh.js` 必须保持轻量零交互依赖，仅引入零依赖 `src/lib/version-compare.js` 做版本比较与通道推荐，绝不可静态导入含 `@inquirer/prompts` 的 `src/lib/update-check.js`。
+- **冷启动与五态版本统一判定**：`src/core/runtime/hook.js` 与后台刷新器 `src/lib/update-check-refresh.js` 必须保持轻量零交互依赖，仅引入零依赖 `src/lib/version-compare.js`；所有升级/检查入口（`hook`、`self-check`、`self-update`、`update-all`、`engine`）统一复用五态 `classifyVersionRelation`（`equal` / `behind` / `ahead` / `cross_channel` / `unknown`），项目领先本机 CLI 时 `self-update --project-only` 严禁降级，绝不可静态导入含 `@inquirer/prompts` 的 `src/lib/update-check.js`。
 - **零阻塞、版本对齐与后台静默刷新**：`ft hook session-start` 主进程零同步网络、不输出倒挂降级提示，并纯本地比对项目版本与本机 CLI 检测 `project_out_of_sync`（均尊重 `FLOWER_NO_UPDATE_CHECK`、`skip`、`snooze` 与 24h 冷却）；仅在 CLI 入口且缓存过期、存在项目版本证据并满足 30 分钟失败/并发冷却时 detached 异步唤起 `src/lib/update-check-refresh.js` 刷新 `.flower/update-check.tmp`（绝不写入 `lastPromptedAt`）；向上查找 `.trellis/` 遇到 `.git` 文件/目录/软链边界必须立即停止，防止 worktree 越界穿透到外层仓库。
 - **工作流直注、实时健康感知与内置 Plan Mode 禁令**：`ft hook session-start` 以项目 `.trellis/workflow.md` 为单一真相源直接注入 `<workflow>` 区块（严格拒读软链与仓外文件，单次注入上限 6,000 字符防撞穿宿主截断线；当文件缺失或未含 `EnterPlanMode` 禁令时自动兜底补回内置 Plan Mode 禁令）；并与 `ft update` 结尾共同只读运行 `lintProjectSpecs` 与未归档已完成任务计数——全健康时静默不刷屏，存在真实 error/warn 或堆积 `completed` 任务时主动点出病灶与清理入口。
 - **任务完结自动归档与指针切换**：`ft task complete` 默认按月将任务目录移入 `.trellis/tasks/archive/`（归档目标冲突时在写盘前 fail-closed 阻断，传 `--no-archive` 留原地），同时提供 `ft task switch`（别名 `use`，拒绝已完结/归档/软链）、`ft task clear`（可安全清掉失效或损坏指针）与 `ft task archive`；`listTasks`、`src/lib/update-all-projects.js` 与 `src/lib/self-check.js` 均统一跳过 `.trellis/tasks/archive/`，避免已归档历史任务误拦升级。`ft loop commit` 内部保持 `archive: false` 确保单任务精确回滚与 DAG 依赖查询。
@@ -24,12 +24,12 @@ applies_to: [src/core/runtime/**, src/core/loop/**, src/core/mem/**, src/lib/ver
 ## `ft loop`（极简原生 DAG 循环状态机）
 
 - `src/core/loop/index.js` 状态仅存 `.trellis/.runtime/loop/state.json`，绝不向业务仓写入任何框架脚本目录。
-- **脏基线隔离**：启动前快照工作区既有未提交/预暂存改动为受保护基线；单项提交强制使用 `--literal-pathspecs` + `git commit --only` 仅提交本任务文件，若基线漂移则 fail-closed 拒绝；失败任务改动自动晋升保护。
-- **前置门禁与局部阻塞**：启动前校验所有任务 `prd.md` 的 `Open Questions` 段落（存在未决项返 `exit 2`）；显式 DAG 合并与检环，单项失败只阻塞传递下游，不拖累独立任务。
-- **红队绑定与自动终态**：每次提交核对红队 `mode` 与工作区指纹绑定、遵循最多 2 轮硬停损；自动循环终态严格止步于本地 `commit-only`，严禁自动 `git push` 或发布。
+- **脏基线隔离与 `--files` 审查子集约束**：启动前快照工作区既有未提交/预暂存改动为受保护基线；单项提交强制使用 `--literal-pathspecs` + `git commit --only` 仅提交本任务文件，传入 `--files` 必须落在本项目前缀与当前任务自有改动集合内（禁止夹带未审查文件或队列中其他任务目录），若基线漂移则 fail-closed 拒绝；失败任务改动自动晋升保护。
+- **前置门禁、活跃循环任务锁与崩溃自愈校验**：启动前校验所有任务 `prd.md` 的 `Open Questions` 段落（存在未决项返 `exit 2`）；显式 DAG 合并与检环，单项失败只阻塞传递下游。循环运行期间 `src/core/runtime/task.js` 阻断对受管任务的手动 `switch` / `clear` / `complete` / `archive`；`commitLoopTask` 在写盘提交前持久化 `pendingCommit` 证据，`nextLoopTask` 仅在 `pendingCommit` 与真实 `HEAD` 提交文件集、commit subject 及红队状态全部吻合时才允许崩溃自愈推进，杜绝外部手工改态绕过依赖或红队。
+- **红队绑定与自动终态**：每次提交核对红队 `mode` 与工作区指纹绑定（`--require-red-team` 为显式 CLI 硬门禁，默认最多 2 轮停损，人工裁决显式 `--force` 方可越界放行）；自动循环终态严格止步于本地 `commit-only`，严禁自动 `git push` 或发布。
 
 ## `ft mem`（轻量跨会话记忆）
 
-- `src/core/mem/index.js` 零外部依赖直接扫描本地 `~/.claude/projects/` 与 `~/.codex/sessions/` JSONL，不依赖上游历史数据库或外部服务；Codex 仅通过有界首行读取（上限 256 KB 覆盖 `base_instructions`）校验 `session_meta.cwd` 严格隔离当前项目，绝不可对全目录整文件 `readFileSync`。
+- `src/core/mem/index.js` 零外部依赖直接扫描本地 `~/.claude/projects/` 与 `~/.codex/sessions/` JSONL，不依赖上游历史数据库或外部服务；路径匹配仅在大小写不敏感平台（`win32`/`darwin`）归一化小写（Linux 保持大小写敏感），且 Claude 会话列表与首条提示预览必须按记录 `cwd` 二次校验项目归属（消除 `app-one` / `app_one` 编码碰撞）；Codex 仅通过有界首行读取（上限 256 KB 覆盖 `base_instructions`）校验 `session_meta.cwd` 严格隔离当前项目，绝不可对全目录整文件 `readFileSync`。
 - 会话检索（`search --include-sessions`）与会话阅览（`sessions` / `show`）统一采用 256 KB 分块流式按行读取并过滤 `tool_use` / `tool_result` / `thinking` / `developer` / `AGENTS.md` 注入样板；Claude 与 Codex 的 append-only 日志完整保留 `/compact` 压缩前的原始对话，默认跳过重复的 `isCompactSummary` 与 `compacted` 回放噪声（`show` 保留压缩边界标记，显式 `--include-summaries` 可展开摘要）。
 - `ft mem note` 解析开发者名依次回退显式 `--developer` → `.trellis/.developer` → `git config user.name` → `default`。

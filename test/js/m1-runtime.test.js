@@ -772,7 +772,11 @@ test("M1 SessionStart 纯本地 project_out_of_sync 检测、提示抑制与过�
   const current = flowerVersion();
 
   // 1. 项目版本落后于本机 CLI → 零网络提示运行 ft update --dry-run / ft update，并触发后台缓存刷新。
-  fs.writeFileSync(path.join(dir, ".trellis", ".version"), "1.0.0-beta.0\n", "utf8");
+  const chMatch = current.match(/^(\d+\.\d+\.\d+)-([A-Za-z]+)\.(\d+)$/);
+  const behindVersion = chMatch && Number(chMatch[3]) > 0
+    ? `${chMatch[1]}-${chMatch[2]}.0`
+    : (current.startsWith("1.0.0") ? "1.0.0-beta.0" : "1.0.0");
+  fs.writeFileSync(path.join(dir, ".trellis", ".version"), `${behindVersion}\n`, "utf8");
   const refreshCalls = [];
   const laggingHook = runSessionStartHook({
     target: dir,
@@ -781,9 +785,20 @@ test("M1 SessionStart 纯本地 project_out_of_sync 检测、提示抑制与过�
   });
   assert.match(
     laggingHook.hookSpecificOutput.additionalContext,
-    new RegExp(`当前项目版本（1\\.0\\.0-beta\\.0）落后于本机 CLI（${current.replace(/\./g, "\\.")}），可运行 \`ft update --dry-run\``),
+    new RegExp(`当前项目版本（${behindVersion.replace(/\./g, "\\.")}）落后于本机 CLI（${current.replace(/\./g, "\\.")}），可运行 \`ft update --dry-run\``),
   );
   assert.equal(refreshCalls.length, 1, "缺失缓存且存在版本证据时应触发一次后台刷新");
+
+  // 1b. 同基础版本跨预发布通道 → 明确提示处于不同预发布通道，不误报“落后”。
+  const otherChannelVersion = current.includes("-next.") ? "1.0.0-beta.0" : "1.0.0-next.0";
+  if (current.includes("-")) {
+    fs.writeFileSync(path.join(dir, ".trellis", ".version"), `${otherChannelVersion}\n`, "utf8");
+    const crossHook = runSessionStartHook({ target: dir, env: {} });
+    assert.match(
+      crossHook.hookSpecificOutput.additionalContext,
+      new RegExp(`当前项目版本（${otherChannelVersion.replace(/\./g, "\\.")}）与本机 CLI（${current.replace(/\./g, "\\.")}）处于不同预发布通道`),
+    );
+  }
 
   // 2. 项目版本高于本机 CLI → 建议升级本机 CLI（ft self-update），不误导用户降级项目。
   fs.writeFileSync(path.join(dir, ".trellis", ".version"), "9.9.9\n", "utf8");
@@ -794,8 +809,8 @@ test("M1 SessionStart 纯本地 project_out_of_sync 检测、提示抑制与过�
   );
 
   // 3. 命中 self-check 同口径的 project promptSuppressedKey（skip）时静默不重复打扰。
-  fs.writeFileSync(path.join(dir, ".trellis", ".version"), "1.0.0-beta.0\n", "utf8");
-  const promptKey = `project:flower:1.0.0-beta.0>${current}:trellis:1.0.0-beta.0>${current}`;
+  fs.writeFileSync(path.join(dir, ".trellis", ".version"), `${behindVersion}\n`, "utf8");
+  const promptKey = `project:flower:${behindVersion}>${current}:trellis:${behindVersion}>${current}`;
   fs.writeFileSync(
     path.join(dir, ".flower", "update-check.tmp"),
     `${JSON.stringify({

@@ -5,6 +5,7 @@ import {
   ALL_MANAGED_DIRS,
   shouldExcludeFromBackup,
 } from "../core/sync/managed-scopes.js";
+import { canonicalRealpath } from "../core/sync/hash.js";
 import { ProjectStore } from "../plugin/state/project-store.js";
 
 const MANIFEST_NAME = "manifest.json";
@@ -47,7 +48,7 @@ function assertOrdinaryRoot(projectRoot) {
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error(`Update 项目根必须是普通目录:${absolute}`);
   }
-  return fs.realpathSync(absolute);
+  return canonicalRealpath(absolute);
 }
 
 function resolveManagedScopes(projectRoot) {

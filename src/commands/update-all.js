@@ -5,11 +5,11 @@ import { hasHelpFlag } from "../lib/cli-args.js";
 import { gitSafety } from "../lib/self-check.js";
 import { readProjectVersions } from "../lib/telemetry-context.js";
 import {
-  compareVersions,
   fetchPackageDistTags,
   getUpdateRecommendation,
   installFlowerVersion,
 } from "../lib/update-check.js";
+import { classifyVersionRelation } from "../lib/version-compare.js";
 import { ProjectStore } from "../plugin/state/project-store.js";
 import { discoverFlowerProjects, gitRepositoryRoot, projectTaskSafety } from "../lib/update-all-projects.js";
 import { flowerVersion, trellisVersion } from "../lib/versions.js";
@@ -90,12 +90,15 @@ function processFailure(result) {
   return result?.error?.message || `退出码 ${result?.status ?? 1}`;
 }
 
-/** 防止把已安装版本较新的项目降级，或把无法比较的版本误判为相同。 */
+/** 防止把已安装版本较新的项目降级，或误跨通道/不可比较地覆盖项目。 */
 function versionBlockReason(project, desired) {
   for (const key of ["flower", "trellis"]) {
-    const relation = compareVersions(project[key], desired[key]);
-    if (relation === 1) return `${key} 项目版本高于目标版本(${project[key]} > ${desired[key]})`;
-    if (relation === 0 && project[key] !== desired[key]) {
+    const relation = classifyVersionRelation(project[key], desired[key]);
+    if (relation === "ahead") return `${key} 项目版本高于目标版本(${project[key]} > ${desired[key]})`;
+    if (relation === "cross_channel") {
+      return `${key} 处于不同预发布通道，需单项目显式切换(${project[key]} / ${desired[key]})`;
+    }
+    if (relation === "unknown") {
       return `${key} 版本无法比较(${project[key]} / ${desired[key]})`;
     }
   }

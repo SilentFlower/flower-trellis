@@ -56,9 +56,10 @@ description: "复杂或高风险单任务的写前技术方案与实现计划设
 ```
 
 ### Step 3：写前只读红队闸口（最多 1 轮）
-对于高风险设计，把方案落盘到任务 `design.md`（或通过 `--context` 传入），调用写前只读红队：
+对于高风险设计，把方案落盘到任务 `design.md`（或通过 `--context` 传入），按 `ft-red-team` 异步协议发起写前只读红队并短窗等待（若处于 `ft loop` 中可用 `ft loop red-team --mode design` 绑定循环状态）：
 ```bash
-ft red-team --mode design --file .trellis/tasks/<task>/design.md "审查设计是否存在过度设计、多余抽象/新表、与现有代码契约不符或回滚/并发缺口"
+ft red-team start --mode design --file .trellis/tasks/<task>/design.md --json "审查设计是否存在过度设计、多余抽象/新表、与现有代码契约不符或回滚/并发缺口"
+ft red-team wait <jobId> --timeout 45 --json
 ```
 按 `ft-red-team` 的**三分类分诊纪律**逐条核验红队意见：
 - ✅ 采纳真契约冲突、真数据/回滚漏口以及红队指出的 `[BLOAT]` 减法建议；

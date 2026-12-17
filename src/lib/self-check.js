@@ -7,7 +7,7 @@ import {
   createUpdateMetadataReader,
   getUpdateRecommendation,
 } from "./update-check.js";
-import { prereleaseChannel } from "./version-compare.js";
+import { classifyVersionRelation, prereleaseChannel } from "./version-compare.js";
 import { isRemoteCacheFresh, cachedReleaseNotes } from "./update-check-cache.js";
 import { isRunningViaNpx } from "./runtime-env.js";
 import { flowerVersion, trellisVersion } from "./versions.js";
@@ -472,16 +472,38 @@ function withAction(target, policy, result, command) {
   };
 }
 
-/** 生成项目重叠加建议结果。 */
+/** 生成项目追平/跨通道/领先建议结果（项目领先本机 CLI 时绝不推荐 --project-only 反向降级）。 */
 function projectOutOfSyncResult(base, target, remotePatch = {}, releaseNotes = null, promptOptions = null) {
+  const relation = base.project?.versionRelation || "behind";
+  if (relation === "ahead") {
+    const command = selfUpdateCommand(target);
+    const result = withAction(
+      target,
+      "notify",
+      {
+        ...base,
+        status: "project_out_of_sync",
+        reason: "project_ahead_of_cli",
+        remote: { ...base.remote, ...remotePatch },
+        commands: {
+          recommended: command,
+        },
+        releaseNotes: null,
+      },
+      command,
+    );
+    return promptOptions ? applyPromptPolicy(target, result, promptOptions) : result;
+  }
+
   const command = selfUpdateCommand(target, { projectOnly: true });
+  const effectivePolicy = relation === "cross_channel" && base.policy === "auto" ? "ask" : base.policy;
   const result = withAction(
     target,
-    base.policy,
+    effectivePolicy,
     {
       ...base,
       status: "project_out_of_sync",
-      reason: "local_version_mismatch",
+      reason: relation === "cross_channel" ? "cross_channel_mismatch" : "local_version_mismatch",
       remote: { ...base.remote, ...remotePatch },
       commands: {
         recommended: command,
@@ -556,6 +578,15 @@ export async function buildSelfCheck(target, options = {}) {
       : isV1Trellis
         ? "trellis-version"
         : null;
+  const flowerRelation = classifyVersionRelation(projectFlower, currentFlower);
+  const trellisRelation = classifyVersionRelation(projectTrellis, currentTrellis);
+  const versionRelation = flowerRelation !== "unknown" && flowerRelation !== "equal"
+    ? flowerRelation
+    : trellisRelation !== "unknown" && trellisRelation !== "equal"
+      ? trellisRelation
+      : flowerRelation !== "unknown"
+        ? flowerRelation
+        : trellisRelation;
   const projectOutOfSyncReasons = [];
   if (projectFlower && projectFlower !== currentFlower) {
     projectOutOfSyncReasons.push("flower_version_mismatch");
@@ -598,6 +629,7 @@ export async function buildSelfCheck(target, options = {}) {
       migration: pluginState?.migration || null,
       outOfSync: projectOutOfSync,
       outOfSyncReasons: projectOutOfSyncReasons,
+      versionRelation,
     },
     remote: {
       tags: updateCheck.lastRemote,

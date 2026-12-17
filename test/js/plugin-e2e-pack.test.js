@@ -29,7 +29,7 @@ function linkRequiredDependencies(packageRoot) {
     const target = path.resolve("node_modules", ...parts);
     const destination = path.join(packageRoot, "node_modules", ...parts);
     fs.mkdirSync(path.dirname(destination), { recursive: true });
-    fs.symlinkSync(target, destination, "dir");
+    fs.symlinkSync(target, destination, process.platform === "win32" ? "junction" : "dir");
   }
 }
 
@@ -43,7 +43,7 @@ test("npm tarball 资产边界正确且解包副本可在无 keyring 时运行",
   fs.mkdirSync(project);
   const packed = spawnSync("npm", [
     "pack", "--json", "--ignore-scripts", "--pack-destination", packRoot,
-  ], { cwd: path.resolve("."), encoding: "utf8", timeout: 60_000 });
+  ], { cwd: path.resolve("."), encoding: "utf8", timeout: 60_000, shell: process.platform === "win32" });
   assert.equal(packed.status, 0, `${packed.stdout}\n${packed.stderr}`);
   const report = JSON.parse(packed.stdout)[0];
   const files = new Set(report.files.map(({ path: file }) => file));

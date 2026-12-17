@@ -205,15 +205,19 @@ async function startGitLabMock(root) {
  */
 function createMockBrowser(root, authorizationCode) {
   fs.mkdirSync(root, { recursive: true });
-  const executable = path.join(root, "xdg-open");
-  fs.writeFileSync(executable, `#!/usr/bin/env node
+  const script = `#!/usr/bin/env node
 const authorizeUrl = new URL(process.argv[2]);
 const callbackUrl = new URL(authorizeUrl.searchParams.get("redirect_uri"));
 callbackUrl.searchParams.set("code", ${JSON.stringify(authorizationCode)});
 callbackUrl.searchParams.set("state", authorizeUrl.searchParams.get("state"));
 fetch(callbackUrl).catch(() => { process.exitCode = 1; });
-`);
-  fs.chmodSync(executable, 0o755);
+`;
+  // 同时提供 Linux `xdg-open` 与 macOS `open` 替身，保证双 POSIX 平台跨进程 PKCE 测试均可运行。
+  for (const name of ["xdg-open", "open"]) {
+    const executable = path.join(root, name);
+    fs.writeFileSync(executable, script);
+    fs.chmodSync(executable, 0o755);
+  }
   return root;
 }
 
@@ -290,17 +294,19 @@ test("真实 bin 跨进程覆盖 GitLab OAuth、search、add、update 与禁用�
   results.push(logout);
   assert.equal(logout.status, 0, `${logout.stdout}\n${logout.stderr}`);
 
-  const pkceLogin = await runFlowerAsync(project, [
-    "plugin", "auth", "login", "mock-guide", "--json",
-  ], {
-    ...common,
-    env: {
-      ...common.env,
-      PATH: `${browserBin}${path.delimiter}${process.env.PATH}`,
-    },
-  });
-  results.push(pkceLogin);
-  assert.equal(pkceLogin.status, 0, `${pkceLogin.stdout}\n${pkceLogin.stderr}`);
+  const relogin = process.platform === "win32"
+    ? await runFlowerAsync(project, ["plugin", "auth", "login", "mock-guide", "--device", "--json"], common)
+    : await runFlowerAsync(project, [
+      "plugin", "auth", "login", "mock-guide", "--json",
+    ], {
+      ...common,
+      env: {
+        ...common.env,
+        PATH: `${browserBin}${path.delimiter}${process.env.PATH}`,
+      },
+    });
+  results.push(relogin);
+  assert.equal(relogin.status, 0, `${relogin.stdout}\n${relogin.stderr}`);
 
   const search = await runFlowerAsync(project, [
     "plugin", "search", "示例", "--source", "mock-guide", "--json",

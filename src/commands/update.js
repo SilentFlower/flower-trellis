@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import { LEGACY_SKILL_GARDEN_PLUGIN_ID } from "../constants.js";
 import { lintProjectSpecs } from "../core/runtime/spec-lint.js";
 import { countCompletedUnarchivedTasks } from "../core/runtime/task.js";
@@ -7,8 +5,6 @@ import { runV1UpdateCommand } from "../core/sync/cli-adapter.js";
 import { getDeveloper, printBanner } from "../lib/banner.js";
 import { hasHelpFlag } from "../lib/cli-args.js";
 import { showCommandCompletion } from "../lib/command-completion.js";
-import { copyPath, ensureDir, rmrf } from "../lib/fs-utils.js";
-import { describeInstalledCommonSkillSync } from "../lib/skill-catalog.js";
 import { reportTelemetry } from "../lib/telemetry.js";
 import { beginTelemetryOperation, completeTelemetryOperation, observeTelemetryOperation } from "../lib/telemetry-operation.js";
 import { checkForUpdate } from "../lib/update-check.js";
@@ -32,29 +28,6 @@ function printUpdateHelp() {
   --target <dir>          目标项目目录
   --json                  输出 JSON 报告
   --no-update-check       跳过版本检查`);
-}
-
-function migrateLegacyRenamedCommonSkillsSafely(target) {
-  // 只对历史旧名（如 aliyun-dms-query → aliyun-ops）且目标目录尚不存在时执行迁移，
-  // 绝不覆盖用户已安装且可能修改过的现有 common 垂直工具；旧目录移除前先归档至 .trellis/.legacy-preserved/。
-  const { refreshes, removedTargets } = describeInstalledCommonSkillSync(target);
-  const removedSet = new Set(removedTargets);
-  for (const item of refreshes) {
-    const dst = path.join(target, ...item.target.split("/"));
-    if (fs.existsSync(dst)) continue;
-    ensureDir(path.dirname(dst));
-    copyPath(item.source, dst);
-  }
-  for (const oldRel of removedSet) {
-    const oldAbs = path.join(target, ...oldRel.split("/"));
-    if (!fs.existsSync(oldAbs)) continue;
-    const archiveAbs = path.join(target, ".trellis", ".legacy-preserved", ...oldRel.split("/"));
-    if (!fs.existsSync(archiveAbs)) {
-      ensureDir(path.dirname(archiveAbs));
-      copyPath(oldAbs, archiveAbs);
-    }
-    rmrf(oldAbs);
-  }
 }
 
 function hasExternalPlugins(target) {
@@ -131,8 +104,6 @@ export async function update(ctx) {
   let fatalReplayError = null;
 
   if (!isDryRun) {
-    // 仅对旧名（aliyun-dms-query/aliyun-sls-query）或旧目录执行无损迁名，绝不覆盖用户改过的既有垂直工具。
-    migrateLegacyRenamedCommonSkillsSafely(target);
     // 若项目中安装了内置或外部第三方插件且未指定 --no-enhance，尝试重放（内置插件随包刷新，外部插件保持 lock-first）。
     if (enhance !== false && hasExternalPlugins(target)) {
       const replayChunks = [];

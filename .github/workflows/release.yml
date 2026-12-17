@@ -35,21 +35,21 @@ jobs:
       - name: 判定发布通道
         id: channel
         run: |
-          if [[ "${GITHUB_REF_NAME}" == *"-beta."* ]]; then
+          if [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]; then
             echo "name=beta" >> "$GITHUB_OUTPUT"
             echo "publish_args=--tag beta" >> "$GITHUB_OUTPUT"
             echo "release_flags=--prerelease" >> "$GITHUB_OUTPUT"
-          elif [[ "${GITHUB_REF_NAME}" == *"-next."* ]]; then
+          elif [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-next\.[0-9]+$ ]]; then
             echo "name=next" >> "$GITHUB_OUTPUT"
             echo "publish_args=--tag next" >> "$GITHUB_OUTPUT"
             echo "release_flags=--prerelease" >> "$GITHUB_OUTPUT"
-          elif [[ "${GITHUB_REF_NAME}" == *"-"* ]]; then
-            echo "不支持的 prerelease tag:${GITHUB_REF_NAME}" >&2
-            exit 1
-          else
+          elif [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "name=latest" >> "$GITHUB_OUTPUT"
             echo "publish_args=--tag latest" >> "$GITHUB_OUTPUT"
             echo "release_flags=" >> "$GITHUB_OUTPUT"
+          else
+            echo "不支持的发布 tag:${GITHUB_REF_NAME}（仅支持 vX.Y.Z / vX.Y.Z-beta.N / vX.Y.Z-next.N）" >&2
+            exit 1
           fi
 
       - name: 配置 Node 与 npm registry

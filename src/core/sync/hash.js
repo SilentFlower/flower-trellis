@@ -27,7 +27,19 @@ export function isWithinRoot(realRoot, candidate) {
 }
 
 /**
- * 校验并断言目标项目根为存在的普通目录，返回其 `realpathSync` 结果。
+ * 返回跨平台规范化真实路径（Windows 上优先使用 `fs.realpathSync.native` 展开 8.3 短路径 `RUNNER~1`，
+ * macOS 上统一将 `/var`、`/tmp` 展开为 `/private/var`、`/private/tmp`）。
+ *
+ * @param {string} targetPath 目标路径
+ * @returns {string} 规范化真实路径
+ */
+export function canonicalRealpath(targetPath) {
+  const realpathFn = typeof fs.realpathSync.native === "function" ? fs.realpathSync.native : fs.realpathSync;
+  return realpathFn(targetPath);
+}
+
+/**
+ * 校验并断言目标项目根为存在的普通目录，返回其规范真实路径。
  *
  * @param {string} projectRoot 项目根目录路径
  * @returns {string} 规范化真实目录路径
@@ -38,7 +50,7 @@ export function assertOrdinaryProjectRoot(projectRoot) {
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error(`项目根目录必须是普通目录:${resolved}`);
   }
-  return fs.realpathSync(resolved);
+  return canonicalRealpath(resolved);
 }
 
 /**
@@ -97,7 +109,7 @@ export function resolveSafeProjectPath(realRoot, relativePath, options = {}) {
       if (isLeaf && expectKind === "directory" && !stat.isDirectory()) {
         throw new Error(`目标路径不是普通目录:${safe}`);
       }
-      const realCurrent = fs.realpathSync(current);
+      const realCurrent = canonicalRealpath(current);
       if (!isWithinRoot(realRoot, realCurrent)) {
         throw new Error(`受管路径逃逸项目根:${safe}`);
       }

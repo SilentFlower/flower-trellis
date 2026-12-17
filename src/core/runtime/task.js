@@ -12,14 +12,27 @@ import path from "node:path";
 import {
   assertOrdinaryProjectRoot,
   atomicWriteFile,
+  canonicalRealpath,
   isWithinRoot,
   resolveSafeProjectPath,
 } from "../sync/hash.js";
 
 const TASKS_ROOT_REL = ".trellis/tasks";
 const CURRENT_TASK_REL = ".trellis/.current-task";
+const LOOP_STATE_REL = ".trellis/.runtime/loop/state.json";
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,80}$/;
 const DATED_PREFIX_RE = /^\d{2}-\d{2}-/;
+
+function readRunningLoopStateSafe(realRoot) {
+  try {
+    const abs = resolveSafeProjectPath(realRoot, LOOP_STATE_REL, { expectKind: "file" });
+    if (!fs.existsSync(abs)) return null;
+    const parsed = JSON.parse(fs.readFileSync(abs, "utf8"));
+    return parsed && typeof parsed === "object" && parsed.status === "running" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * 将外部传入的任务引用或 ID 规范化为单层安全任务目录名。
@@ -73,9 +86,9 @@ export function resolveSafeTaskDir(projectRoot, taskRef, options = {}) {
     ensureParents: false,
     expectKind: "directory",
   });
-  const realTasksRoot = fs.existsSync(tasksRootAbs) ? fs.realpathSync(tasksRootAbs) : tasksRootAbs;
+  const realTasksRoot = fs.existsSync(tasksRootAbs) ? canonicalRealpath(tasksRootAbs) : tasksRootAbs;
   if (fs.existsSync(absPath)) {
-    const realTaskDir = fs.realpathSync(absPath);
+    const realTaskDir = canonicalRealpath(absPath);
     if (realTaskDir === realTasksRoot || !isWithinRoot(realTasksRoot, realTaskDir)) {
       throw new Error(`任务目录逃逸 .trellis/tasks 边界:${taskRef}`);
     }
@@ -191,6 +204,14 @@ export function getCurrentTask(projectRoot) {
  */
 export function switchTask(projectRoot, options = {}) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  if (!options?.allowDuringLoop) {
+    const runningLoop = readRunningLoopStateSafe(realRoot);
+    if (runningLoop?.currentTaskId) {
+      throw new Error(
+        `当前存在运行中的 ft loop（当前任务 ${runningLoop.currentTaskId}），禁止手工切换任务指针（请通过 ft loop next / stop 管理）`,
+      );
+    }
+  }
   if (!options?.id) {
     throw new Error("缺少待切换任务 ID");
   }
@@ -214,10 +235,19 @@ export function switchTask(projectRoot, options = {}) {
  * 清空 `.trellis/.current-task` 活跃任务指针（幂等；即使指针内容失效或损坏也可安全清理）。
  *
  * @param {string} projectRoot 项目根目录
+ * @param {{allowDuringLoop?:boolean}} [options] 选项
  * @returns {{cleared:boolean,previous:string|null}} 清理结果
  */
-export function clearCurrentTask(projectRoot) {
+export function clearCurrentTask(projectRoot, options = {}) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  if (!options?.allowDuringLoop) {
+    const runningLoop = readRunningLoopStateSafe(realRoot);
+    if (runningLoop?.currentTaskId) {
+      throw new Error(
+        `当前存在运行中的 ft loop（当前任务 ${runningLoop.currentTaskId}），禁止手工清空任务指针（请通过 ft loop stop 停止循环）`,
+      );
+    }
+  }
   const currentAbs = resolveSafeProjectPath(realRoot, CURRENT_TASK_REL, { expectKind: "file" });
   if (!fs.existsSync(currentAbs)) {
     return { cleared: false, previous: null };
@@ -334,6 +364,14 @@ export function archiveTask(projectRoot, options = {}) {
     throw new Error("缺少待归档任务 ID");
   }
   const info = resolveSafeTaskDir(realRoot, options.id);
+  if (!options?.allowDuringLoop) {
+    const runningLoop = readRunningLoopStateSafe(realRoot);
+    if (runningLoop && Object.prototype.hasOwnProperty.call(runningLoop.tasks || {}, info.id)) {
+      throw new Error(
+        `任务 ${info.id} 正由运行中的 ft loop 托管，请待循环结束或执行 ft loop stop 后再归档`,
+      );
+    }
+  }
   if (!fs.existsSync(info.absPath)) {
     throw new Error(`任务目录不存在:${info.relPath}`);
   }
@@ -399,6 +437,14 @@ export function completeTask(projectRoot, options = {}) {
   }
 
   const info = resolveSafeTaskDir(realRoot, targetRef);
+  if (!options?.allowDuringLoop) {
+    const runningLoop = readRunningLoopStateSafe(realRoot);
+    if (runningLoop && Object.prototype.hasOwnProperty.call(runningLoop.tasks || {}, info.id)) {
+      throw new Error(
+        `任务 ${info.id} 正由运行中的 ft loop 托管，禁止绕过循环直接完结（请使用 ft loop commit / fail / stop）`,
+      );
+    }
+  }
   if (!fs.existsSync(info.absPath)) {
     throw new Error(`任务目录不存在:${info.relPath}`);
   }

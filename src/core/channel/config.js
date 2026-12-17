@@ -49,15 +49,33 @@ export function computeProjectTag(realRoot) {
   return crypto.createHash("sha256").update(String(realRoot || "")).digest("hex").slice(0, 10);
 }
 
+function parseDurationToSec(val) {
+  if (Number.isInteger(val) && val > 0) return val;
+  if (typeof val !== "string") return null;
+  const m = val.trim().match(/^(\d+)\s*(s|m|h)$/i);
+  if (!m) return null;
+  const num = Number.parseInt(m[1], 10);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const unit = m[2].toLowerCase();
+  if (unit === "h") return num * 3600;
+  if (unit === "m") return num * 60;
+  return num;
+}
+
 /**
  * 从 `.trellis/config.yaml` 解析 `channel` 与 `red_team` 极简配置段（零外部 YAML 依赖）。
  *
+ * 兼容 0.6 遗留的 `channel.worker_guard.idle_timeout`（如 `5m`、`300s`）与 `max_live_workers`，
+ * 新式 `idle_timeout_sec` 优先；若命中旧式键会在返回对象附带 `deprecatedKeys` 便于诊断。
+ *
  * @param {string} projectRoot 项目根目录
- * @returns {{channel:object,redTeam:object}} 合并默认值的配置对象
+ * @returns {{channel:object,redTeam:object,deprecatedKeys:string[]}} 合并默认值的配置对象
  */
 export function readChannelAndRedTeamConfig(projectRoot) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
   const channel = { ...DEFAULT_CHANNEL_CONFIG };
+  const deprecatedKeys = [];
+  let hasExplicitIdleSec = false;
   const redTeam = {
     transport: DEFAULT_RED_TEAM_CONFIG.transport,
     maxRounds: DEFAULT_RED_TEAM_CONFIG.maxRounds,
@@ -68,7 +86,7 @@ export function readChannelAndRedTeamConfig(projectRoot) {
   };
 
   const configPath = path.join(realRoot, ".trellis", "config.yaml");
-  if (!fs.existsSync(configPath)) return { channel, redTeam };
+  if (!fs.existsSync(configPath)) return { channel, redTeam, deprecatedKeys };
 
   const lines = fs.readFileSync(configPath, "utf8").replace(/\r\n/g, "\n").split("\n");
   let topSection = null;
@@ -89,10 +107,24 @@ export function readChannelAndRedTeamConfig(projectRoot) {
       continue;
     }
     if (topSection === "channel" && indent >= 2) {
+      if (indent === 2 && key === "worker_guard") {
+        if (!deprecatedKeys.includes("channel.worker_guard")) deprecatedKeys.push("channel.worker_guard");
+        subSection = "worker_guard";
+        continue;
+      }
       const val = parseScalar(rawVal);
       if (key === "stall_timeout_sec" && Number.isInteger(val) && val > 0) channel.stallTimeoutSec = val;
       if (key === "hard_timeout_sec" && Number.isInteger(val) && val > 0) channel.hardTimeoutSec = val;
-      if (key === "idle_timeout_sec" && Number.isInteger(val) && val > 0) channel.idleTimeoutSec = val;
+      if (key === "idle_timeout_sec" && Number.isInteger(val) && val > 0) {
+        channel.idleTimeoutSec = val;
+        hasExplicitIdleSec = true;
+      }
+      if (key === "idle_timeout") {
+        const legacyKey = subSection === "worker_guard" ? "channel.worker_guard.idle_timeout" : "channel.idle_timeout";
+        if (!deprecatedKeys.includes(legacyKey)) deprecatedKeys.push(legacyKey);
+        const parsedSec = parseDurationToSec(val);
+        if (!hasExplicitIdleSec && parsedSec !== null) channel.idleTimeoutSec = parsedSec;
+      }
       if (key === "max_live_workers" && Number.isInteger(val) && val > 0) channel.maxLiveWorkers = val;
     } else if (topSection === "red_team") {
       if (indent === 2) {
@@ -119,7 +151,7 @@ export function readChannelAndRedTeamConfig(projectRoot) {
     }
   }
 
-  return { channel, redTeam };
+  return { channel, redTeam, deprecatedKeys };
 }
 
 function getLastRedTeamPath(realRoot) {

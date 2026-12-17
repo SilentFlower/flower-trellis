@@ -20,6 +20,7 @@ import {
 } from "../../src/lib/update-check.js";
 import { prereleaseChannel } from "../../src/lib/version-compare.js";
 import { flowerVersion, trellisVersion } from "../../src/lib/versions.js";
+import { classifyVersionRelation } from "../../src/lib/version-compare.js";
 import { writeLegacyManifest } from "./plugin-test-helpers.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -591,3 +592,70 @@ test("self-update 显式入口绕过旧提示抑制做项目预演", async (t) =
   assert.doesNotMatch(output, /当前状态:skipped/);
   assert.match(output, /post_action_preview: run_trellis_push_after_real_update/);
 });
+
+test("五态版本关系统一：项目领先拒绝 --project-only 降级、跨通道不误报落后且 update 预览含 .version（Codex #4）", async (t) => {
+  // 1. 校验五态分类器本身：equal / behind / ahead / cross_channel / unknown。
+  assert.equal(classifyVersionRelation("1.0.0-next.1", "1.0.0-next.1"), "equal");
+  assert.equal(classifyVersionRelation("1.0.0-next.1", "1.0.0-next.2"), "behind");
+  assert.equal(classifyVersionRelation("1.0.0-next.2", "1.0.0-next.1"), "ahead");
+  assert.equal(classifyVersionRelation("1.0.0-beta.1", "1.0.0-next.1"), "cross_channel");
+  assert.equal(classifyVersionRelation("1.0.0-next.1", "1.0.0-beta.1"), "cross_channel");
+  assert.equal(classifyVersionRelation("not-a-semver", "1.0.0-next.1"), "unknown");
+
+  // 2. 项目版本高于本机 CLI（ahead）：self-check 绝不推荐 --project-only，且 self-update --project-only 拒绝降级。
+  const aheadTarget = createTarget(t);
+  const current = flowerVersion();
+  const aheadVersion = "9.9.9";
+  fs.writeFileSync(path.join(aheadTarget, ".trellis", ".version"), `${aheadVersion}\n`, "utf8");
+  writeUpdateCheck(aheadTarget, {
+    lastCheckedAt: new Date().toISOString(),
+    lastRemote: { latest: "0.6.14", beta: null, next: current },
+    lastStatus: "up_to_date",
+    lastErrorCode: null,
+  });
+
+  const aheadCheck = await buildSelfCheck(aheadTarget, {
+    manual: true,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ latest: "0.6.14", next: current }) }),
+  });
+  assert.equal(aheadCheck.status, "project_out_of_sync");
+  assert.equal(aheadCheck.reason, "project_ahead_of_cli");
+  assert.equal(aheadCheck.project.versionRelation, "ahead");
+  assert.equal(aheadCheck.ai.mode, "notify");
+  assert.doesNotMatch(aheadCheck.commands.recommended, /--project-only/);
+
+  assert.throws(
+    () => runFlowerCli(["self-update", "--target", aheadTarget, "--yes", "--project-only"], "0.6.14"),
+    /高于本机 CLI/,
+    "项目版本高于本机 CLI 时，self-update --project-only 必须拒绝降级",
+  );
+  assert.equal(
+    fs.readFileSync(path.join(aheadTarget, ".trellis", ".version"), "utf8").trim(),
+    aheadVersion,
+    "拒绝降级后 .trellis/.version 必须保持原样",
+  );
+
+  // 3. 跨通道（或仅版本差异）在 ft update --dry-run --json 中必须显式计入 .trellis/.version 变更与告警。
+  const crossTarget = fs.mkdtempSync(path.join(os.tmpdir(), "flower-cross-channel-"));
+  t.after(() => fs.rmSync(crossTarget, { recursive: true, force: true }));
+  runFlowerCli(["init", "-y", "--claude", "--no-install-hc", "--no-update-check", "--target", crossTarget]);
+  const crossVersion = current.includes("-next.") ? "1.0.0-beta.1" : "1.0.0-next.1";
+  fs.writeFileSync(path.join(crossTarget, ".trellis", ".version"), `${crossVersion}\n`, "utf8");
+  const dryJson = runFlowerCliJson([
+    "update",
+    "--dry-run",
+    "--json",
+    "--claude",
+    "--no-install-hc",
+    "--no-update-check",
+    "--target",
+    crossTarget,
+  ]);
+  assert.ok(dryJson.addedOrUpdated.includes(".trellis/.version"), "仅版本变化时 dry-run 必须包含 .trellis/.version");
+  assert.ok(dryJson.changed >= 1);
+  if (current.includes("-")) {
+    assert.equal(dryJson.versionRelation, "cross_channel");
+    assert.ok(dryJson.warnings.some((w) => w.includes("不同预发布通道")));
+  }
+});
+

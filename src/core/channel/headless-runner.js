@@ -175,11 +175,15 @@ export async function runHeadlessTurn(options) {
       }
 
       if (driftedFiles.length > 0) {
+        const hasHeadShift = driftedFiles.includes(".git/HEAD");
+        const driftError = hasHeadShift
+          ? `检测到审查期间工作区基线变化（含主仓 HEAD 提交或切换，审查结论已过期并触发 fail-closed 拦截）: ${driftedFiles.slice(0, 8).join(", ")}`
+          : `检测到只读红队修改了工作区文件（已触发 fail-closed 拦截）: ${driftedFiles.slice(0, 8).join(", ")}`;
         resolve({
           exitCode: 13,
           sessionId,
           output,
-          error: `检测到只读红队修改了工作区文件（已触发 fail-closed 拦截）: ${driftedFiles.slice(0, 8).join(", ")}`,
+          error: driftError,
           errorKind: null,
           currentTool,
           stderrTail,

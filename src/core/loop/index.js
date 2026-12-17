@@ -14,7 +14,7 @@ import { isPidAlive } from "../channel/process-tree.js";
 import { runRedTeam } from "../channel/red-team.js";
 import { readChannelAndRedTeamConfig } from "../channel/config.js";
 import { completeTask, normalizeTaskId, resolveSafeTaskDir } from "../runtime/task.js";
-import { assertOrdinaryProjectRoot, atomicWriteFile, resolveSafeProjectPath } from "../sync/hash.js";
+import { assertOrdinaryProjectRoot, atomicWriteFile, canonicalRealpath, resolveSafeProjectPath } from "../sync/hash.js";
 
 const LOOP_STATE_REL = ".trellis/.runtime/loop/state.json";
 const CURRENT_TASK_REL = ".trellis/.current-task";
@@ -37,12 +37,27 @@ function resolveGitRoot(realRoot) {
   if (res.status !== 0 || !res.stdout.trim()) {
     throw new Error(`ft loop 必须在 Git 仓库中运行:${realRoot}`);
   }
-  return fs.realpathSync(res.stdout.trim());
+  return canonicalRealpath(res.stdout.trim());
 }
 
 function getHeadSha(gitRoot) {
   const res = runGit(gitRoot, ["rev-parse", "--verify", "HEAD"]);
   return res.status === 0 ? res.stdout.trim() : null;
+}
+
+function getCommitFiles(gitRoot, sha) {
+  const res = runGit(gitRoot, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-z", sha]);
+  if (res.status !== 0 || !res.stdout) return [];
+  return res.stdout
+    .split("\0")
+    .filter(Boolean)
+    .map((p) => p.replaceAll("\\", "/"))
+    .sort((a, b) => a.localeCompare(b));
+}
+
+function getCommitSubject(gitRoot, sha) {
+  const res = runGit(gitRoot, ["log", "-1", "--format=%s", sha]);
+  return res.status === 0 ? res.stdout.trim() : "";
 }
 
 function isPathTrackedInHead(gitRoot, relPath) {
@@ -556,14 +571,29 @@ export function nextLoopTask(projectRoot) {
 
   const currentSnapshot = captureGitDirtySnapshot(state.gitRoot, state.projectPrefix);
 
-  // 1. 已有进行中任务 → 先核对是否刚完成 git commit 但状态落盘异常（自愈），否则幂等续跑原任务。
+  // 1. 已有进行中任务 → 仅当存在本引擎预登记的 pendingCommit 且当前 HEAD 的文件集合、消息与红队门禁完全匹配时才自愈推进；
+  //    外部窗口的无关提交或手工修改 task.json 绝不误认成当前任务完成，避免跳过红队放行下游。
   const activeTask = state.currentTaskId ? state.tasks[state.currentTaskId] : null;
   if (activeTask && activeTask.status === "in_progress") {
     const { ownedFiles, protectedConflicts } = computeWorkspaceDiffView(state, activeTask, currentSnapshot);
     const meta = readTaskMeta(realRoot, activeTask.id, { includeArchive: true });
     const currentHead = getHeadSha(state.gitRoot);
-    const headMoved = Boolean(currentHead && currentHead !== (activeTask.taskStartHead ?? state.startHead));
-    if (meta?.status === "completed" && headMoved) {
+    const pending = activeTask.pendingCommit || null;
+    const baseHead = pending?.baseHead ?? activeTask.taskStartHead ?? state.startHead;
+    const headMoved = Boolean(currentHead && currentHead !== baseHead);
+    let verifiedCrashRecovery = false;
+    if (meta?.status === "completed" && headMoved && pending) {
+      const committedInHead = getCommitFiles(state.gitRoot, currentHead);
+      const headSubject = getCommitSubject(state.gitRoot, currentHead);
+      const expectedFiles = [...(pending.commitFiles || [])].sort((a, b) => a.localeCompare(b));
+      const filesMatch = expectedFiles.length > 0
+        && committedInHead.length === expectedFiles.length
+        && committedInHead.every((f, idx) => f === expectedFiles[idx]);
+      const messageMatches = !pending.message || headSubject === pending.message.split(/\r?\n/)[0].trim();
+      const redTeamValid = !state.requireRedTeam || pending.allowNoRedTeam || pending.redTeamPassed;
+      verifiedCrashRecovery = filesMatch && messageMatches && redTeamValid;
+    }
+    if (verifiedCrashRecovery) {
       // Git 提交与 task.json 已落盘但 state.json 未能更新时自愈；若有部分提交遗留文件则同步晋升保护。
       for (const filePath of ownedFiles) {
         if (currentSnapshot[filePath]) {
@@ -573,8 +603,11 @@ export function nextLoopTask(projectRoot) {
           };
         }
       }
+      const recoveredFiles = [...(pending.commitFiles || [])];
+      delete activeTask.pendingCommit;
       activeTask.status = "completed";
       activeTask.commitSha = currentHead;
+      activeTask.committedFiles = recoveredFiles;
       state.currentTaskId = null;
       saveLoopState(realRoot, state);
     } else {
@@ -937,6 +970,8 @@ export function commitLoopTask(projectRoot, options = {}) {
       throw new Error("--files 不能为空，请传入至少一个精确文件路径");
     }
     const protectedKeys = Object.keys(state.protectedBaseline || {});
+    const ownedSet = new Set(ownedFiles);
+    const queuedIds = new Set(state.order);
     targetFiles = [];
     for (const raw of options.files) {
       const rel = normalizeUserFileArg(realRoot, state.gitRoot, raw);
@@ -948,6 +983,16 @@ export function commitLoopTask(projectRoot, options = {}) {
       }
       if (isRuntimeIgnoredPath(rel, state.projectPrefix)) {
         throw new Error(`禁止将运行态文件提交进仓库:${rel}`);
+      }
+      if (!isWithinProjectPrefix(rel, state.projectPrefix)) {
+        throw new Error(`指定路径超出当前项目边界，禁止纳入循环提交:${rel}`);
+      }
+      if (isQueuedTaskMetaPath(rel, state.projectPrefix, queuedIds)) {
+        throw new Error(`禁止通过 --files 提交队列任务元数据文件（当前任务状态由引擎单独处理）:${rel}`);
+      }
+      // 显式 --files 只允许在当前任务自有改动（及红队已审集合）内缩小范围，严禁带入未审或任务外文件。
+      if (!ownedSet.has(rel)) {
+        throw new Error(`指定路径不属于当前任务自有改动范围（禁止偏离任务或红队审查集合）:${rel}`);
       }
       if (!targetFiles.includes(rel)) targetFiles.push(rel);
     }
@@ -1036,10 +1081,22 @@ export function commitLoopTask(projectRoot, options = {}) {
     }
   };
 
+  // 写入预提交锚点，供提交成功但最终 state.json 写盘前中断时的精确核验自愈使用。
+  task.pendingCommit = {
+    commitFiles: [...commitFiles].sort((a, b) => a.localeCompare(b)),
+    message,
+    allowNoRedTeam: Boolean(options.allowNoRedTeam),
+    diffFingerprint: diffFp,
+    redTeamPassed: rtStatus === "passed",
+    baseHead: getHeadSha(state.gitRoot),
+    startedAt: new Date().toISOString(),
+  };
+  saveLoopState(realRoot, state);
+
   try {
     // 全部准备写入纳入统一回滚区，防止 completeTask 或 git commit 任一步失败留下半写脏态。
     // 循环内保持原地更新 task.json（archive: false），保证单任务 git commit --only 精确回滚与下游 DAG 依赖查询稳定。
-    completeTask(realRoot, { id: task.id, archive: false });
+    completeTask(realRoot, { id: task.id, archive: false, allowDuringLoop: true });
 
     if (hasHead) {
       // 全程使用 `--literal-pathspecs` 禁止 Git 展开通配符（如 `src/*.js`），杜绝绕过保护基线。
@@ -1068,7 +1125,15 @@ export function commitLoopTask(projectRoot, options = {}) {
     }
   } catch (error) {
     rollbackCommitPrep();
+    delete task.pendingCommit;
+    saveLoopState(realRoot, state);
     throw error;
+  }
+
+  const commitSha = getHeadSha(state.gitRoot);
+  // 供测试模拟“git commit 已落盘但 state.json 写盘前中断”的真实崩溃恢复窗口。
+  if (typeof options.onAfterGitCommit === "function") {
+    options.onAfterGitCommit({ commitSha, taskId: task.id, commitFiles });
   }
 
   // 部分提交（--files）遗留未提交的自有改动晋升为受保护基线，防止后续独立任务误将其混入自己提交。
@@ -1086,7 +1151,7 @@ export function commitLoopTask(projectRoot, options = {}) {
     }
   }
 
-  const commitSha = getHeadSha(state.gitRoot);
+  delete task.pendingCommit;
   task.status = "completed";
   task.commitSha = commitSha;
   task.committedFiles = commitFiles;

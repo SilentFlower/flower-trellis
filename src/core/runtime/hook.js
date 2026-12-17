@@ -14,12 +14,12 @@ import { LEGACY_SKILL_GARDEN_PLUGIN_ID } from "../../constants.js";
 import { readManifest, readUpdateCheck } from "../../lib/manifest.js";
 import { queueTelemetryEvent } from "../../lib/telemetry-queue.js";
 import { isRemoteCacheFresh } from "../../lib/update-check-cache.js";
-import { compareVersions, getUpdateRecommendation } from "../../lib/version-compare.js";
+import { classifyVersionRelation, getUpdateRecommendation } from "../../lib/version-compare.js";
 import { flowerVersion, trellisVersion } from "../../lib/versions.js";
 import { resolveWorkspacePackages } from "../../lib/workspace-packages.js";
 import { ProjectStore } from "../../plugin/state/project-store.js";
 import { readActiveLoopSummary } from "../loop/index.js";
-import { isWithinRoot } from "../sync/hash.js";
+import { canonicalRealpath, isWithinRoot } from "../sync/hash.js";
 import { lintProjectSpecs } from "./spec-lint.js";
 import { countCompletedUnarchivedTasks, getCurrentTask } from "./task.js";
 
@@ -55,7 +55,7 @@ export function shouldSkipHook(env = process.env) {
 export function findTrellisProjectRoot(startDir) {
   let current;
   try {
-    current = fs.realpathSync(path.resolve(startDir));
+    current = canonicalRealpath(path.resolve(startDir));
   } catch {
     return null;
   }
@@ -184,7 +184,7 @@ function readSafeProjectTrellisVersion(projectRoot) {
     const versionPath = path.join(projectRoot, ".trellis", ".version");
     const stat = fs.lstatSync(versionPath, { throwIfNoEntry: false });
     if (!stat || stat.isSymbolicLink() || !stat.isFile()) return null;
-    const real = fs.realpathSync(versionPath);
+    const real = canonicalRealpath(versionPath);
     if (!isWithinRoot(projectRoot, real)) return null;
     const text = fs.readFileSync(real, "utf8").trim();
     return text || null;
@@ -387,12 +387,14 @@ function readLocalUpdateHint(projectRoot, options = {}) {
       return null;
     }
 
-    // 2. 纯本地零网络检测 `project_out_of_sync`（全局 CLI 已升级但当前项目模板尚未追平，或项目版本高于本机 CLI）。
-    const hasFlowerMismatch = Boolean(versionInfo.projectFlower && versionInfo.projectFlower !== currentFlower);
-    const hasTrellisMismatch = Boolean(
-      versionInfo.hasEvidence && versionInfo.projectTrellis && versionInfo.projectTrellis !== currentTrellis,
-    );
-    if (hasFlowerMismatch || hasTrellisMismatch) {
+    // 2. 纯本地零网络按统一五态关系检测项目与本机 CLI 版本差异（equal/behind/ahead/cross_channel/unknown）。
+    const displayProject = versionInfo.projectFlower || (versionInfo.hasEvidence ? versionInfo.projectTrellis : null);
+    const relation = classifyVersionRelation(displayProject, currentFlower);
+    const trellisRelation = versionInfo.hasEvidence
+      ? classifyVersionRelation(versionInfo.projectTrellis, currentTrellis)
+      : "equal";
+    if (relation !== "equal" && relation !== "unknown" || (trellisRelation !== "equal" && trellisRelation !== "unknown")) {
+      const effectiveRelation = relation !== "equal" && relation !== "unknown" ? relation : trellisRelation;
       const syncPromptKey = [
         "project",
         `flower:${keyPart(versionInfo.projectFlower)}>${keyPart(currentFlower)}`,
@@ -400,10 +402,12 @@ function readLocalUpdateHint(projectRoot, options = {}) {
       ].join(":");
       if (isUpdatePromptSuppressed(cache, syncPromptKey, nowMs)) return null;
 
-      if (versionInfo.projectFlower && compareVersions(versionInfo.projectFlower, currentFlower) > 0) {
-        return `当前项目版本（${versionInfo.projectFlower}）高于本机 CLI（${currentFlower}），建议运行 \`ft self-update\` 升级本机 CLI。`;
+      if (effectiveRelation === "ahead") {
+        return `当前项目版本（${displayProject}）高于本机 CLI（${currentFlower}），建议运行 \`ft self-update\` 升级本机 CLI。`;
       }
-      const displayProject = versionInfo.projectFlower || versionInfo.projectTrellis;
+      if (effectiveRelation === "cross_channel") {
+        return `当前项目版本（${displayProject}）与本机 CLI（${currentFlower}）处于不同预发布通道；如需切换通道可先运行 \`ft update --dry-run\` 预览。`;
+      }
       return `当前项目版本（${displayProject}）落后于本机 CLI（${currentFlower}），可运行 \`ft update --dry-run\` 预览并执行 \`ft update\` 同步。`;
     }
   } catch {
@@ -433,7 +437,7 @@ function readWorkflowForSessionStart(projectRoot) {
     const fileStat = fs.lstatSync(workflowPath, { throwIfNoEntry: false });
     if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile()) return null;
 
-    const realWorkflow = fs.realpathSync(workflowPath);
+    const realWorkflow = canonicalRealpath(workflowPath);
     if (!isWithinRoot(projectRoot, realWorkflow)) return null;
 
     const byteClipped = fileStat.size > MAX_WORKFLOW_READ_BYTES;
@@ -522,8 +526,11 @@ export function runSessionStartHook(options = {}) {
 
   const loopSummary = readActiveLoopSummary(projectRoot);
   if (loopSummary) {
+    const driftWarning = loopSummary.currentTaskId && currentTask.status === "active" && currentTask.id !== loopSummary.currentTaskId
+      ? `（注意：当前任务指针 ${currentTask.id} 与循环任务不一致，请运行 \`ft loop next\` 对齐）`
+      : "";
     lines.push(
-      `活跃任务循环：已完成 ${loopSummary.completed}/${loopSummary.total}；当前=${loopSummary.currentTaskId || "无"}；运行 \`ft loop next\` 续跑。`,
+      `活跃任务循环：已完成 ${loopSummary.completed}/${loopSummary.total}；当前=${loopSummary.currentTaskId || "无"}；运行 \`ft loop next\` 续跑。${driftWarning}`,
     );
   }
 

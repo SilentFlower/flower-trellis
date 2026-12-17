@@ -218,8 +218,8 @@ async function handleAsyncSubcommand(sub, rest) {
     const snap = await startRedTeamJob(opts.target, { ...opts, prompt });
     if (opts.json) {
       console.log(JSON.stringify(snap, null, 2));
-      if (snap.done && snap.result) {
-        process.exitCode = snap.result.exitCode ?? (snap.status === "completed" ? 0 : 11);
+      if (snap.done) {
+        process.exitCode = snap.result?.exitCode ?? (snap.status === "completed" ? 0 : 11);
       }
       return;
     }
@@ -269,8 +269,8 @@ async function handleAsyncSubcommand(sub, rest) {
     const snap = waited.snapshot;
     if (ctrl.json) {
       console.log(JSON.stringify(waited, null, 2));
-      if (waited.done && snap.result) {
-        process.exitCode = snap.result.exitCode ?? (snap.status === "completed" ? 0 : 11);
+      if (waited.done) {
+        process.exitCode = snap.result?.exitCode ?? (snap.status === "completed" ? 0 : 11);
       }
       return;
     }

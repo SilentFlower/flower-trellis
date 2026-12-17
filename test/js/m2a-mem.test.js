@@ -12,6 +12,7 @@ import {
   readProjectSession,
   searchMemory,
 } from "../../src/core/mem/index.js";
+import { canonicalRealpath } from "../../src/core/sync/hash.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const CLI = path.join(ROOT, "bin", "flower-trellis.js");
@@ -77,7 +78,7 @@ test("M2a ft mem search / recent / note 覆盖范围过滤、--since 日期过�
   // 3. 双端本地会话 JSONL 解析与严格项目路径隔离
   const claudeDir = path.join(fakeSessions, "claude");
   const codexDir = path.join(fakeSessions, "codex");
-  const realProject = fs.realpathSync(project);
+  const realProject = canonicalRealpath(project);
   const encodedProj = realProject.replace(/[^a-zA-Z0-9]/g, "-");
   fs.mkdirSync(path.join(claudeDir, encodedProj), { recursive: true });
   fs.mkdirSync(path.join(codexDir, "2026", "12"), { recursive: true });
@@ -153,7 +154,7 @@ test("M2a ft mem sessions / show 支持压缩长会话原文搜索、噪声过�
   // 2. 构造含压缩边界、工具噪声、developer 样板和 >20KB 首行 session_meta 的 Claude + Codex 会话。
   const claudeDir = path.join(fakeSessions, "claude");
   const codexDir = path.join(fakeSessions, "codex");
-  const realProject = fs.realpathSync(project);
+  const realProject = canonicalRealpath(project);
   const encodedProj = realProject.replace(/[^a-zA-Z0-9]/g, "-");
   fs.mkdirSync(path.join(claudeDir, encodedProj), { recursive: true });
   fs.mkdirSync(path.join(codexDir, "2026", "12"), { recursive: true });
@@ -258,4 +259,76 @@ test("M2a ft mem sessions / show 支持压缩长会话原文搜索、噪声过�
   assert.equal(cliShow.status, 0, cliShow.stderr);
   assert.equal(JSON.parse(cliShow.stdout).entries[0].line, 3);
 });
+
+test("M2a ft mem 跨项目隔离：消除 Claude 目录名碰撞（app-one vs app_one）与 Linux 大小写目录串扰（Codex #3）", (t) => {
+  const root = makeTempDir(t, "flower-m2a-mem-iso-");
+  const appDash = path.join(root, "app-one");
+  const appUnder = path.join(root, "app_one");
+  const fakeSessions = path.join(root, "sessions");
+  const claudeDir = path.join(fakeSessions, "claude");
+  const codexDir = path.join(fakeSessions, "codex");
+  fs.mkdirSync(appDash, { recursive: true });
+  fs.mkdirSync(appUnder, { recursive: true });
+  fs.mkdirSync(codexDir, { recursive: true });
+
+  const realDash = canonicalRealpath(appDash);
+  const realUnder = canonicalRealpath(appUnder);
+  const encodedShared = realDash.replace(/[^a-zA-Z0-9]/g, "-");
+  assert.equal(encodedShared, realUnder.replace(/[^a-zA-Z0-9]/g, "-"), "app-one 与 app_one 在 Claude 编码目录名上共享同一目录");
+  const sharedClaudeDir = path.join(claudeDir, encodedShared);
+  fs.mkdirSync(sharedClaudeDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(sharedClaudeDir, "sess-dash.jsonl"),
+    JSON.stringify({ type: "user", cwd: realDash, timestamp: "2026-12-17T01:00:00Z", message: { role: "user", content: "DASH_ONLY_TOKEN" } }) + "\n",
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(sharedClaudeDir, "sess-under.jsonl"),
+    JSON.stringify({ type: "user", cwd: realUnder, timestamp: "2026-12-17T02:00:00Z", message: { role: "user", content: "UNDER_ONLY_TOKEN" } }) + "\n",
+    "utf8",
+  );
+  const env = {
+    FLOWER_MEM_CLAUDE_DIR: claudeDir,
+    FLOWER_MEM_CODEX_DIR: codexDir,
+  };
+
+  // 1. app-one 绝不能列出、读取或检索到 app_one 的 Claude 会话。
+  const dashSessions = listProjectSessions(appDash, { env });
+  assert.deepEqual(dashSessions.sessions.map((s) => s.id), ["sess-dash"]);
+  assert.equal(dashSessions.sessions[0].firstUserPrompt, "DASH_ONLY_TOKEN");
+  assert.throws(() => readProjectSession(appDash, "sess-under", { env }), /未在当前项目找到/);
+  const dashSearch = searchMemory(appDash, "UNDER_ONLY_TOKEN", { includeSessions: true, env });
+  assert.equal(dashSearch.hits.length, 0);
+
+  // 2. Linux 等大小写敏感系统上，case 与 CASE 两个独立目录的 Codex/Claude 会话互不串扰。
+  if (process.platform === "linux") {
+    const dirLower = path.join(root, "case");
+    const dirUpper = path.join(root, "CASE");
+    fs.mkdirSync(dirLower, { recursive: true });
+    fs.mkdirSync(dirUpper, { recursive: true });
+    const realLower = canonicalRealpath(dirLower);
+    const realUpper = canonicalRealpath(dirUpper);
+    fs.writeFileSync(
+      path.join(codexDir, "codex-lower.jsonl"),
+      [
+        JSON.stringify({ type: "session_meta", payload: { cwd: realLower } }),
+        JSON.stringify({ type: "response_item", timestamp: "2026-12-17T03:00:00Z", payload: { role: "user", content: [{ text: "LOWER_CASE_SECRET" }] } }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(codexDir, "codex-upper.jsonl"),
+      [
+        JSON.stringify({ type: "session_meta", payload: { cwd: realUpper } }),
+        JSON.stringify({ type: "response_item", timestamp: "2026-12-17T04:00:00Z", payload: { role: "user", content: [{ text: "UPPER_CASE_SECRET" }] } }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    const lowerSessions = listProjectSessions(dirLower, { env });
+    assert.deepEqual(lowerSessions.sessions.map((s) => s.id), ["codex-lower"]);
+    assert.equal(searchMemory(dirLower, "UPPER_CASE_SECRET", { includeSessions: true, env }).hits.length, 0);
+  }
+});
+
 

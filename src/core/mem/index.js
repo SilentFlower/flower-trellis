@@ -14,7 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { readGitDeveloper } from "../../lib/developer.js";
-import { assertOrdinaryProjectRoot, resolveSafeProjectPath } from "../sync/hash.js";
+import { assertOrdinaryProjectRoot, canonicalRealpath, resolveSafeProjectPath } from "../sync/hash.js";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const STREAM_CHUNK_BYTES = 256 * 1024;
@@ -164,8 +164,17 @@ function searchGitHistory(realRoot, queryObj, since, limit) {
   return hits.sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
+const CASE_INSENSITIVE_FS = process.platform === "win32" || process.platform === "darwin";
+
 function normalizePathForMatch(p) {
-  return path.resolve(p).replaceAll("\\", "/").toLowerCase();
+  let normalized = path.resolve(p);
+  try {
+    normalized = canonicalRealpath(normalized);
+  } catch {
+    // 目录可能已迁移或来自历史会话记录，退回 path.resolve。
+  }
+  const posix = normalized.replaceAll("\\", "/");
+  return CASE_INSENSITIVE_FS ? posix.toLowerCase() : posix;
 }
 
 function encodeClaudeProjectDirName(realRoot) {
@@ -408,7 +417,31 @@ function buildRootMatchSet(projectRoot, realRoot) {
   return new Set([normalizePathForMatch(realRoot), normalizePathForMatch(path.resolve(projectRoot))]);
 }
 
-function listClaudeProjectFiles(realRoot, sinceMs, env) {
+function claudeSessionBelongsToProject(filePath, rootMatchSet) {
+  let sawAnyCwd = false;
+  let matched = false;
+  forEachFileLineSync(filePath, (line, lineNo) => {
+    if (lineNo > SESSION_PREVIEW_MAX_LINES) return false;
+    if (!line || !line.includes('"cwd"')) return;
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (typeof obj.cwd !== "string" || !obj.cwd.trim()) return;
+    sawAnyCwd = true;
+    if (rootMatchSet.has(normalizePathForMatch(obj.cwd))) {
+      matched = true;
+      return false;
+    }
+  });
+  // 若文件内显式携带了 cwd 但无一匹配当前项目（如 Claude 编码把 app-one 与 app_one 映射到同目录），严格拒绝串读；
+  // 仅当整文件完全未携带 cwd 字段（最小合成/历史日志）时按目录归属放行。
+  return !sawAnyCwd || matched;
+}
+
+function listClaudeProjectFiles(realRoot, sinceMs, env, rootMatchSet = null) {
   const claudeBase = env.FLOWER_MEM_CLAUDE_DIR || path.join(os.homedir(), ".claude", "projects");
   const claudeProjectDir = path.join(claudeBase, encodeClaudeProjectDirName(realRoot));
   if (!fs.existsSync(claudeProjectDir)) return [];
@@ -431,6 +464,7 @@ function listClaudeProjectFiles(realRoot, sinceMs, env) {
       continue;
     }
     if (sinceMs !== null && stat.mtimeMs < sinceMs) continue;
+    if (rootMatchSet && !claudeSessionBelongsToProject(abs, rootMatchSet)) continue;
     files.push({
       provider: "claude",
       abs,
@@ -544,7 +578,7 @@ function searchLocalProviderSessions(projectRoot, realRoot, queryObj, sinceMs, l
   const hits = [];
 
   // 1. Claude 本地项目会话目录（流式分块扫描，完整覆盖已压缩长会话）
-  const claudeFiles = listClaudeProjectFiles(realRoot, sinceMs, env);
+  const claudeFiles = listClaudeProjectFiles(realRoot, sinceMs, env, rootMatchSet);
   const claudeTarget = claudeFiles.slice(0, maxSessions);
   for (const fileInfo of claudeTarget) {
     forEachFileLineSync(fileInfo.abs, (line, lineNo) => {
@@ -615,7 +649,7 @@ function searchLocalProviderSessions(projectRoot, realRoot, queryObj, sinceMs, l
   };
 }
 
-function readFirstUserPrompt(fileInfo) {
+function readFirstUserPrompt(fileInfo, rootMatchSet) {
   let firstUserPrompt = "";
   forEachFileLineSync(fileInfo.abs, (line, lineNo) => {
     if (lineNo > SESSION_PREVIEW_MAX_LINES) return false;
@@ -629,6 +663,9 @@ function readFirstUserPrompt(fileInfo) {
     try {
       obj = JSON.parse(line);
     } catch {
+      return;
+    }
+    if (fileInfo.provider === "claude" && typeof obj.cwd === "string" && !rootMatchSet.has(normalizePathForMatch(obj.cwd))) {
       return;
     }
     const entry = fileInfo.provider === "claude"
@@ -666,7 +703,7 @@ export function listProjectSessions(projectRoot, options = {}) {
 
   const candidates = [];
   if (provider === "all" || provider === "claude") {
-    candidates.push(...listClaudeProjectFiles(realRoot, sinceMs, env).slice(0, limit));
+    candidates.push(...listClaudeProjectFiles(realRoot, sinceMs, env, rootMatchSet).slice(0, limit));
   }
   if (provider === "all" || provider === "codex") {
     candidates.push(...listCodexProjectFiles(rootMatchSet, sinceMs, env, limit).files);
@@ -686,7 +723,7 @@ export function listProjectSessions(projectRoot, options = {}) {
       pathRef: item.pathRef,
       updatedAt: new Date(item.mtimeMs).toISOString().slice(0, 10),
       sizeBytes: item.sizeBytes,
-      firstUserPrompt: readFirstUserPrompt(item),
+      firstUserPrompt: readFirstUserPrompt(item, rootMatchSet),
     })),
   };
 }
@@ -711,7 +748,7 @@ function resolveProjectSessionFile(projectRoot, realRoot, sessionRef, env) {
   const matches = [];
 
   if (!explicitProvider || explicitProvider === "claude") {
-    for (const item of listClaudeProjectFiles(realRoot, null, env)) {
+    for (const item of listClaudeProjectFiles(realRoot, null, env, rootMatchSet)) {
       const fLow = item.file.toLowerCase();
       const idLow = item.id.toLowerCase();
       if (fLow === needleLower || idLow === needleLower || idLow.startsWith(needleLower)) {

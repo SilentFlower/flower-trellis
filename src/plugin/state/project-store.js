@@ -190,7 +190,10 @@ export class ProjectStore {
       if (!stat.isDirectory()) {
         throw new PluginPathError(`项目根必须是目录:${this.projectRoot}`, { path: this.projectRoot });
       }
-      return this.fileSystem.realpathSync(this.projectRoot);
+      const realpathFn = typeof this.fileSystem.realpathSync?.native === "function"
+        ? this.fileSystem.realpathSync.native
+        : this.fileSystem.realpathSync;
+      return realpathFn.call(this.fileSystem, this.projectRoot);
     } catch (error) {
       if (error instanceof PluginError) throw error;
       throw new PluginIoError(`无法读取项目根:${this.projectRoot}`, {
@@ -217,7 +220,10 @@ export class ProjectStore {
         if (error?.code !== "ENOENT") throw error;
         this.fileSystem.mkdirSync(directory, { recursive: true });
       }
-      const realDirectory = this.fileSystem.realpathSync(directory);
+      const realpathFn = typeof this.fileSystem.realpathSync?.native === "function"
+        ? this.fileSystem.realpathSync.native
+        : this.fileSystem.realpathSync;
+      const realDirectory = realpathFn.call(this.fileSystem, directory);
       if (!isWithin(realRoot, realDirectory)) {
         throw new PluginPathError(`${label} 通过软链逃逸项目`, { path: label });
       }
@@ -240,7 +246,10 @@ export class ProjectStore {
       if (!stat.isDirectory()) {
         throw new PluginPathError(".flower 必须是目录", { path: ".flower" });
       }
-      const realFlowerDir = this.fileSystem.realpathSync(this.flowerDir);
+      const realpathFn = typeof this.fileSystem.realpathSync?.native === "function"
+        ? this.fileSystem.realpathSync.native
+        : this.fileSystem.realpathSync;
+      const realFlowerDir = realpathFn.call(this.fileSystem, this.flowerDir);
       if (!isWithin(realRoot, realFlowerDir)) {
         throw new PluginPathError(".flower 通过软链逃逸项目", { path: ".flower" });
       }

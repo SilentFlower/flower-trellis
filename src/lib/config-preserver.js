@@ -31,6 +31,34 @@ function leadingWhitespace(line) {
   return line.match(/^\s*/)?.[0] || "";
 }
 
+/** 返回一行是否是未注释的顶层 YAML key，并提取去引号后的 key 名。 */
+function parseTopLevelKeyName(line) {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith("#") || leadingWhitespace(line)) return null;
+  const match = trimmed.match(/^(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^:#\s][^:#]*?))\s*:/);
+  if (!match) return null;
+  return (match[1] ?? match[2] ?? match[3] ?? "").trim() || null;
+}
+
+/**
+ * 列出 YAML 文本中全部未注释的顶层配置键（按出现顺序去重）。
+ *
+ * @param {string} content YAML 文本
+ * @returns {string[]} 顶层键列表
+ */
+export function listTopLevelKeys(content) {
+  const keys = [];
+  const seen = new Set();
+  for (const line of splitYamlLines(String(content || ""))) {
+    const key = parseTopLevelKeyName(line);
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      keys.push(key);
+    }
+  }
+  return keys;
+}
+
 /** 判断一行是否是未注释的顶层 YAML key（支持裸键及单/双引号键）。 */
 function isTopLevelKey(line) {
   const trimmed = line.trim();

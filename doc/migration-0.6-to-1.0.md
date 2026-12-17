@@ -25,7 +25,7 @@
 升级全局 CLI 到 `1.0` 后，先在目标项目运行 `--dry-run` 查看三栏透明预览：
 
 ```bash
-# 全局升级 CLI（beta 体验版使用 flower-trellis@beta）
+# 全局升级 CLI（1.0 预览版使用 flower-trellis@next，beta 版使用 flower-trellis@beta）
 npm i -g flower-trellis@latest
 
 # 进入项目目录，零写盘查看变更明细
@@ -51,8 +51,9 @@ ft self-update --target . --yes
 # 单项目升级
 ft update --target .
 
-# 批量扫描父目录下所有项目升级
-ft update-all --root /path/to/projects
+# 批量扫描父目录下所有项目：先 --dry-run 预览，再传 --yes 执行升级
+ft update-all --root /path/to/projects --dry-run
+ft update-all --root /path/to/projects --yes
 ```
 
 ### 3. 升级后建议复核项
@@ -83,12 +84,12 @@ npm uninstall -g @mindfoldhq/trellis
 
 当 `ft update` 检测到 `.trellis/.version` 为 `0.5.x` / `0.6.x`（或存在旧 `flower/skill-garden` 锁）时，执行以下五步确定性事务：
 
-1. **全量事务快照与原子回滚**：在写盘前对 `.trellis/`、`.claude/`、`.codex/`、`.agents/`、`.flower/`、`AGENTS.md`、`.mcp.json` 建立快照与时间戳备份（`.trellis/.backup-<timestamp>`，受 `--backup-retention` 管控）。任一步骤异常即触发全量原子回滚，零半升级脏态。
+1. **全量事务快照与原子回滚**：在写盘前对 `.trellis/`、`.claude/`、`.codex/`、`.agents/`、`.flower/`、`AGENTS.md`、`.mcp.json` 建立项目外事务快照；首次 `0.5.x` / `0.6.x` → `1.0` 迁移还会将升级前受管文件完整落盘至时间戳备份 `.trellis/.backup-<timestamp>/`（受 `--backup-retention` 管控）。任一步骤异常即触发全量原子回滚，零半升级脏态。
 2. **神圣白名单（绝对零触碰）**：
    - `.trellis/spec/**`（含 `guides/e2e-playbook.md`）、`.trellis/tasks/**`、`.trellis/.developer`；
    - 所有项目自定义 Skill 与 Agent（不在旧 `0.5` / `0.6` 冻结清单内的目录）；
    - 所有第三方外部 Plugin（GitHub / GitLab / 本地来源）及其锁文件；
-   - `.trellis/config.yaml` 中的用户配置段（`packages`、`default_package`、`red_team`、`channel`、`session_auto_commit`）经 `config-preserver` 无损合并。
+   - `.trellis/config.yaml` 中的核心用户配置段（`packages`、`default_package`、`red_team`、`channel`、`session_auto_commit`）经 `config-preserver` 无损合并；若旧 `config.yaml` 含有白名单外的自定义顶层键，迁移前会将原始 `config.yaml` 完整归档至 `.trellis/.legacy-preserved/.trellis/config.yaml` 并在报告中显式告警。
 3. **旧托管垃圾退场与历史工作区归档**：
    - **未修改旧托管文件（命中冻结基线哈希）**：自动删除；
    - **已修改旧托管文件（用户手动定制过）**：**即使传入 `--force`（含 `0.6.14` `self-update` 自动透传）也严禁静默删除或覆盖**，完整保留权限位并移入 `.trellis/.legacy-preserved/<原相对路径>`；
@@ -150,4 +151,4 @@ GitHub / GitLab / 本地来源的第三方插件在 `.flower/plugins.json` 与 `
 - **单文件恢复**：如果某个曾经手动修改过的旧文件被归档，可直接从 `.trellis/.legacy-preserved/<原相对路径>` 取回对照合并。
 - **整仓回滚**：
   - Git 托管项目可直接用 `git status` / `git checkout` / `git restore` 回退工作区变更；
-  - 每次真实 `ft update` 前均会自动留存完整备份目录 `.trellis/.backup-<timestamp>/`（包含升级前的 `.trellis/`、`.claude/`、`.codex/`、`.agents/`、`.flower/`、`AGENTS.md`），必要时可整目录拷回并装回旧版 CLI（`npm i -g flower-trellis@0.6.14`）。
+  - 每次 `0.5.x` / `0.6.x` → `1.0` 首次迁移均会在项目内留存完整备份目录 `.trellis/.backup-<timestamp>/`（包含升级前的 `.trellis/`、`.claude/`、`.codex/`、`.agents/`、`.flower/`、`AGENTS.md`，受 `--backup-retention` 管控），必要时可整目录拷回并装回旧版 CLI（`npm i -g flower-trellis@0.6.14`）；常规 1.0 升级则以项目外事务快照保障异常回滚，被覆写的本地魔改受管文件统一归档于 `.trellis/.legacy-preserved/`。

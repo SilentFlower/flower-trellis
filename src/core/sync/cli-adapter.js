@@ -55,6 +55,13 @@ export function printV1UpdateReport(report, output = console) {
   const migrateNote = report.migratedFrom ? ` (${report.migratedFrom} → ${report.version})` : ` (${report.version})`;
   output.log(`Flower Trellis 1.0 升级${modeLabel}${migrateNote}`);
   output.log(`  · 启用平台: ${report.platforms.join(", ")}`);
+  if (report.previousVersion && report.previousVersion !== report.version) {
+    const relTag = report.versionRelation ? ` [${report.versionRelation}]` : "";
+    output.log(`  · 版本变化: ${report.previousVersion} → ${report.version}${relTag}`);
+  }
+  if (report.backupDir) {
+    output.log(`  · 完整备份: ${report.backupDir}`);
+  }
 
   printSection(output, "【新增 / 更新】", report.addedOrUpdated);
   printSection(output, "【自动清理】", report.deleted);

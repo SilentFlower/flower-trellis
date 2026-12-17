@@ -250,3 +250,35 @@ test("M2a 输出模板渲染守卫精准识别四类折叠缺陷并豁免嵌套�
   assert.deepEqual(kinds, ["bare-paragraph", "bullet-char", "yaml-block", "list-borne-finding"]);
 });
 
+test("M2a Codex #9/#10 与工作流/发布/文档一致性守卫", () => {
+  // Codex #9：ft-update 对 self-update / update-all 的预演必须提示带 --force 对齐真实覆写集合。
+  const ftUpdate = fs.readFileSync(path.join(ROOT, "templates/skills/ft-update/SKILL.md"), "utf8");
+  assert.match(ftUpdate, /ft update --force --dry-run --json --target <target>/);
+  assert.match(ftUpdate, /高于.*本机 CLI/);
+
+  // Codex #10：release.yml 必须采用全串正则校验合法标签，拒绝含 -beta./-next. 子串的畸形标签。
+  const releaseYml = fs.readFileSync(path.join(ROOT, ".github/workflows/release.yml"), "utf8");
+  assert.match(releaseYml, /\^v\[0-9\]\+\\.\[0-9\]\+\\.\[0-9\]\+-next\\\.\[0-9\]\+\$/);
+  assert.match(releaseYml, /\^v\[0-9\]\+\\.\[0-9\]\+\\.\[0-9\]\+-beta\\\.\[0-9\]\+\$/);
+  assert.match(releaseYml, /\^v\[0-9\]\+\\.\[0-9\]\+\\.\[0-9\]\+\$/);
+
+  // 工作流、ft-design、ft-loop、README、迁移指南与 ROADMAP 一致性校验。
+  const workflow = fs.readFileSync(path.join(ROOT, "templates/workflow.md"), "utf8");
+  assert.match(workflow, /待用户确认后再执行本地 `git commit`/);
+  assert.match(workflow, /--require-red-team/);
+  const ftDesign = fs.readFileSync(path.join(ROOT, "templates/skills/ft-design/SKILL.md"), "utf8");
+  assert.match(ftDesign, /ft red-team start --mode design/);
+  assert.match(ftDesign, /ft red-team wait <jobId>/);
+  const ftLoop = fs.readFileSync(path.join(ROOT, "templates/skills/ft-loop/SKILL.md"), "utf8");
+  assert.match(ftLoop, /--require-red-team/);
+  assert.match(ftLoop, /人工明确授权时允许 `--force` 放行/);
+  const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+  assert.match(readme, /flower-trellis@next/);
+  assert.match(readme, /--install-hc` \/ `--no-install-hc` 适用于 `ft init` 与 `ft update`/);
+  const migrationDoc = fs.readFileSync(path.join(ROOT, "doc/migration-0.6-to-1.0.md"), "utf8");
+  assert.match(migrationDoc, /ft update-all --root \/path\/to\/projects --yes/);
+  const roadmap = fs.readFileSync(path.join(ROOT, "ROADMAP.md"), "utf8");
+  assert.match(roadmap, /历史设计文档说明/);
+});
+
+

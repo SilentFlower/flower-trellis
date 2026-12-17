@@ -160,6 +160,7 @@ async function executeSelfUpdate(ctx) {
     ignorePromptSuppression: true,
   }));
   const shouldInstallFlower = !projectOnly && check.status === "update_available" && check.recommendation;
+  const isProjectAheadWithoutCliUpgrade = !shouldInstallFlower && check.project?.versionRelation === "ahead";
   const effectiveSafety = check.safety || safetyState(
     ctx.target,
     projectOnly ? "project_out_of_sync" : check.status,
@@ -173,8 +174,12 @@ async function executeSelfUpdate(ctx) {
     } else {
       console.log("  · 全局升级:跳过");
     }
-    console.log(`  · 项目更新:${projectUpdateCommand(ctx.target, forwarded)}`);
-    console.log(`  · 当前状态:${check.status}`);
+    if (isProjectAheadWithoutCliUpgrade) {
+      console.log(`  · 项目更新:跳过（项目版本 ${check.project?.flowerVersion} 高于本机 CLI ${check.current?.flowerVersion}，拒绝降级）`);
+    } else {
+      console.log(`  · 项目更新:${projectUpdateCommand(ctx.target, forwarded)}`);
+    }
+    console.log(`  · 当前状态:${check.status}${check.project?.versionRelation ? ` (${check.project.versionRelation})` : ""}`);
     console.log(`  · 目标:${ctx.target}`);
     console.log(`  · 当前 flower:${check.current?.flowerVersion || "unknown"}`);
     console.log(`  · 项目 flower:${check.project?.flowerVersion || "unknown"}`);
@@ -190,6 +195,7 @@ async function executeSelfUpdate(ctx) {
       target: ctx.target,
       write: false,
       current_status: check.status,
+      version_relation: check.project?.versionRelation || null,
       post_action_preview: "run_trellis_push_after_real_update",
       release_notes: check.releaseNotes || null,
     });
@@ -198,6 +204,12 @@ async function executeSelfUpdate(ctx) {
 
   if (!yes) {
     throw new Error("self-update 执行写入前需要 --yes;如需预览请使用 --dry-run");
+  }
+
+  if (isProjectAheadWithoutCliUpgrade) {
+    throw new Error(
+      `当前项目版本（${check.project?.flowerVersion}）高于本机 CLI（${check.current?.flowerVersion}），拒绝通过 self-update 反向降级项目；请先升级本机 CLI`,
+    );
   }
 
   if (!shouldInstallFlower && !projectOnly && check.status !== "project_out_of_sync") {

@@ -7,7 +7,9 @@ applies_to: [src/core/sync/**, src/lib/update-transaction.js, src/lib/config-pre
 ## 写盘前事务与零写盘预览
 
 - `ft update --dry-run` 与 `ft init --dry-run` 必须保持**绝对零写盘**：不仅跳过模板同步，还必须跳过可能创建 `.flower/update-check.tmp` 的 `checkForUpdate` 与遥测入队。
-- 任何真实 `update` / 迁移写盘前，必须通过 `src/lib/update-transaction.js` 对 `.trellis/`、`.claude/`、`.codex/`、`.agents/`、`.flower/`、`AGENTS.md`、`.mcp.json` 建立完整快照，且在落盘前将全部计划触达路径纳入快照；任一步骤抛错立即全量原子回滚。
+- 任何真实 `update` / 迁移写盘前，必须通过 `src/lib/update-transaction.js` 对 `.trellis/`、`.claude/`、`.codex/`、`.agents/`、`.flower/`、`AGENTS.md`、`.mcp.json` 建立完整快照，且在落盘前将全部计划触达路径纳入快照；任一步骤抛错立即全量原子回滚。首次 `0.5.x` / `0.6.x` → `1.0` 迁移还会落盘 `.trellis/.backup-<timestamp>/`（受 `--backup-retention` 管控）。
+- **旧内置垂直技能改名与冲突安全归档**：旧 `aliyun-dms-query` / `aliyun-sls-query` → `aliyun-ops` 迁移内置于 `src/core/sync/engine.js` 事务计划中，严格遵守启用平台范围、纳入 `--dry-run` 预览与快照回滚，并通过 `resolveArchiveDestination`（`.1` / `.2` 递增后缀）确保多次自定义归档绝不覆盖既有归档。
+- **版本变化显式计入变更报告**：`updateProject` 当 `.trellis/.version` 与本机 CLI 版本不同时将 `.trellis/.version` 计入 `addedOrUpdated` 与 `changed`，并基于 5 态 `classifyVersionRelation` 输出 `previousVersion` / `versionRelation` 及跨通道/倒退告警。
 
 ## 三方哈希与神圣白名单（P0 数据安全红线）
 
@@ -20,6 +22,6 @@ applies_to: [src/core/sync/**, src/lib/update-transaction.js, src/lib/config-pre
 ## 宿主配置精准清理与可选插件提示
 
 - `src/core/sync/host-config.js` 在 `.claude/settings.json`、`.codex/hooks.json`、`.codex/config.toml` 中按旧 Flower/Trellis 标记精准移除废弃 Python Hook，写入纯 Node.js `ft hook session-start` / `ft hook telemetry`，并在启用 `codex` 时通过 `src/lib/toml-default-adapter.js` 无损补齐 `.codex/config.toml` 缺失的 `project_doc_fallback_filenames = ["AGENTS.md"]` 与 `features.default_mode_request_user_input = true`（严禁覆盖用户显式配置，语法损坏时 fail-closed 保留原文），完整保留用户自配 Hook、环境变量与配置段落。
-- `.trellis/config.yaml` 通过 `src/lib/config-preserver.js` 无损保留 `packages`、`default_package`、`red_team`、`channel`、`session_auto_commit`；首次 `ft init` 创建缺失的 `.trellis/config.yaml` 时，经 `src/lib/workspace-packages.js` 自动探测 `.gitmodules`（标 `type: submodule`）与 1~2 级独立 `.git/` 子仓（标 `git: true`，自动重名消歧、跳过构建缓存）生成初始 `packages:` 段，单仓保持零额外输出。
+- `.trellis/config.yaml` 通过 `src/lib/config-preserver.js` 无损保留 `packages`、`default_package`、`red_team`、`channel`、`session_auto_commit`；旧版迁移时若检测到白名单外自定义顶层键，必须在写盘前将原 `.trellis/config.yaml` 归档至 `.trellis/.legacy-preserved/` 并输出告警。首次 `ft init` 创建缺失的 `.trellis/config.yaml` 时，经 `src/lib/workspace-packages.js` 自动探测 `.gitmodules`（标 `type: submodule`）与 1~2 级独立 `.git/` 子仓（标 `git: true`，自动重名消歧、跳过构建缓存）生成初始 `packages:` 段，单仓保持零额外输出。
 - `flower/java-maven` 装回提示仅在项目根目录或一层子目录存在 `pom.xml`，或用户魔改过旧 Maven 验证脚本时触发，并自动过滤已安装插件；不得因 0.6 全量旧文件或空 `.runtime` 目录向非 Java 仓误报。
 - 停用态（`ft disable`）下严禁静默执行 `ft update` 或 `ft uninstall`，必须引导先 `ft enable`。

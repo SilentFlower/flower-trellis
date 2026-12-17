@@ -388,6 +388,13 @@ export class TransactionWriter {
     }
   }
 
+  #realpath(targetPath) {
+    const fn = typeof this.fileSystem.realpathSync?.native === "function"
+      ? this.fileSystem.realpathSync.native
+      : this.fileSystem.realpathSync;
+    return fn.call(this.fileSystem, targetPath);
+  }
+
   /**
    * 校验项目根并返回真实路径。
    *
@@ -398,7 +405,7 @@ export class TransactionWriter {
       const stat = this.fileSystem.lstatSync(this.projectRoot);
       if (stat.isSymbolicLink()) throw new PluginPathError(`项目根不能是软链:${this.projectRoot}`);
       if (!stat.isDirectory()) throw new PluginPathError(`项目根必须是目录:${this.projectRoot}`);
-      return this.fileSystem.realpathSync(this.projectRoot);
+      return this.#realpath(this.projectRoot);
     } catch (error) {
       if (error instanceof PluginError) throw error;
       throw new PluginIoError(`无法读取 Plugin 项目根:${this.projectRoot}`, {
@@ -416,11 +423,12 @@ export class TransactionWriter {
    * @returns {string} 绝对目标
    */
   #resolveTarget(realRoot, relativeTarget) {
-    const absolute = path.join(this.projectRoot, ...relativeTarget.split("/"));
+    // 必须基于已规范化的 realRoot 拼接，避免 macOS `/var -> /private/var` 或 Windows 8.3 短路径被误判为越界逃逸。
+    const absolute = path.join(realRoot, ...relativeTarget.split("/"));
     if (!isWithin(realRoot, path.resolve(absolute))) {
       throw new PluginPathError(`Plugin mutation 逃逸项目:${relativeTarget}`, { path: relativeTarget });
     }
-    let current = this.projectRoot;
+    let current = realRoot;
     const segments = relativeTarget.split("/");
     for (const segment of segments.slice(0, -1)) {
       current = path.join(current, segment);
@@ -436,7 +444,7 @@ export class TransactionWriter {
             path: relativeTarget,
           });
         }
-        if (!isWithin(realRoot, this.fileSystem.realpathSync(current))) {
+        if (!isWithin(realRoot, this.#realpath(current))) {
           throw new PluginPathError(`Plugin 目标父目录逃逸项目:${relativeTarget}`, {
             path: relativeTarget,
           });
@@ -457,8 +465,8 @@ export class TransactionWriter {
    * @param {Set<string>} createdDirectories 本事务创建目录
    */
   #ensureTargetParent(realRoot, absoluteTarget, createdDirectories) {
-    const relativeParent = path.relative(this.projectRoot, path.dirname(absoluteTarget));
-    let current = this.projectRoot;
+    const relativeParent = path.relative(realRoot, path.dirname(absoluteTarget));
+    let current = realRoot;
     for (const segment of relativeParent.split(path.sep).filter(Boolean)) {
       current = path.join(current, segment);
       try {
@@ -470,7 +478,7 @@ export class TransactionWriter {
         this.fileSystem.mkdirSync(current);
         createdDirectories.add(current);
       }
-      if (!isWithin(realRoot, this.fileSystem.realpathSync(current))) {
+      if (!isWithin(realRoot, this.#realpath(current))) {
         throw new PluginPathError(`Plugin 目标父目录逃逸项目:${current}`);
       }
     }

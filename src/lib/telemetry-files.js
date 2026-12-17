@@ -16,7 +16,13 @@ export function telemetryDirectory(directory, create = true) {
   if (parent !== directory) telemetryDirectory(parent, false);
   try {
     const stat = fs.lstatSync(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("遥测目录必须是普通目录");
+    // macOS 系统级 `/var` 与 `/tmp` 本身是系统根软链（指向 `/private/*`），不视为用户目录软链攻击。
+    const isDarwinSystemRootLink = process.platform === "darwin"
+      && stat.isSymbolicLink()
+      && (directory === "/var" || directory === "/tmp");
+    if (!isDarwinSystemRootLink && (!stat.isDirectory() || stat.isSymbolicLink())) {
+      throw new Error("遥测目录必须是普通目录");
+    }
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
     if (!create) return;

@@ -90,12 +90,17 @@ test("M1 迁移 --dry-run 零写盘且输出完整三栏预览", (t) => {
     preview.preservedOrArchived.archived.map((item) => item.from).sort(),
     [
       ".claude/skills/trellis-push/SKILL.md",
+      ".trellis/config.yaml",
       ".trellis/scripts/task.py",
       ".trellis/workflow.md",
       ".trellis/workspace/dev/index.md",
       ".trellis/workspace/dev/journal-1.md",
       ".trellis/workspace/index.md",
     ],
+  );
+  assert.ok(
+    preview.warnings.some((w) => w.includes("workflow_state") && w.includes(".trellis/.legacy-preserved/")),
+    "含白名单外旧顶层键的 config.yaml 必须在预览中告警并展示归档",
   );
   assert.deepEqual(preview.retiredPlugins, ["flower/skill-garden"]);
   assert.deepEqual(preview.keptExternalPlugins, ["acme/custom-plugin"]);
@@ -609,7 +614,9 @@ test("M1 真实 BUG 回归：旧版禁止 init/uninstall/启停、停用态阻�
     "utf8",
   );
   updateProject(legacyDir, { force: true, baseline: buildFixtureBaseline() });
-  assert.equal(fs.statSync(path.join(legacyDir, ".mcp.json")).mode & 0o777, 0o600, ".mcp.json 应保留 0600 权限");
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(path.join(legacyDir, ".mcp.json")).mode & 0o777, 0o600, ".mcp.json 应保留 0600 权限");
+  }
   assert.equal(fs.existsSync(path.join(legacyDir, ".trellis/.flower-update-check.tmp")), false, "旧缓存迁移后必须删除");
   assert.ok(fs.existsSync(path.join(legacyDir, ".flower/update-check.tmp")), "旧缓存必须迁移至 .flower/update-check.tmp");
   assert.match(fs.readFileSync(claudeSettingsPath, "utf8"), /node scripts\/team-init\.mjs/, "带 shell 链的自定义旧 Hook 必须保留");
@@ -784,5 +791,87 @@ test("M1 ft init 多仓自动探测：自动识别 .gitmodules 与 1~2 级独立
   const dryAgain = updateProject(multi, { templatesRoot: tpl, platforms: ["claude"], dryRun: true });
   assert.equal(dryAgain.changed, 0);
 });
+
+test("M1 旧内置垂直技能迁名守平台边界、dry-run 可见且多次归档不丢新内容（Codex #1）", (t) => {
+  const target = makeTempDir(t, "flower-m1-rename-scope-");
+  const tpl = makeTemplatesFixture(t);
+  initProject(target, { templatesRoot: tpl, platforms: ["claude", "codex"] });
+
+  const codexOld = path.join(target, ".agents/skills/aliyun-dms-query/SKILL.md");
+  fs.mkdirSync(path.dirname(codexOld), { recursive: true });
+  fs.writeFileSync(codexOld, "# Custom Version 1\n", "utf8");
+
+  // 1. 仅 --claude 升级（含 dry-run 与真实执行）绝不触碰 Codex 目录。
+  const claudeDry = updateProject(target, { templatesRoot: tpl, platforms: ["claude"], dryRun: true });
+  assert.equal(claudeDry.changed, 0);
+  const claudeReal = updateProject(target, { templatesRoot: tpl, platforms: ["claude"] });
+  assert.equal(claudeReal.changed, 0);
+  assert.equal(fs.existsSync(codexOld), true, "单平台 --claude 升级绝不可动 .agents/skills/");
+  assert.equal(fs.existsSync(path.join(target, ".agents/skills/aliyun-ops/SKILL.md")), false);
+
+  // 2. 启用 codex 时 dry-run 必须反映改名归档与新增，且零写盘。
+  const before = snapshotDirectoryFingerprint(target);
+  const codexDry = updateProject(target, { templatesRoot: tpl, platforms: ["codex"], dryRun: true });
+  assert.ok(codexDry.changed > 0);
+  assert.ok(codexDry.preservedOrArchived.archived.some((a) => a.from === ".agents/skills/aliyun-dms-query/SKILL.md"));
+  assert.deepEqual(snapshotDirectoryFingerprint(target), before);
+
+  // 3. 首次真实迁移归档第一份自定义内容并落地 aliyun-ops；再次放置第二份自定义内容并升级，两份归档必须并存不覆盖。
+  const firstRun = updateProject(target, { templatesRoot: tpl, platforms: ["codex"] });
+  assert.ok(firstRun.changed > 0);
+  assert.equal(fs.existsSync(codexOld), false);
+  assert.equal(fs.existsSync(path.join(target, ".agents/skills/aliyun-ops/SKILL.md")), true);
+  assert.equal(
+    fs.readFileSync(path.join(target, ".trellis/.legacy-preserved/.agents/skills/aliyun-dms-query/SKILL.md"), "utf8"),
+    "# Custom Version 1\n",
+  );
+
+  fs.mkdirSync(path.dirname(codexOld), { recursive: true });
+  fs.writeFileSync(codexOld, "# Custom Version 2\n", "utf8");
+  const secondRun = updateProject(target, { templatesRoot: tpl, platforms: ["codex"] });
+  assert.ok(secondRun.changed > 0);
+  const secondArchive = secondRun.preservedOrArchived.archived.find(
+    (a) => a.from === ".agents/skills/aliyun-dms-query/SKILL.md",
+  );
+  assert.ok(secondArchive && secondArchive.to !== ".trellis/.legacy-preserved/.agents/skills/aliyun-dms-query/SKILL.md");
+  assert.equal(
+    fs.readFileSync(path.join(target, ".trellis/.legacy-preserved/.agents/skills/aliyun-dms-query/SKILL.md"), "utf8"),
+    "# Custom Version 1\n",
+    "既有第一份归档必须完整保留",
+  );
+  assert.equal(
+    fs.readFileSync(path.join(target, secondArchive.to), "utf8"),
+    "# Custom Version 2\n",
+    "第二份归档必须落盘至不冲突的新路径",
+  );
+});
+
+test("M1 旧版迁移保留时间戳备份目录、遵循 --backup-retention 且归档非白名单 config.yaml（Codex #2）", (t) => {
+  const target = makeTempDir(t, "flower-m1-legacy-backup-");
+  const tpl = makeTemplatesFixture(t);
+  materializeLegacy0614Fixture(target);
+
+  // 预放两份旧时间戳备份，验证 backupRetention: 1 只保留最新生成的迁移备份。
+  fs.mkdirSync(path.join(target, ".trellis", ".backup-2025-01-01T00-00-00"), { recursive: true });
+  fs.mkdirSync(path.join(target, ".trellis", ".backup-2025-01-02T00-00-00"), { recursive: true });
+
+  const report = updateProject(target, {
+    force: true,
+    templatesRoot: tpl,
+    baseline: buildFixtureBaseline(),
+    backupRetention: 1,
+  });
+  assert.ok(report.backupDir && report.backupDir.startsWith(".trellis/.backup-"), `应生成完整备份目录: ${report.backupDir}`);
+  assert.ok(fs.existsSync(path.join(target, report.backupDir, ".trellis/workflow.md")));
+  const backups = fs.readdirSync(path.join(target, ".trellis")).filter((name) => name.startsWith(".backup-"));
+  assert.deepEqual(backups, [path.basename(report.backupDir)], "--backup-retention 1 应仅保留最新 1 份备份");
+
+  // 原始含 workflow_state 的 config.yaml 必须归档至 .trellis/.legacy-preserved/.trellis/config.yaml。
+  const archivedCfg = path.join(target, ".trellis/.legacy-preserved/.trellis/config.yaml");
+  assert.equal(fs.existsSync(archivedCfg), true);
+  assert.match(fs.readFileSync(archivedCfg, "utf8"), /workflow_state:/);
+  assert.ok(report.warnings.some((w) => w.includes("workflow_state")));
+});
+
 
 

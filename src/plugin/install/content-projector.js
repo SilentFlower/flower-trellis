@@ -13,6 +13,7 @@ import {
   normalizeContentSelection,
   selectContentSkillEntries,
 } from "../content-selection.js";
+import { canonicalRealpath } from "../../core/sync/hash.js";
 import { hashContent, hashFileIfExists } from "./content-hash.js";
 
 const CONTENT_KINDS = ["skills", "specs", "assets", "scripts", "tests"];
@@ -215,9 +216,9 @@ export function projectPluginContent(options) {
             assertSafePosixRelativePath(target, "Plugin 投影目标");
             const absoluteTarget = path.join(options.projectRoot, ...target.split("/"));
             const realParent = fs.existsSync(path.dirname(absoluteTarget))
-              ? fs.realpathSync(path.dirname(absoluteTarget))
+              ? canonicalRealpath(path.dirname(absoluteTarget))
               : null;
-            if (realParent && !isWithin(fs.realpathSync(options.projectRoot), realParent)) {
+            if (realParent && !isWithin(canonicalRealpath(options.projectRoot), realParent)) {
               throw new PluginPathError(`Plugin 投影父目录逃逸项目:${target}`, { path: target });
             }
             const canonical = fs.readFileSync(file.absolutePath);

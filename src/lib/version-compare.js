@@ -110,6 +110,37 @@ export function compareVersions(a, b) {
 }
 
 /**
+ * 统一判定项目版本与目标（或本机 CLI）版本的五态关系，消除各入口口径冲突。
+ *
+ * - `equal`：版本字符串完全一致；
+ * - `behind`：项目版本低于目标版本；
+ * - `ahead`：项目版本高于目标版本（严禁据此反向降级项目）；
+ * - `cross_channel`：主次补丁相同但处于不同预发布通道（如 `1.0.0-beta.1` vs `1.0.0-next.1`）；
+ * - `unknown`：任一版本号缺失或无法解析。
+ *
+ * @param {string|null|undefined} projectVersion 项目记录版本
+ * @param {string|null|undefined} targetVersion 本机 CLI 或目标版本
+ * @returns {"equal"|"behind"|"ahead"|"cross_channel"|"unknown"} 五态版本关系
+ */
+export function classifyVersionRelation(projectVersion, targetVersion) {
+  const proj = typeof projectVersion === "string" ? projectVersion.trim() : "";
+  const target = typeof targetVersion === "string" ? targetVersion.trim() : "";
+  if (!proj || !target) return "unknown";
+  if (proj === target) return "equal";
+  const pv = parseVersion(proj);
+  const tv = parseVersion(target);
+  if (!pv || !tv) return "unknown";
+  const cmp = compareVersions(proj, target);
+  if (cmp === -1) return "behind";
+  if (cmp === 1) return "ahead";
+  // 主次补丁相同且字符串不等、compareVersions 返回 0，说明处于不同 prerelease 通道。
+  if (pv.prerelease[0] && tv.prerelease[0] && pv.prerelease[0] !== tv.prerelease[0]) {
+    return "cross_channel";
+  }
+  return "unknown";
+}
+
+/**
  * 根据当前版本和 npm dist-tags 生成升级推荐。
  *
  * 稳定版只跟随稳定形态的 latest，避免把稳定用户引导到预发布通道；

@@ -1,5 +1,7 @@
 # flower-trellis 1.0 独立化与瘦身 Roadmap
 
+> **历史设计文档说明**：本文记录 1.0 演进阶段的规划与取舍背景（部分早期草案命名如 `ft-plan` 后续已收口为 `ft-prd` 等）。**现行有效的工作流规则、CLI 命令面与模块不变量请以 [`.trellis/workflow.md`](./.trellis/workflow.md)、[`README.md`](./README.md) 及 [`.trellis/spec/`](./.trellis/spec/flower-trellis/index.md) 为准。**
+
 > **核心目标**：彻底解除对已停更上游 `@mindfoldhq/trellis` 的依赖，将 `flower-trellis` 升级为 **100% MIT 净室自研、零原生 C++ 编译依赖、核心零 Python 依赖、轻量高杠杆** 的 AI 工程协作框架；同时硬性保证所有 `0.5.x` / `0.6.x` 存量项目可通过 `ft self-update` / `ft update` **一键无损平滑升级且支持原子回滚**。
 
 ---

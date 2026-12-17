@@ -12,8 +12,8 @@ description: "显式触发的多任务自动推进循环（显式 DAG 依赖、�
 1. **脏基线隔离**：`ft loop start` 记录工作区既有未提交改动（含预暂存文件）为 `protectedBaseline`，后续提交采用 `git commit --only` 严格排除受保护文件，且若基线文件发生漂移则拒绝提交；失败任务遗留改动自动晋升保护，绝不污染独立任务。
 2. **Open Questions 前置门禁**：启动前自动扫描队列内各任务 `prd.md` 的 `Open Questions` 段落，存在未决问题时以 `exit 2` 阻断，必须先向用户确认（无阻塞或显式确认后再启动）。
 3. **显式 DAG 依赖与局部阻断**：支持 `--depends-on <child:parent>` 及 `task.json` `depends_on` 合并并自动检环；某项任务失败仅将传递下游标为 `blocked`，无依赖的并行任务继续推进。
-4. **单项质量闭环与独立硬停损**：通过 `ft loop red-team --mode diff` 绑定 `mode` 与当前改动指纹（最多 2 轮硬停损；`design PASS` 不替代 `diff PASS`，代码变动后自动失效）；通过 `ft loop fail --retry` 独立计入修复预算上限。
-5. **精确本地 `commit-only` 终态**：`ft loop commit` 仅对当前任务自有文件执行本地 `git commit --only`（不传 `--no-verify`、不碰无关暂存），**严禁自动 `git push`、打 tag、发版或部署**。
+4. **单项质量闭环与停损/人工裁决规则**：红队门禁为显式可选项——启动时传 `--require-red-team` 后，`ft loop commit` 由 CLI 硬阻断未绑定有效 `diff PASS` 的任务（`design PASS` 不替代 `diff PASS`，代码变动后自动失效）。单任务红队默认最多 **2 轮停损**（`red_team.max_rounds` 默认 `2`，可按需配置）；满轮仍为 `REVISE` 时停止推进交由用户人工裁决，仅在人工明确授权时允许 `--force` 放行；单测/构建失败通过 `ft loop fail --retry` 独立计入修复预算上限。
+5. **精确本地 `commit-only` 终态与活跃任务锁**：循环运行期间 CLI 自动锁定受管任务的手动 `ft task complete/switch/clear/archive` 操作防止状态脱节；`ft loop commit` 仅对当前任务自有改动范围（`--files` 仅允许在其内收缩，不得夹带未审查文件）执行本地 `git commit --only`（不传 `--no-verify`、不碰无关暂存），**严禁自动 `git push`、打 tag、发版或部署**。
 
 ## 标准推进命令
 

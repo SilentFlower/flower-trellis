@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { canonicalRealpath } from "../core/sync/hash.js";
 
 const SKIP_DIRECTORIES = new Set([".git", ".trellis", ".flower", "node_modules"]);
 const INACTIVE_TASK_STATUSES = new Set(["planning", "completed", "done"]);
@@ -36,7 +37,7 @@ function isFlowerProject(directory) {
 function resolveDirectory(input) {
   if (!input) return { directory: null, reason: "缺少目录路径" };
   try {
-    const directory = fs.realpathSync(path.resolve(input));
+    const directory = canonicalRealpath(path.resolve(input));
     if (!fs.statSync(directory).isDirectory()) {
       return { directory: null, reason: "目标不是目录" };
     }
@@ -113,7 +114,7 @@ export function gitRepositoryRoot(target) {
   });
   if (result.error || result.status !== 0) return null;
   try {
-    return fs.realpathSync(String(result.stdout || "").trim());
+    return canonicalRealpath(String(result.stdout || "").trim());
   } catch {
     return null;
   }

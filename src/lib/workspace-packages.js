@@ -9,7 +9,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { isWithinRoot } from "../core/sync/hash.js";
+import { canonicalRealpath, isWithinRoot } from "../core/sync/hash.js";
 import { readConfiguredPackages } from "./config-preserver.js";
 
 /** 跳过高频构建产物与虚拟环境目录，防止多仓扫描与非 Git 指纹遍历卡慢。 */
@@ -146,7 +146,7 @@ export function discoverNestedGitRepos(realRoot, options = {}) {
       const childStat = fs.lstatSync(childAbs, { throwIfNoEntry: false });
       if (!childStat || childStat.isSymbolicLink() || !childStat.isDirectory()) continue;
 
-      const childReal = fs.realpathSync(childAbs);
+      const childReal = canonicalRealpath(childAbs);
       if (!isWithinRoot(realRoot, childReal) || childReal === realRoot) continue;
 
       const childRel = relDir ? `${relDir}/${entry.name}` : entry.name;
@@ -269,7 +269,7 @@ export function resolveWorkspacePackages(realRoot) {
     let absPath = null;
     let exists = false;
     if (stat && !stat.isSymbolicLink() && stat.isDirectory()) {
-      const realPkg = fs.realpathSync(absCandidate);
+      const realPkg = canonicalRealpath(absCandidate);
       if (isWithinRoot(realRoot, realPkg) && realPkg !== realRoot) {
         absPath = realPkg;
         exists = true;

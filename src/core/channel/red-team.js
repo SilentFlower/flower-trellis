@@ -670,6 +670,10 @@ async function runRedTeamViaHc({
       const drifted = diffWorkspaceFingerprints(baselineFp, afterFp);
       if (drifted.length === 0) return null;
       keepTerminalAlive = false;
+      const hasHeadShift = drifted.includes(".git/HEAD");
+      const driftError = hasHeadShift
+        ? `检测到审查期间工作区基线变化（含主仓 HEAD 提交或切换，审查结论已过期并触发 fail-closed 拦截）: ${drifted.slice(0, 8).join(", ")}`
+        : `检测到只读红队修改了工作区文件（已触发 fail-closed 拦截）: ${drifted.slice(0, 8).join(", ")}`;
       return buildResult({
         exitCode: 13,
         transport: "hc",
@@ -681,7 +685,7 @@ async function runRedTeamViaHc({
         sessionId: currentSid,
         terminalName: null,
         output: currentOutput,
-        error: `检测到只读红队修改了工作区文件（已触发 fail-closed 拦截）: ${drifted.slice(0, 8).join(", ")}`,
+        error: driftError,
         recoveryHint: buildRecoveryHint({
           realRoot,
           mode,

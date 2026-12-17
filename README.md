@@ -40,14 +40,17 @@ npm i -g flower-trellis
 # 升级到最新稳定版
 npm i -g flower-trellis@latest
 
-# 体验 1.0 beta 预发布版（显式 opt-in）
+# 体验 1.0 隔离预览版（next 通道，显式 opt-in，不影响 0.6.x latest/beta）
+npm i -g flower-trellis@next
+
+# 体验 beta 预发布版（显式 opt-in）
 npm i -g flower-trellis@beta
 ```
 
 也可免安装通过 `npx flower-trellis <命令>` 临时运行。
 
 - **环境要求**：Node.js ≥ 20.17.0（Linux / macOS / Windows 均支持）。
-- **关于 `herdr-core (hc)`**：执行 `ft init`、`ft update` 或首次使用 `ft channel` / `ft red-team` 时会自动安装 `hc`（支持传 `--no-install-hc` 跳过，离线自动进入 24h 冷却并平滑降级至零依赖 `headless` 轨道）。
+- **关于 `herdr-core (hc)`**：执行 `ft init`、`ft update` 或首次使用 `ft channel` / `ft red-team` 时会自动安装 `hc`（`ft init` / `ft update` 支持传 `--no-install-hc` 跳过安装；`ft red-team` 可通过 `--headless` 或 `.trellis/config.yaml` 的 `red_team.transport: headless` 走零依赖流式轨道；离线自动进入 24h 冷却并平滑降级）。
 - **与旧版共存**：`1.0` 不在 `bin` 中抢占全局 `trellis` / `tl` 命令，确保老用户全局升级零 `EEXIST` 冲突；迁移完成后可按需执行 `npm uninstall -g @mindfoldhq/trellis` 清理旧上游包。
 
 ---
@@ -91,12 +94,12 @@ ft channel doctor
 | `ft uninstall` | 按哈希安全卸载受管文件，保留全部用户资产（支持 `--dry-run`） |
 | `ft status \| enable \| disable` | 项目级开关：查看状态、彻底停用或恢复全部平台集成 |
 | `ft hook <session-start\|telemetry>` | 纯 Node.js 无 Python 宿主 Hook 运行时（Claude Code / Codex 共用） |
-| `ft task <new\|list\|current\|complete\|archive>` | 极简任务目录与活跃指针管理（`complete` 默认按月自动归档，不向业务仓拷脚本） |
+| `ft task <new\|list\|current\|switch\|clear\|complete\|archive>` | 极简任务目录与活跃指针管理（`complete` 默认按月自动归档，不向业务仓拷脚本） |
 | `ft spec <find\|lint> [...]` | 纯 Node.js `.trellis/spec/` SOP/规范路由发现（支持中英文关键词、`--files` 与章节定位）及确定性健康体检（死链、死路径、体积预算等） |
 | `ft channel <setup\|doctor\|run\|ls\|get\|attach\|read\|send\|wait\|interrupt\|kill\|rm\|open>` | 基于 `herdr-core (hc)` 的跨平台持久终端与多 Agent 协作通道 |
-| `ft red-team [--mode design\|diff]` | 一等公民物理只读跨端技术红队（`hc` 后台 TUI + `headless` 双轨，9 种确定性退出码） |
+| `ft red-team [start\|status\|wait\|send\|recover\|stop] [--mode design\|diff]` | 一等公民物理只读跨端技术红队（支持异步作业与同步直跑、`hc` 后台 TUI + `headless` 双轨，9 种确定性退出码） |
 | `ft loop <start\|next\|status\|red-team\|commit\|fail\|stop>` | 极简原生显式 DAG 任务循环状态机（状态存 `.trellis/.runtime/loop/`，精确本地 `commit-only`） |
-| `ft mem <search\|recent\|note>` | 跨会话记忆检索（本地扫描 Claude / Codex 历史会话 JSONL）与决策笔记 |
+| `ft mem <search\|recent\|sessions\|show\|note>` | 跨会话记忆检索（本地扫描 Claude / Codex 历史会话 JSONL、列出/回看清洗对话）与决策笔记 |
 | `ft plugin [add\|list\|update\|remove\|verify\|replay\|source\|auth\|search\|init\|validate]` | 可选内置插件、第三方 GitHub/GitLab/本地插件管理与作者脚手架 |
 | `ft skill` | 交互式管理主仓内置 6 个可选垂直工具技能 |
 | `ft self-check --json [--manual]` | 输出结构化更新检查 JSON（供 Hook 与 AI 自动化消费） |
@@ -106,7 +109,7 @@ ft channel doctor
 | `ft telemetry <status\|enable\|disable>` | 查询、启用或停用匿名遥测 |
 | `ft -v` / `ft -h` | 显示版本号 / 帮助 |
 
-**常用通用选项**：`--target <dir>`（指定目标项目目录）、`--claude` / `--codex`（显式指定平台）、`--install-hc` / `--no-install-hc`（控制自动安装 `hc`）、`--backup-retention <n>`（保留最近 n 份备份，默认 1，0 表示不自动清理）、`--no-update-check`、`--json`。
+**常用选项**：`--target <dir>`（指定目标项目目录）、`--claude` / `--codex`（显式指定平台）、`--backup-retention <n>`（保留最近 n 份迁移备份，默认 1，0 表示不自动清理）、`--no-update-check`、`--json`；`--install-hc` / `--no-install-hc` 适用于 `ft init` 与 `ft update`。
 
 ---
 
@@ -240,14 +243,17 @@ node bin/flower-trellis.js init -y --target /tmp/ft-demo
 
 ```bash
 # 预览版本与 CHANGELOG（零写盘）
-npm run release:dry
+npm run release:dry -- --release-as 1.0.0-next.2   # 隔离 next 通道预览
+npm run release:dry -- --prerelease beta           # beta 预发布预览
+npm run release:stable:dry                         # 稳定版预览
 
-# 稳定版或 beta 预发布版定版、生成 CHANGELOG 与 package.json.flowerReleaseNotes 并打 tag
-npm run release
-npm run release -- --prerelease beta
+# 定版、生成 CHANGELOG 与 package.json.flowerReleaseNotes 并打 tag
+npm run release -- --release-as 1.0.0-next.2       # 仅推送 --tag next
+npm run release -- --prerelease beta               # 推送 --tag beta
+npm run release:stable                             # 推送 --tag latest
 
 # 核对 diff 后推送分支与 tag，触发 .github/workflows/release.yml 自动发布至 npm
-git push --follow-tags origin main
+git push --follow-tags origin <branch>
 ```
 
 ---

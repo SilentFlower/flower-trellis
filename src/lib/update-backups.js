@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_UPDATE_BACKUP_RETENTION } from "../constants.js";
+import { canonicalRealpath } from "../core/sync/hash.js";
 
 const UPDATE_BACKUP_PATTERN = /^\.backup-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}$/;
 
@@ -16,8 +17,8 @@ function isPathInside(root, candidate) {
 function resolveBackupRoots(target) {
   const projectPath = path.resolve(target);
   const trellisPath = path.join(projectPath, ".trellis");
-  const projectRoot = fs.realpathSync(projectPath);
-  const trellisRoot = fs.realpathSync(trellisPath);
+  const projectRoot = canonicalRealpath(projectPath);
+  const trellisRoot = canonicalRealpath(trellisPath);
   if (!isPathInside(projectRoot, trellisRoot)) {
     throw new Error(`.trellis 目录通过软链逃逸项目:${trellisPath}`);
   }
@@ -35,7 +36,7 @@ function resolveBackupDirectory(roots, name) {
     throw new Error(`升级备份不是普通目录:.trellis/${name}`);
   }
 
-  const realCandidate = fs.realpathSync(candidate);
+  const realCandidate = canonicalRealpath(candidate);
   if (!isPathInside(roots.trellisRoot, realCandidate)) {
     throw new Error(`升级备份通过软链逃逸 .trellis:${candidate}`);
   }

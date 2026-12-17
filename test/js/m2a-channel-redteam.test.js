@@ -22,6 +22,7 @@ import {
   saveLastRedTeamSession,
 } from "../../src/core/channel/config.js";
 import { captureWorkspaceFingerprint, diffWorkspaceFingerprints } from "../../src/core/channel/fingerprint.js";
+import { canonicalRealpath } from "../../src/core/sync/hash.js";
 import {
   assertValidTerminalName,
   buildHcEnv,
@@ -735,7 +736,7 @@ test("M2a runRedTeam 双轨全契约：hc 后台原版 TUI + headless 兜底 + �
     prompt: "Audit via hc",
     hcLauncher: async ({ sessionId, prompt }) => {
       const markerMatch = prompt.match(/<!-- ft-rt:[a-f0-9]+ -->/);
-      const projDir = path.join(claudeProjectsRoot, encodeClaudeProjectDir(fs.realpathSync(repo)));
+      const projDir = path.join(claudeProjectsRoot, encodeClaudeProjectDir(canonicalRealpath(repo)));
       fs.mkdirSync(projDir, { recursive: true });
       fs.writeFileSync(
         path.join(projDir, `${sessionId}.jsonl`),
@@ -979,7 +980,7 @@ process.stdout.write(JSON.stringify({ type: "result", session_id: "c-mut", resul
     prompt: "Missing verdict first",
     hcLauncher: async ({ sessionId, prompt }) => {
       const m = prompt.match(/<!-- ft-rt:[a-f0-9]+ -->/);
-      const dir = path.join(claudeProjRoot, encodeClaudeProjectDir(fs.realpathSync(repo)));
+      const dir = path.join(claudeProjRoot, encodeClaudeProjectDir(canonicalRealpath(repo)));
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(
         path.join(dir, `${sessionId}.jsonl`),
@@ -1535,5 +1536,68 @@ test("M2a 异步红队观测、attention 主动介入、双向 send 通信与一
     const h = spawnSync(process.execPath, [CLI, "red-team", sub, "--help"], { encoding: "utf8" });
     assert.equal(h.status, 0, `ft red-team ${sub} --help 应返回 0`);
   }
+
+  // 2g. Codex #7：`ft red-team wait <stoppedJobId> --json` 对无 result 终态作业必须返回非零退出码（11），与文本模式一致。
+  const waitStoppedJson = spawnSync(
+    process.execPath,
+    [CLI, "red-team", "wait", recovered.snapshot.jobId, "--json", "--timeout", "1", "--target", repo],
+    { encoding: "utf8", env: { ...process.env, FLOWER_NO_TELEMETRY: "1" } },
+  );
+  assert.equal(waitStoppedJson.status, 11, `wait --json 对 stopped 作业应返回 11: ${waitStoppedJson.stderr}`);
+  const parsedStopped = JSON.parse(waitStoppedJson.stdout);
+  assert.equal(parsedStopped.done, true);
+  assert.equal(parsedStopped.snapshot.status, "stopped");
+  assert.equal(parsedStopped.snapshot.result, null);
 });
+
+test("M2a Codex #8 & 旧配置兼容：主仓 HEAD 提交漂移拦截（.git/HEAD）与 channel.worker_guard.idle_timeout 映射", (t) => {
+  // 1. 主 Git 仓干净提交也会改变 HEAD 指针，指纹必须捕获 .git/HEAD 漂移。
+  const repo = makeTempDir(t, "ft-fp-head-");
+  const git = (args) => assert.equal(spawnSync("git", args, { cwd: repo, encoding: "utf8" }).status, 0);
+  git(["init"]);
+  git(["config", "user.email", "t@e.com"]);
+  git(["config", "user.name", "T"]);
+  fs.writeFileSync(path.join(repo, "a.txt"), "v1\n", "utf8");
+  git(["add", "."]);
+  git(["commit", "-m", "init"]);
+
+  const before = captureWorkspaceFingerprint(repo);
+  assert.ok(before.head && before.head.length >= 7);
+  git(["commit", "--allow-empty", "-m", "empty head move"]);
+  const after = captureWorkspaceFingerprint(repo);
+  assert.deepEqual(diffWorkspaceFingerprints(before, after), [".git/HEAD"]);
+
+  // 2. 旧版 channel.worker_guard.idle_timeout: 5m 映射到 300s 并输出 deprecatedKeys；新版 idle_timeout_sec 优先。
+  fs.mkdirSync(path.join(repo, ".trellis"), { recursive: true });
+  fs.writeFileSync(
+    path.join(repo, ".trellis", "config.yaml"),
+    [
+      "channel:",
+      "  worker_guard:",
+      "    idle_timeout: 5m",
+      "    max_live_workers: 6",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  const legacyCfg = readChannelAndRedTeamConfig(repo);
+  assert.equal(legacyCfg.channel.idleTimeoutSec, 300);
+  assert.equal(legacyCfg.channel.maxLiveWorkers, 6);
+  assert.ok(legacyCfg.deprecatedKeys.includes("channel.worker_guard.idle_timeout"));
+
+  fs.writeFileSync(
+    path.join(repo, ".trellis", "config.yaml"),
+    [
+      "channel:",
+      "  idle_timeout_sec: 120",
+      "  worker_guard:",
+      "    idle_timeout: 5m",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  const overriddenCfg = readChannelAndRedTeamConfig(repo);
+  assert.equal(overriddenCfg.channel.idleTimeoutSec, 120, "新版 idle_timeout_sec 应优先于旧 worker_guard.idle_timeout");
+});
+
 
