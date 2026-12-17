@@ -6,8 +6,8 @@ import {
   buildReleaseNotesSummary,
   createUpdateMetadataReader,
   getUpdateRecommendation,
-  isPrerelease,
 } from "./update-check.js";
+import { prereleaseChannel } from "./version-compare.js";
 import { isRemoteCacheFresh, cachedReleaseNotes } from "./update-check-cache.js";
 import { isRunningViaNpx } from "./runtime-env.js";
 import { flowerVersion, trellisVersion } from "./versions.js";
@@ -64,10 +64,12 @@ function updateReleaseNotesRange(currentFlower, recommendation) {
  */
 function projectReleaseNotesRange(projectFlower, currentFlower) {
   if (!projectFlower || !currentFlower) return null;
+  const preChannel = prereleaseChannel(currentFlower);
+  const channel = preChannel === "next" ? "next" : preChannel ? "beta" : "latest";
   return {
     from: projectFlower,
     to: currentFlower,
-    channel: isPrerelease(currentFlower) ? "beta" : "latest",
+    channel,
     reason: "project_out_of_sync",
   };
 }

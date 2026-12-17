@@ -66,9 +66,12 @@ test("M2a 14 个核心 ft-* Skill 预算、触发词与零 .trellis/scripts/ 渲
   const ftCheck = rendered.files.get(".claude/skills/ft-check/SKILL.md").toString("utf8");
   assert.match(ftCheck, /主路径 vs 兜底防线/, "ft-check 必须包含主路径与兜底防线分栏审视");
   assert.match(ftCheck, /机械引用/, "ft-check 必须界定局部机械事实漂移与公共契约/Why 注释边界");
+  assert.match(ftCheck, /绝非必经步骤/, "ft-check 必须明确 ft-full-chain 非必经且不得阻断正常提交流程");
 
   const ftSpec = rendered.files.get(".claude/skills/ft-spec/SKILL.md").toString("utf8");
   assert.match(ftSpec, /包边界、运行时分层、核心抽象/, "ft-spec 初始化模式必须包含 6 维度代码反推引导");
+  assert.match(ftSpec, /可替代性/, "ft-spec prune 模式必须以可替代性作为删除判据防止静默删丢有效约束");
+  assert.match(ftSpec, /条款去向对照/, "ft-spec prune 模式对无代码替代的实质删减必须先列去向对照确认再落盘");
 
   const ftMem = rendered.files.get(".claude/skills/ft-mem/SKILL.md").toString("utf8");
   assert.match(ftMem, /何时该查 \/ 何时别查/, "ft-mem 必须提供主动调用与避免滥用场景准则");

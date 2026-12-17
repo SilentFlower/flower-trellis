@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Flower Trellis 0.6.14 与 1.0.0 全流程与刻意卡点对比</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, sans-serif;
+      background: #020617;
+      min-height: 100vh;
+      padding: 2rem;
+      color: #f8fafc;
+    }
+
+    .container {
+      max-width: 1400px;
+      margin: 0 auto;
+    }
+
+    .header {
+      margin-bottom: 1.75rem;
+    }
+
+    .header-row {
+      display: flex;
+      align-items: center;
+      gap: 0.9rem;
+      margin-bottom: 0.5rem;
+    }
+
+    .pulse-dot {
+      width: 12px;
+      height: 12px;
+      background: #fb7185;
+      border-radius: 50%;
+      animation: pulse 2s infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+
+    h1 {
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      color: #94a3b8;
+      font-size: 0.875rem;
+      margin-left: 1.65rem;
+      line-height: 1.5;
+    }
+
+    .diagram-container {
+      background: rgba(15, 23, 42, 0.55);
+      border-radius: 1rem;
+      border: 1px solid #1e293b;
+      padding: 1.25rem;
+      overflow-x: auto;
+    }
+
+    svg {
+      width: 100%;
+      min-width: 1140px;
+      display: block;
+    }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(305px, 1fr));
+      gap: 1rem;
+      margin-top: 1.75rem;
+    }
+
+    .card {
+      background: rgba(15, 23, 42, 0.55);
+      border-radius: 0.75rem;
+      border: 1px solid #1e293b;
+      padding: 1.2rem;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .card-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .card-dot.cyan { background: #22d3ee; }
+    .card-dot.emerald { background: #34d399; }
+    .card-dot.violet { background: #a78bfa; }
+    .card-dot.amber { background: #fbbf24; }
+    .card-dot.rose { background: #fb7185; }
+
+    .card h3 {
+      font-size: 0.92rem;
+      font-weight: 600;
+      color: #f1f5f9;
+    }
+
+    .card ul {
+      list-style: none;
+      color: #cbd5e1;
+      font-size: 0.78rem;
+      line-height: 1.65;
+    }
+
+    .card li {
+      margin-bottom: 0.42rem;
+      padding-left: 0.9rem;
+      position: relative;
+    }
+
+    .card li::before {
+      content: "▪";
+      color: #64748b;
+      position: absolute;
+      left: 0;
+    }
+
+    .card code {
+      color: #67e8f9;
+      background: rgba(15, 23, 42, 0.9);
+      padding: 0.05rem 0.3rem;
+      border-radius: 0.25rem;
+      font-size: 0.74rem;
+    }
+
+    .footer {
+      text-align: center;
+      margin-top: 1.5rem;
+      color: #64748b;
+      font-size: 0.76rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- 顶部标题区 -->
+    <div class="header">
+      <div class="header-row">
+        <div class="pulse-dot"></div>
+        <h1>Flower Trellis 0.6.14 vs 1.0.0 全流程：真卡点、轻卡点与 AI 行为护栏对照</h1>
+      </div>
+      <p class="subtitle">严格区分「真卡点（停机等确认/强制门禁）」「轻卡点（多方案快对齐，小改跳过）」与「AI 行为护栏（约束 AI 不跑偏，对用户零打扰）」</p>
+    </div>
+
+    <!-- 主流程 SVG 图 -->
+    <div class="diagram-container">
+      <svg viewBox="0 0 1360 1240" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arr-slate" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+            <polygon points="0 0, 9 3.5, 0 7" fill="#64748b"/>
+          </marker>
+          <marker id="arr-cyan" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+            <polygon points="0 0, 9 3.5, 0 7" fill="#22d3ee"/>
+          </marker>
+          <marker id="arr-emerald" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+            <polygon points="0 0, 9 3.5, 0 7" fill="#34d399"/>
+          </marker>
+          <marker id="arr-rose" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+            <polygon points="0 0, 9 3.5, 0 7" fill="#fb7185"/>
+          </marker>
+          <marker id="arr-amber" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+            <polygon points="0 0, 9 3.5, 0 7" fill="#fbbf24"/>
+          </marker>
+          <marker id="arr-orange" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+            <polygon points="0 0, 9 3.5, 0 7" fill="#fb923c"/>
+          </marker>
+          <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+            <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.6"/>
+          </pattern>
+        </defs>
+
+        <!-- 背景网格 -->
+        <rect width="100%" height="100%" fill="url(#grid)"/>
+
+        <!-- 三栏列头 -->
+        <rect x="24" y="16" width="540" height="44" rx="8" fill="#0f172a"/>
+        <rect x="24" y="16" width="540" height="44" rx="8" fill="rgba(136, 19, 55, 0.25)" stroke="#fb7185" stroke-width="1.2"/>
+        <text x="294" y="36" fill="#fda4af" font-size="13" font-weight="700" text-anchor="middle">0.6.14 开发主链路与刻意卡点（17 Gate 强编排）</text>
+        <text x="294" y="51" fill="#94a3b8" font-size="9.6" text-anchor="middle">每轮状态面包屑 + Brief 审批 + 后台倒计时 + 路由/Hold 状态机</text>
+
+        <rect x="582" y="16" width="196" height="44" rx="8" fill="#0f172a"/>
+        <rect x="582" y="16" width="196" height="44" rx="8" fill="rgba(120, 53, 15, 0.32)" stroke="#fbbf24" stroke-width="1.2"/>
+        <text x="680" y="36" fill="#fde68a" font-size="12.5" font-weight="700" text-anchor="middle">卡点处置与差异判定</text>
+        <text x="680" y="51" fill="#94a3b8" font-size="9.2" text-anchor="middle">保留升级 / 移除 / 待审提示词</text>
+
+        <rect x="796" y="16" width="540" height="44" rx="8" fill="#0f172a"/>
+        <rect x="796" y="16" width="540" height="44" rx="8" fill="rgba(6, 78, 59, 0.35)" stroke="#34d399" stroke-width="1.2"/>
+        <text x="1066" y="36" fill="#6ee7b7" font-size="13" font-weight="700" text-anchor="middle">1.0.0 三尺度按需链路与高杠杆卡点</text>
+        <text x="1066" y="51" fill="#94a3b8" font-size="9.6" text-anchor="middle">轻护栏日常提速 + 写前/写后双红队把住高风险关口</text>
+
+        <!-- ==================== 7 个横向阶段泳道底框 ==================== -->
+        <rect x="20" y="74" width="1320" height="128" rx="9" fill="rgba(30, 41, 59, 0.16)" stroke="#334155" stroke-width="0.9" stroke-dasharray="4,4"/>
+        <text x="32" y="92" fill="#94a3b8" font-size="10.5" font-weight="600">阶段 1 · 会话启动与上下文注入</text>
+
+        <rect x="20" y="214" width="1320" height="136" rx="9" fill="rgba(30, 41, 59, 0.16)" stroke="#334155" stroke-width="0.9" stroke-dasharray="4,4"/>
+        <text x="32" y="232" fill="#94a3b8" font-size="10.5" font-weight="600">阶段 2 · 意图分流、知识发现与范围护栏</text>
+
+        <rect x="20" y="362" width="1320" height="168" rx="9" fill="rgba(136, 19, 55, 0.1)" stroke="#fb7185" stroke-width="1" stroke-dasharray="5,4"/>
+        <text x="32" y="380" fill="#fda4af" font-size="10.5" font-weight="600">阶段 3 · 规划、设计与「动前刻意卡点」（0.6 与 1.0 最大分水岭）</text>
+
+        <rect x="20" y="542" width="1320" height="142" rx="9" fill="rgba(30, 41, 59, 0.16)" stroke="#334155" stroke-width="0.9" stroke-dasharray="4,4"/>
+        <text x="32" y="560" fill="#94a3b8" font-size="10.5" font-weight="600">阶段 4 · 编码实现、路由与迭代反馈卡点</text>
+
+        <rect x="20" y="696" width="1320" height="162" rx="9" fill="rgba(136, 19, 55, 0.1)" stroke="#fb7185" stroke-width="1" stroke-dasharray="5,4"/>
+        <text x="32" y="714" fill="#fda4af" font-size="10.5" font-weight="600">阶段 5 · 写后质量核验、对抗红队与修复循环</text>
+
+        <rect x="20" y="870" width="1320" height="138" rx="9" fill="rgba(30, 41, 59, 0.16)" stroke="#334155" stroke-width="0.9" stroke-dasharray="4,4"/>
+        <text x="32" y="888" fill="#94a3b8" font-size="10.5" font-weight="600">阶段 6 · 活规范沉淀、精确提交与任务归档</text>
+
+        <rect x="20" y="1020" width="1320" height="126" rx="9" fill="rgba(76, 29, 149, 0.12)" stroke="#a78bfa" stroke-width="0.9" stroke-dasharray="4,4"/>
+        <text x="32" y="1038" fill="#c4b5fd" font-size="10.5" font-weight="600">阶段 7 · 显式多任务自动批跑闭环</text>
+
+        <!-- ==================== 全部连线（先于节点绘制） ==================== -->
+        <!-- 左列纵向主流程（0.6.14） -->
+        <line x1="294" y1="188" x2="294" y2="240" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-slate)"/>
+        <line x1="294" y1="336" x2="294" y2="388" stroke="#fb7185" stroke-width="1.6" marker-end="url(#arr-rose)"/>
+        <line x1="294" y1="516" x2="294" y2="568" stroke="#fb7185" stroke-width="1.6" stroke-dasharray="5,3" marker-end="url(#arr-rose)"/>
+        <line x1="294" y1="670" x2="294" y2="722" stroke="#fb923c" stroke-width="1.6" marker-end="url(#arr-orange)"/>
+        <line x1="294" y1="844" x2="294" y2="896" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-slate)"/>
+
+        <!-- 右列纵向主流程（1.0.0） -->
+        <line x1="1066" y1="188" x2="1066" y2="240" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#arr-cyan)"/>
+        <line x1="1066" y1="336" x2="1066" y2="388" stroke="#34d399" stroke-width="1.6" marker-end="url(#arr-emerald)"/>
+        <line x1="1066" y1="516" x2="1066" y2="568" stroke="#34d399" stroke-width="1.6" marker-end="url(#arr-emerald)"/>
+        <line x1="1066" y1="670" x2="1066" y2="722" stroke="#fb7185" stroke-width="1.6" marker-end="url(#arr-rose)"/>
+        <line x1="1066" y1="844" x2="1066" y2="896" stroke="#34d399" stroke-width="1.6" marker-end="url(#arr-emerald)"/>
+
+        <!-- 阶段 5 内部回退/重检循环曲线（左 0.6 与右 1.0） -->
+        <path d="M 556 785 L 570 785 L 570 622 L 558 622" fill="none" stroke="#fb7185" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arr-rose)"/>
+        <path d="M 1326 785 L 1336 785 L 1336 622 L 1324 622" fill="none" stroke="#fb7185" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arr-rose)"/>
+
+        <!-- 水平对照连接线（左 → 中轴 → 右） -->
+        <line x1="556" y1="146" x2="582" y2="146" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="3,3"/>
+        <line x1="778" y1="146" x2="804" y2="146" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="3,3" marker-end="url(#arr-amber)"/>
+
+        <line x1="556" y1="290" x2="582" y2="290" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="3,3"/>
+        <line x1="778" y1="290" x2="804" y2="290" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="3,3" marker-end="url(#arr-amber)"/>
+
+        <line x1="556" y1="454" x2="582" y2="454" stroke="#fb7185" stroke-width="1.3" stroke-dasharray="4,3"/>
+        <line x1="778" y1="454" x2="804" y2="454" stroke="#34d399" stroke-width="1.3" marker-end="url(#arr-emerald)"/>
+
+        <line x1="556" y1="620" x2="582" y2="620" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="3,3"/>
+        <line x1="778" y1="620" x2="804" y2="620" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="3,3" marker-end="url(#arr-amber)"/>
+
+        <line x1="556" y1="784" x2="582" y2="784" stroke="#fb7185" stroke-width="1.3" stroke-dasharray="4,3"/>
+        <line x1="778" y1="784" x2="804" y2="784" stroke="#fb7185" stroke-width="1.3" marker-end="url(#arr-rose)"/>
+
+        <line x1="556" y1="946" x2="582" y2="946" stroke="#34d399" stroke-width="1.2"/>
+        <line x1="778" y1="946" x2="804" y2="946" stroke="#34d399" stroke-width="1.2" marker-end="url(#arr-emerald)"/>
+
+        <line x1="556" y1="1090" x2="582" y2="1090" stroke="#a78bfa" stroke-width="1.2"/>
+        <line x1="778" y1="1090" x2="804" y2="1090" stroke="#a78bfa" stroke-width="1.2" marker-end="url(#arr-emerald)"/>
+
+        <!-- 回退边文字标注 -->
+        <text x="564" y="704" fill="#fda4af" font-size="8.6" text-anchor="end">修复重检</text>
+        <text x="1332" y="704" fill="#fda4af" font-size="8.6" text-anchor="end">≤2 轮停损</text>
+
+        <!-- ==================== 阶段 1 节点 ==================== -->
+        <g>
+          <rect x="34" y="104" width="522" height="84" rx="8" fill="#0f172a"/>
+          <rect x="34" y="104" width="522" height="84" rx="8" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1.2"/>
+          <text x="295" y="124" fill="#67e8f9" font-size="11" font-weight="600" text-anchor="middle">3 份 Python SessionStart + 延迟物理 GC + 4 组提示块</text>
+          <text x="295" y="142" fill="#cbd5e1" font-size="9.2" text-anchor="middle">注入 state / rules / stages（~19 KB）+ 自更新检查 + 已关任务 GC</text>
+          <text x="295" y="158" fill="#fde68a" font-size="9.2" text-anchor="middle">附带提示词：CODE_DESIGN（KISS/YAGNI）· CODEX_INTERACTION · MODEL_WORKFLOW</text>
+          <text x="295" y="175" fill="#94a3b8" font-size="8.8" text-anchor="middle">每次交互还额外触发 UserPromptSubmit 注入当前 [workflow-state:*] 面包屑</text>
+        </g>
+
+        <g>
+          <rect x="582" y="104" width="196" height="84" rx="8" fill="#0f172a"/>
+          <rect x="582" y="104" width="196" height="84" rx="8" fill="rgba(120, 53, 15, 0.35)" stroke="#fbbf24" stroke-width="1.2"/>
+          <text x="680" y="126" fill="#fde68a" font-size="10.2" font-weight="700" text-anchor="middle">⚡ 提速 + ⚠️ 待审 2 块</text>
+          <text x="680" y="144" fill="#cbd5e1" font-size="8.9" text-anchor="middle">砍 3 份拆分与每轮 Hook</text>
+          <text x="680" y="160" fill="#fde68a" font-size="8.9" text-anchor="middle">待审：CODE_DESIGN 2 行</text>
+          <text x="680" y="175" fill="#fde68a" font-size="8.9" text-anchor="middle">与 Codex 同步提问护栏</text>
+        </g>
+
+        <g>
+          <rect x="804" y="104" width="522" height="84" rx="8" fill="#0f172a"/>
+          <rect x="804" y="104" width="522" height="84" rx="8" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.2"/>
+          <text x="1065" y="124" fill="#67e8f9" font-size="11" font-weight="600" text-anchor="middle">单次 ft hook session-start（纯 Node &lt;50ms，零同步网络）</text>
+          <text x="1065" y="142" fill="#cbd5e1" font-size="9.2" text-anchor="middle">直注 4.19 KB workflow.md + 实时 spec lint 病灶 + 未归档任务 + 多仓拓扑</text>
+          <text x="1065" y="158" fill="#6ee7b7" font-size="9.2" text-anchor="middle">纯本地检测 project_out_of_sync + 过期缓存 detached 后台刷新（30m 冷却）</text>
+          <text x="1065" y="175" fill="#94a3b8" font-size="8.8" text-anchor="middle">彻底取消每轮 UserPromptSubmit 重复注入，上下文保持干净</text>
+        </g>
+
+        <!-- ==================== 阶段 2 节点 ==================== -->
+        <g>
+          <rect x="34" y="242" width="252" height="94" rx="8" fill="#0f172a"/>
+          <rect x="34" y="242" width="252" height="94" rx="8" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.2"/>
+          <text x="160" y="262" fill="#67e8f9" font-size="10.5" font-weight="600" text-anchor="middle">【AI 护栏】Request Triage + Scope Guard</text>
+          <text x="160" y="280" fill="#cbd5e1" font-size="9" text-anchor="middle">先跑 spec_router.py 发现 SOP/规范</text>
+          <text x="160" y="296" fill="#fde68a" font-size="9" text-anchor="middle">Active Task Scope Guard 防无关改动</text>
+          <text x="160" y="312" fill="#cbd5e1" font-size="9" text-anchor="middle">混入当前活跃任务（task_intent.py）</text>
+          <text x="160" y="327" fill="#67e8f9" font-size="8.6" text-anchor="middle">禁止宿主内置 Plan Mode（后台约束，不卡人）</text>
+        </g>
+
+        <g>
+          <rect x="298" y="242" width="258" height="94" rx="8" fill="#0f172a"/>
+          <rect x="298" y="242" width="258" height="94" rx="8" fill="rgba(251, 146, 60, 0.25)" stroke="#fb923c" stroke-width="1.2"/>
+          <text x="427" y="262" fill="#fdba74" font-size="10.5" font-weight="600" text-anchor="middle">四路分流 + Untracked 游标</text>
+          <text x="427" y="280" fill="#cbd5e1" font-size="9" text-anchor="middle">discuss / inspect → 静默回答</text>
+          <text x="427" y="296" fill="#cbd5e1" font-size="9" text-anchor="middle">quick direct_edit → 单轮直接改</text>
+          <text x="427" y="312" fill="#cbd5e1" font-size="9" text-anchor="middle">tracked direct_edit → untracked_flow.py</text>
+          <text x="427" y="327" fill="#cbd5e1" font-size="9" text-anchor="middle">complex → 建任务进入 Phase 1</text>
+        </g>
+
+        <g>
+          <rect x="582" y="242" width="196" height="94" rx="8" fill="#0f172a"/>
+          <rect x="582" y="242" width="196" height="94" rx="8" fill="rgba(120, 53, 15, 0.35)" stroke="#fbbf24" stroke-width="1.2"/>
+          <text x="680" y="263" fill="#fde68a" font-size="10.2" font-weight="700" text-anchor="middle">✅ 护栏已迁 + ⚠️ 待审 1 项</text>
+          <text x="680" y="281" fill="#6ee7b7" font-size="8.9" text-anchor="middle">ft spec find 取代 Python 路由</text>
+          <text x="680" y="297" fill="#6ee7b7" font-size="8.9" text-anchor="middle">Plan Mode 禁令四重锚定</text>
+          <text x="680" y="313" fill="#94a3b8" font-size="8.9" text-anchor="middle">砍掉 untracked_flow 游标</text>
+          <text x="680" y="328" fill="#fde68a" font-size="8.9" text-anchor="middle">待审：Active Task Scope Guard</text>
+        </g>
+
+        <g>
+          <rect x="804" y="242" width="252" height="94" rx="8" fill="#0f172a"/>
+          <rect x="804" y="242" width="252" height="94" rx="8" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.2"/>
+          <text x="930" y="262" fill="#67e8f9" font-size="10.5" font-weight="600" text-anchor="middle">【AI 护栏】ft spec find + Plan 禁令</text>
+          <text x="930" y="280" fill="#cbd5e1" font-size="9" text-anchor="middle">专项 SOP / 非平凡改动先跑 ft spec find</text>
+          <text x="930" y="296" fill="#cbd5e1" font-size="9" text-anchor="middle">按 load_strategy（full/sections）按需读</text>
+          <text x="930" y="312" fill="#67e8f9" font-size="9" text-anchor="middle">跨三尺度禁止 EnterPlanMode / ExitPlanMode</text>
+          <text x="930" y="327" fill="#6ee7b7" font-size="8.6" text-anchor="middle">纯约束 AI 不跑偏 · 对用户零打扰不卡顿</text>
+        </g>
+
+        <g>
+          <rect x="1068" y="242" width="258" height="94" rx="8" fill="#0f172a"/>
+          <rect x="1068" y="242" width="258" height="94" rx="8" fill="rgba(6, 78, 59, 0.42)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="1197" y="262" fill="#6ee7b7" font-size="10.5" font-weight="600" text-anchor="middle">极简三尺度按需分流</text>
+          <text x="1197" y="280" fill="#cbd5e1" font-size="9" text-anchor="middle">尺度一：日常普通改动（零任务目录）</text>
+          <text x="1197" y="296" fill="#cbd5e1" font-size="9" text-anchor="middle">尺度二：&gt;150 行 / 状态机 / 迁移 / 跨层</text>
+          <text x="1197" y="312" fill="#cbd5e1" font-size="9" text-anchor="middle">尺度三：有原始需求文档 / 整版本拆包</text>
+          <text x="1197" y="327" fill="#67e8f9" font-size="8.6" text-anchor="middle">直觉清晰，无需维护中间状态游标</text>
+        </g>
+
+        <!-- ==================== 阶段 3 节点（最大分水岭） ==================== -->
+        <g>
+          <rect x="34" y="392" width="252" height="124" rx="8" fill="#0f172a"/>
+          <rect x="34" y="392" width="252" height="124" rx="8" fill="rgba(136, 19, 55, 0.45)" stroke="#fb7185" stroke-width="1.3"/>
+          <text x="160" y="412" fill="#fda4af" font-size="10.5" font-weight="600" text-anchor="middle">【真卡点】Brainstorm + 三件套门禁</text>
+          <text x="160" y="430" fill="#cbd5e1" font-size="9" text-anchor="middle">建任务同意 ≠ 开工授权</text>
+          <text x="160" y="446" fill="#cbd5e1" font-size="9" text-anchor="middle">一次只问 1 个最高价值问题收敛需求</text>
+          <text x="160" y="462" fill="#cbd5e1" font-size="9" text-anchor="middle">必写 prd.md / design.md / implement.md</text>
+          <text x="160" y="478" fill="#cbd5e1" font-size="9" text-anchor="middle">配置 implement.jsonl / check.jsonl 上下文</text>
+          <text x="160" y="497" fill="#fda4af" font-size="8.6" text-anchor="middle">整版本拆包：plan-version + extract + verify</text>
+        </g>
+
+        <g>
+          <rect x="298" y="392" width="258" height="124" rx="8" fill="#0f172a"/>
+          <rect x="298" y="392" width="258" height="124" rx="8" fill="rgba(136, 19, 55, 0.5)" stroke="#fb7185" stroke-width="1.5"/>
+          <text x="427" y="412" fill="#fda4af" font-size="10.5" font-weight="700" text-anchor="middle">【真卡点】Brief 审批 + 倒计时 MCP</text>
+          <text x="427" y="430" fill="#cbd5e1" font-size="9" text-anchor="middle">从三件套派生 brief.md 并全文展示</text>
+          <text x="427" y="446" fill="#cbd5e1" font-size="9" text-anchor="middle">无批准或有效回执，代码级禁跑 task.py start</text>
+          <text x="427" y="462" fill="#cbd5e1" font-size="9" text-anchor="middle">调 flower_confirmation 后台 wait 倒计时</text>
+          <text x="427" y="478" fill="#cbd5e1" font-size="9" text-anchor="middle">到期 claim + started 回执才可放行开工</text>
+          <text x="427" y="497" fill="#fda4af" font-size="8.6" text-anchor="middle">痛点：仪式重、双开/失效边界极复杂</text>
+        </g>
+
+        <g>
+          <rect x="582" y="392" width="196" height="124" rx="8" fill="#0f172a"/>
+          <rect x="582" y="392" width="196" height="124" rx="8" fill="rgba(6, 78, 59, 0.42)" stroke="#34d399" stroke-width="1.3"/>
+          <text x="680" y="414" fill="#6ee7b7" font-size="10.4" font-weight="700" text-anchor="middle">🚀 架构级重构卡点</text>
+          <text x="680" y="434" fill="#fda4af" font-size="8.9" text-anchor="middle">❌ 砍掉 Brief 二次派生</text>
+          <text x="680" y="450" fill="#fda4af" font-size="8.9" text-anchor="middle">❌ 砍掉后台倒计时 MCP</text>
+          <text x="680" y="466" fill="#fda4af" font-size="8.9" text-anchor="middle">❌ 砍掉 jsonl 上下文门禁</text>
+          <text x="680" y="484" fill="#fdba74" font-size="8.9" text-anchor="middle">✅ 日常改用 3~5 行轻卡点</text>
+          <text x="680" y="500" fill="#6ee7b7" font-size="8.9" text-anchor="middle">✅ 高风险改用写前只读红队</text>
+        </g>
+
+        <g>
+          <rect x="804" y="392" width="252" height="124" rx="8" fill="#0f172a"/>
+          <rect x="804" y="392" width="252" height="124" rx="8" fill="rgba(251, 146, 60, 0.28)" stroke="#fb923c" stroke-width="1.3"/>
+          <text x="930" y="412" fill="#fdba74" font-size="10.5" font-weight="600" text-anchor="middle">【轻卡点】尺度一 · 3~5 行意图预告</text>
+          <text x="930" y="430" fill="#cbd5e1" font-size="9" text-anchor="middle">多改法/范围未对齐时，动前简要说明：</text>
+          <text x="930" y="446" fill="#cbd5e1" font-size="9" text-anchor="middle">改哪几个文件 / 怎么改与为何不选复杂方案</text>
+          <text x="930" y="462" fill="#cbd5e1" font-size="9" text-anchor="middle">预期影响面与潜在风险，快速对齐再动手</text>
+          <text x="930" y="478" fill="#6ee7b7" font-size="9" text-anchor="middle">不建任务目录 · 改法唯一小改直接跳过</text>
+          <text x="930" y="497" fill="#94a3b8" font-size="8.6" text-anchor="middle">尺度三：ft-prd（拆包+保真 PRD+核对三合一）</text>
+        </g>
+
+        <g>
+          <rect x="1068" y="392" width="258" height="124" rx="8" fill="#0f172a"/>
+          <rect x="1068" y="392" width="258" height="124" rx="8" fill="rgba(136, 19, 55, 0.45)" stroke="#fb7185" stroke-width="1.4"/>
+          <text x="1197" y="412" fill="#fda4af" font-size="10.5" font-weight="700" text-anchor="middle">【真卡点】尺度二 · ft-design + 写前红队</text>
+          <text x="1197" y="430" fill="#cbd5e1" font-size="9" text-anchor="middle">先立「最简可行方案」对比「完整方案」</text>
+          <text x="1197" y="446" fill="#cbd5e1" font-size="9" text-anchor="middle">写清失败模式、限制影响与端到端交接</text>
+          <text x="1197" y="462" fill="#fda4af" font-size="9" text-anchor="middle">ft red-team --mode design（最多 1 轮）</text>
+          <text x="1197" y="478" fill="#cbd5e1" font-size="9" text-anchor="middle">在写代码前砍掉多余表、抽象与假想敌</text>
+          <text x="1197" y="497" fill="#6ee7b7" font-size="8.6" text-anchor="middle">仅跨天/整版本按需 ft task new 建轻目录</text>
+        </g>
+
+        <!-- ==================== 阶段 4 节点 ==================== -->
+        <g>
+          <rect x="34" y="572" width="252" height="98" rx="8" fill="#0f172a"/>
+          <rect x="34" y="572" width="252" height="98" rx="8" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.2"/>
+          <text x="160" y="592" fill="#67e8f9" font-size="10.5" font-weight="600" text-anchor="middle">【AI 护栏】trellis-route 路由解析</text>
+          <text x="160" y="610" fill="#cbd5e1" font-size="9" text-anchor="middle">调 route_state.py 读 session / .route-prefs.tmp</text>
+          <text x="160" y="626" fill="#cbd5e1" font-size="9" text-anchor="middle">后台解析 inline 或 subagent 执行路径</text>
+          <text x="160" y="642" fill="#cbd5e1" font-size="9" text-anchor="middle">inline 须加载 trellis-before-dev 读规范</text>
+          <text x="160" y="659" fill="#94a3b8" font-size="8.6" text-anchor="middle">Java 项目加载 trellis-maven-verify quick/final</text>
+        </g>
+
+        <g>
+          <rect x="298" y="572" width="258" height="98" rx="8" fill="#0f172a"/>
+          <rect x="298" y="572" width="258" height="98" rx="8" fill="rgba(136, 19, 55, 0.42)" stroke="#fb7185" stroke-width="1.2"/>
+          <text x="427" y="592" fill="#fda4af" font-size="10.5" font-weight="600" text-anchor="middle">【真卡点】Pre-Check Hold 迭代暂停</text>
+          <text x="427" y="610" fill="#cbd5e1" font-size="9" text-anchor="middle">首次实现完默认直入 Phase 2.2 检查</text>
+          <text x="427" y="626" fill="#fde68a" font-size="9" text-anchor="middle">检查后若用户提产品/UI 连续微调，自动 hold</text>
+          <text x="427" y="642" fill="#cbd5e1" font-size="9" text-anchor="middle">（pre_check_state.py 持久化防压缩丢失）</text>
+          <text x="427" y="659" fill="#cbd5e1" font-size="8.6" text-anchor="middle">用户喊“可以检查了”才 clear 放行重检</text>
+        </g>
+
+        <g>
+          <rect x="582" y="572" width="196" height="98" rx="8" fill="#0f172a"/>
+          <rect x="582" y="572" width="196" height="98" rx="8" fill="rgba(120, 53, 15, 0.35)" stroke="#fbbf24" stroke-width="1.2"/>
+          <text x="680" y="593" fill="#fde68a" font-size="10.2" font-weight="700" text-anchor="middle">✂️ 去重型 + ⚠️ 可留 1 句</text>
+          <text x="680" y="611" fill="#94a3b8" font-size="8.9" text-anchor="middle">砍掉 route_state 路由仪式</text>
+          <text x="680" y="627" fill="#6ee7b7" font-size="8.9" text-anchor="middle">Maven 验证插件化保留</text>
+          <text x="680" y="643" fill="#fde68a" font-size="8.9" text-anchor="middle">待审：连续微调暂停重检</text>
+          <text x="680" y="659" fill="#fde68a" font-size="8.9" text-anchor="middle">用 1 句软约定取代脚本</text>
+        </g>
+
+        <g>
+          <rect x="804" y="572" width="522" height="98" rx="8" fill="#0f172a"/>
+          <rect x="804" y="572" width="522" height="98" rx="8" fill="rgba(6, 78, 59, 0.42)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="1065" y="592" fill="#6ee7b7" font-size="11" font-weight="600" text-anchor="middle">主 Agent 直接编码 + 按需协作与破局（零路由开销）</text>
+          <text x="1065" y="611" fill="#cbd5e1" font-size="9.2" text-anchor="middle">直读命中规范 → 编写代码与真实行为测试 → 跨步骤复用刚跑过的真实测试结果</text>
+          <text x="1065" y="628" fill="#cbd5e1" font-size="9.2" text-anchor="middle">顽固 Bug 连续失败 → 切 ft-break-loop（贝叶斯假设 + 鉴别性实验 + 五维防复发）</text>
+          <text x="1065" y="645" fill="#cbd5e1" font-size="9.2" text-anchor="middle">需多模型协作 → ft channel 后台启持久终端 · Java 大仓按需加装 flower/java-maven</text>
+          <text x="1065" y="662" fill="#67e8f9" font-size="8.8" text-anchor="middle">无每轮状态机脚本调用，编码上下文连续不被打断</text>
+        </g>
+
+        <!-- ==================== 阶段 5 节点 ==================== -->
+        <g>
+          <rect x="34" y="726" width="252" height="118" rx="8" fill="#0f172a"/>
+          <rect x="34" y="726" width="252" height="118" rx="8" fill="rgba(6, 78, 59, 0.35)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="160" y="746" fill="#6ee7b7" font-size="10.5" font-weight="600" text-anchor="middle">trellis-check-all 分级核验</text>
+          <text x="160" y="764" fill="#cbd5e1" font-size="9" text-anchor="middle">Light / Full 深度路由（12 份 ref 文档）</text>
+          <text x="160" y="780" fill="#cbd5e1" font-size="9" text-anchor="middle">CHK-* 主路径 + FBK-* 兜底 + DOC-* 自修</text>
+          <text x="160" y="796" fill="#cbd5e1" font-size="9" text-anchor="middle">复用同轮验证证据 + [上线后验证] 标注</text>
+          <text x="160" y="812" fill="#94a3b8" font-size="9" text-anchor="middle">局限：主模型自查，缺少物理只读对抗</text>
+          <text x="160" y="831" fill="#94a3b8" font-size="8.6" text-anchor="middle">发现问题后进入 repair-and-recheck</text>
+        </g>
+
+        <g>
+          <rect x="298" y="726" width="258" height="118" rx="8" fill="#0f172a"/>
+          <rect x="298" y="726" width="258" height="118" rx="8" fill="rgba(136, 19, 55, 0.42)" stroke="#fb7185" stroke-width="1.2"/>
+          <text x="427" y="746" fill="#fda4af" font-size="10.5" font-weight="600" text-anchor="middle">【真卡点】Post-Check Stop Gate</text>
+          <text x="427" y="764" fill="#cbd5e1" font-size="9" text-anchor="middle">全绿 / 有效风险接受 → 同轮直入 Spec 更新</text>
+          <text x="427" y="780" fill="#cbd5e1" font-size="9" text-anchor="middle">用户说“只检查” → 报告后立刻停止</text>
+          <text x="427" y="796" fill="#cbd5e1" font-size="9" text-anchor="middle">有待修问题 → 挂确认倒计时或待人工选范围</text>
+          <text x="427" y="812" fill="#cbd5e1" font-size="9" text-anchor="middle">支持“接受风险”记录避免重复展开</text>
+          <text x="427" y="831" fill="#fda4af" font-size="8.6" text-anchor="middle">无严格硬停损轮次，易陷入反复自修</text>
+        </g>
+
+        <g>
+          <rect x="582" y="726" width="196" height="118" rx="8" fill="#0f172a"/>
+          <rect x="582" y="726" width="196" height="118" rx="8" fill="rgba(136, 19, 55, 0.35)" stroke="#fb7185" stroke-width="1.3"/>
+          <text x="680" y="748" fill="#fda4af" font-size="10.4" font-weight="700" text-anchor="middle">🚀 1.0 杀手级升级</text>
+          <text x="680" y="768" fill="#6ee7b7" font-size="8.9" text-anchor="middle">✅ ft-check 吸收全部精华</text>
+          <text x="680" y="784" fill="#6ee7b7" font-size="8.9" text-anchor="middle">✅ 新增异构物理只读红队</text>
+          <text x="680" y="800" fill="#6ee7b7" font-size="8.9" text-anchor="middle">✅ 异步观测 + 阻塞屏自愈</text>
+          <text x="680" y="816" fill="#fda4af" font-size="8.9" text-anchor="middle">✅ 三分类分诊 + 2 轮硬停损</text>
+          <text x="680" y="832" fill="#94a3b8" font-size="8.6" text-anchor="middle">❌ 砍掉 Check 确认倒计时</text>
+        </g>
+
+        <g>
+          <rect x="804" y="726" width="252" height="118" rx="8" fill="#0f172a"/>
+          <rect x="804" y="726" width="252" height="118" rx="8" fill="rgba(6, 78, 59, 0.42)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="930" y="746" fill="#6ee7b7" font-size="10.5" font-weight="600" text-anchor="middle">ft-check 轻量分级核验</text>
+          <text x="930" y="764" fill="#cbd5e1" font-size="9" text-anchor="middle">分级核验：微改 / 普通 / 高风险自动升级</text>
+          <text x="930" y="780" fill="#cbd5e1" font-size="9" text-anchor="middle">主路径 vs 兜底分栏 + 局部机械事实自修</text>
+          <text x="930" y="796" fill="#cbd5e1" font-size="9" text-anchor="middle">证据复用 + 真实退出码 + [上线后验证]</text>
+          <text x="930" y="812" fill="#94a3b8" font-size="8.8" text-anchor="middle">可选专项（非必经）：用户点名联调才用 ft-full-chain</text>
+          <text x="930" y="831" fill="#6ee7b7" font-size="8.6" text-anchor="middle">通过后同轮直入 Spec 评估，不多停一轮</text>
+        </g>
+
+        <g>
+          <rect x="1068" y="726" width="258" height="118" rx="8" fill="#0f172a"/>
+          <rect x="1068" y="726" width="258" height="118" rx="8" fill="rgba(136, 19, 55, 0.5)" stroke="#fb7185" stroke-width="1.5"/>
+          <text x="1197" y="746" fill="#fda4af" font-size="10.5" font-weight="700" text-anchor="middle">【真卡点】ft red-team --mode diff</text>
+          <text x="1197" y="764" fill="#cbd5e1" font-size="9" text-anchor="middle">物理只读 + 多仓 SHA-256 指纹锁死零写入</text>
+          <text x="1197" y="780" fill="#cbd5e1" font-size="9" text-anchor="middle">异步 start/wait/send/recover 实时可观测</text>
+          <text x="1197" y="796" fill="#cbd5e1" font-size="9" text-anchor="middle">信任预检 + 阻塞屏 3~5s 自愈 + 同构降级</text>
+          <text x="1197" y="812" fill="#fda4af" font-size="9" text-anchor="middle">主 Agent 三分类分诊（采纳 / 驳回 / 删简）</text>
+          <text x="1197" y="831" fill="#fda4af" font-size="8.6" text-anchor="middle">最多 2 轮硬停损（第 2 轮透传 --context）</text>
+        </g>
+
+        <!-- ==================== 阶段 6 节点 ==================== -->
+        <g>
+          <rect x="34" y="898" width="252" height="96" rx="8" fill="#0f172a"/>
+          <rect x="34" y="898" width="252" height="96" rx="8" fill="rgba(6, 78, 59, 0.35)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="160" y="918" fill="#6ee7b7" font-size="10.5" font-weight="600" text-anchor="middle">trellis-update-spec 自主三态</text>
+          <text x="160" y="936" fill="#cbd5e1" font-size="9" text-anchor="middle">no-op 静默 / written 精炼 / needs-review 1 问</text>
+          <text x="160" y="952" fill="#cbd5e1" font-size="9" text-anchor="middle">无自动确定性 lint，靠人工防规范腐烂</text>
+          <text x="160" y="970" fill="#94a3b8" font-size="8.6" text-anchor="middle">原地更新，不盲目机械反问“更不更新”</text>
+        </g>
+
+        <g>
+          <rect x="298" y="898" width="258" height="96" rx="8" fill="#0f172a"/>
+          <rect x="298" y="898" width="258" height="96" rx="8" fill="rgba(136, 19, 55, 0.42)" stroke="#fb7185" stroke-width="1.2"/>
+          <text x="427" y="918" fill="#fda4af" font-size="10.5" font-weight="600" text-anchor="middle">【真卡点】trellis-push + Close/GC</text>
+          <text x="427" y="936" fill="#cbd5e1" font-size="9" text-anchor="middle">精确文件计划确认（或挂后台倒计时）</text>
+          <text x="427" y="952" fill="#cbd5e1" font-size="9" text-anchor="middle">脏区隔离 / MERGE_HEAD / verify_gc_commit</text>
+          <text x="427" y="970" fill="#cbd5e1" font-size="9" text-anchor="middle">写 task progress + Close，留待下次 GC 移目录</text>
+        </g>
+
+        <g>
+          <rect x="582" y="898" width="196" height="96" rx="8" fill="#0f172a"/>
+          <rect x="582" y="898" width="196" height="96" rx="8" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="680" y="920" fill="#6ee7b7" font-size="10.2" font-weight="700" text-anchor="middle">✅ 全面继承并强化</text>
+          <text x="680" y="938" fill="#cbd5e1" font-size="8.9" text-anchor="middle">补齐 ft spec lint 防腐烂</text>
+          <text x="680" y="954" fill="#cbd5e1" font-size="8.9" text-anchor="middle">补齐 Polyrepo 非 Git 多仓</text>
+          <text x="680" y="972" fill="#6ee7b7" font-size="8.9" text-anchor="middle">当场按月归档取代延迟 GC</text>
+        </g>
+
+        <g>
+          <rect x="804" y="898" width="252" height="96" rx="8" fill="#0f172a"/>
+          <rect x="804" y="898" width="252" height="96" rx="8" fill="rgba(6, 78, 59, 0.42)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="930" y="918" fill="#6ee7b7" font-size="10.5" font-weight="600" text-anchor="middle">ft-spec 三态 + ft spec lint</text>
+          <text x="930" y="936" fill="#cbd5e1" font-size="9" text-anchor="middle">自主判定 no-op / written / needs-review</text>
+          <text x="930" y="952" fill="#cbd5e1" font-size="9" text-anchor="middle">先下沉测试/Linter → 原地覆盖禁追加</text>
+          <text x="930" y="970" fill="#67e8f9" font-size="8.6" text-anchor="middle">ft spec lint 确定性查死路径/断链/膨胀</text>
+        </g>
+
+        <g>
+          <rect x="1068" y="898" width="258" height="96" rx="8" fill="#0f172a"/>
+          <rect x="1068" y="898" width="258" height="96" rx="8" fill="rgba(136, 19, 55, 0.45)" stroke="#fb7185" stroke-width="1.3"/>
+          <text x="1197" y="918" fill="#fda4af" font-size="10.5" font-weight="700" text-anchor="middle">【真卡点】ft-push + 当场自动归档</text>
+          <text x="1197" y="936" fill="#cbd5e1" font-size="9" text-anchor="middle">默认仅本地 commit · 严禁擅自 push / -A</text>
+          <text x="1197" y="952" fill="#cbd5e1" font-size="9" text-anchor="middle">隔离脏区 / MERGE_HEAD / 禁 git add -f .trellis/</text>
+          <text x="1197" y="970" fill="#6ee7b7" font-size="8.6" text-anchor="middle">Submodule vs Polyrepo 分类 + complete 自动归档</text>
+        </g>
+
+        <!-- ==================== 阶段 7 节点 ==================== -->
+        <g>
+          <rect x="34" y="1048" width="522" height="84" rx="8" fill="#0f172a"/>
+          <rect x="34" y="1048" width="522" height="84" rx="8" fill="rgba(76, 29, 149, 0.35)" stroke="#a78bfa" stroke-width="1.2"/>
+          <text x="295" y="1069" fill="#c4b5fd" font-size="10.8" font-weight="600" text-anchor="middle">trellis-auto-loop（Python auto_loop.py 驱动）</text>
+          <text x="295" y="1087" fill="#cbd5e1" font-size="9.2" text-anchor="middle">prepare 门禁 → refresh_brief → route → implement → check_all → update_spec → commit_only</text>
+          <text x="295" y="1104" fill="#cbd5e1" font-size="9.2" text-anchor="middle">内置 3 轮 artifact-recovery 路径纠偏；依赖大量 Python 运行时文件同步</text>
+          <text x="295" y="1120" fill="#94a3b8" font-size="8.8" text-anchor="middle">单仓严格 commit-only，严禁自动 push</text>
+        </g>
+
+        <g>
+          <rect x="582" y="1048" width="196" height="84" rx="8" fill="#0f172a"/>
+          <rect x="582" y="1048" width="196" height="84" rx="8" fill="rgba(76, 29, 149, 0.35)" stroke="#a78bfa" stroke-width="1.2"/>
+          <text x="680" y="1072" fill="#c4b5fd" font-size="10.2" font-weight="700" text-anchor="middle">✅ 净室显式 DAG</text>
+          <text x="680" y="1090" fill="#cbd5e1" font-size="8.9" text-anchor="middle">纯 Node 状态机 + 检环</text>
+          <text x="680" y="1106" fill="#6ee7b7" font-size="8.9" text-anchor="middle">失败仅阻塞下游依赖</text>
+          <text x="680" y="1121" fill="#fda4af" font-size="8.9" text-anchor="middle">保留严格 commit-only 终态</text>
+        </g>
+
+        <g>
+          <rect x="804" y="1048" width="522" height="84" rx="8" fill="#0f172a"/>
+          <rect x="804" y="1048" width="522" height="84" rx="8" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.2"/>
+          <text x="1065" y="1069" fill="#c4b5fd" font-size="10.8" font-weight="600" text-anchor="middle">ft loop（纯 Node 显式 DAG + 双重安全卡点）</text>
+          <text x="1065" y="1087" fill="#fda4af" font-size="9.2" text-anchor="middle">【真卡点】Open Questions 未清空 exit 2 阻断 · 锁定 protectedBaseline 脏基线</text>
+          <text x="1065" y="1104" fill="#cbd5e1" font-size="9.2" text-anchor="middle">ft loop next 断点续跑 → red-team 绑定 diff 指纹 → fail --retry 局部阻塞下游</text>
+          <text x="1065" y="1120" fill="#6ee7b7" font-size="8.8" text-anchor="middle">【真卡点】git commit --only 精确本地提交（基线漂移 fail-closed，严禁 push）</text>
+        </g>
+
+        <!-- ==================== 底部图例区（最低框 y=1146 下方 +28px） ==================== -->
+        <rect x="20" y="1174" width="1320" height="52" rx="8" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+        <text x="38" y="1204" fill="#f1f5f9" font-size="11" font-weight="600">图例说明：</text>
+
+        <rect x="112" y="1194" width="18" height="12" rx="2" fill="rgba(136, 19, 55, 0.5)" stroke="#fb7185" stroke-width="1.3"/>
+        <text x="138" y="1204" fill="#fda4af" font-size="9.8">真卡点（停机等确认/强制门禁）</text>
+
+        <rect x="308" y="1194" width="18" height="12" rx="2" fill="rgba(251, 146, 60, 0.28)" stroke="#fb923c" stroke-width="1.2"/>
+        <text x="334" y="1204" fill="#fdba74" font-size="9.8">轻卡点 / 分流（小改跳过）</text>
+
+        <rect x="480" y="1194" width="18" height="12" rx="2" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.2"/>
+        <text x="506" y="1204" fill="#67e8f9" font-size="9.8">AI 行为护栏（不卡人，约束 AI）</text>
+
+        <rect x="682" y="1194" width="18" height="12" rx="2" fill="rgba(6, 78, 59, 0.42)" stroke="#34d399" stroke-width="1.2"/>
+        <text x="708" y="1204" fill="#cbd5e1" font-size="9.8">常规执行 / 已升级</text>
+
+        <rect x="824" y="1194" width="18" height="12" rx="2" fill="rgba(120, 53, 15, 0.35)" stroke="#fbbf24" stroke-width="1.2"/>
+        <text x="850" y="1204" fill="#fde68a" font-size="9.8">差异判定 / 待审</text>
+
+        <rect x="954" y="1194" width="18" height="12" rx="2" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.2"/>
+        <text x="980" y="1204" fill="#cbd5e1" font-size="9.8">批跑状态机</text>
+
+        <line x1="1064" y1="1200" x2="1098" y2="1200" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="4,3"/>
+        <text x="1106" y="1204" fill="#fda4af" font-size="9.8">审批放行 / 修复回退闭环</text>
+      </svg>
+    </div>
+
+    <!-- 总结卡片区 -->
+    <div class="cards">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot emerald"></div>
+          <h3>一、AI 行为护栏 vs 真卡点（1.0.0 清单）</h3>
+        </div>
+        <ul>
+          <li><strong>🔵 AI 行为护栏（零打扰，不卡人）</strong>：四重 Plan Mode 禁令、<code>ft spec find</code> 先查规范、<code>ft-spec</code> 自主三态评估与 <code>ft spec lint</code></li>
+          <li><strong>🟠 轻卡点（按需快对齐）</strong>：尺度一 3~5 行人话意图预告（改法唯一的小改直接跳过）</li>
+          <li><strong>🔴 真卡点（日常 1 处）</strong>：<code>ft-push</code> 精确提交确认（绝不擅自 <code>push</code>、不误提脏区、禁 <code>git add -f .trellis/</code>）</li>
+          <li><strong>🔴 真卡点（仅高风险 / 批跑激活）</strong>：写前/写后物理只读红队（≤1 轮 / ≤2 轮硬停损）与 <code>ft loop</code> 启动 <code>Open Questions</code> 门禁</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot rose"></div>
+          <h3>二、1.0 刻意移除的 0.6 重卡点（为何删）</h3>
+        </div>
+        <ul>
+          <li><strong>Brief 强审批 + 倒计时 MCP</strong>：高维护成本且打断日常节奏 → 改为“日常 3~5 行意图预告 + 高风险写前红队”</li>
+          <li><strong><code>trellis-route</code> + 每轮面包屑 Hook</strong>：每轮重复灌上下文且容易状态漂移 → 主 Agent 直接编码</li>
+          <li><strong><code>untracked_flow.py</code> 游标</strong>：日常小改无需写磁盘状态机，三尺度天然覆盖</li>
+          <li><strong>双态 <code>closeout</code> + 延迟 GC</strong>：<code>ft task complete</code> 当场按月归档，零历史堆积与 GC 复杂度</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot amber"></div>
+          <h3>三、0.6 提示词里值得你再看一眼的 4 处细节</h3>
+        </div>
+        <ul>
+          <li><strong><code>CODE_DESIGN_HINT</code>（2~3 行）</strong>：0.6 启动常驻 KISS/YAGNI 编码纪律；1.0 仅在 <code>ft-design/red-team</code> 出现，日常尺度一未常驻</li>
+          <li><strong><code>CODEX_USER_INTERACTION_HINT</code></strong>：0.6 配套 Codex 同步提问配置，禁 async 提问/禁切模式解锁工具/禁沉默推断同意</li>
+          <li><strong><code>Active Task Scope Guard</code>（1~2 行）</strong>：有跨天活跃任务时，防顺手把无关小修混进当前任务或误关闭任务</li>
+          <li><strong>迭代微调暂停重检（<code>Pre-Check Hold</code> 轻版）</strong>：检查后用户连续微调 UI/文案时，只跑定向验证不反复全量重检，等用户喊“检查”再跑</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot violet"></div>
+          <h3>四、1.0 新增的独有强卡点</h3>
+        </div>
+        <ul>
+          <li><strong>写前只读红队</strong>：<code>ft red-team --mode design</code> 在写第一行代码前砍过度设计与多余抽象（≤1 轮）</li>
+          <li><strong>物理只读 + SHA-256 指纹</strong>：审查前后锁死工作区（含多仓/子模块），任意篡改即 <code>exit 13</code></li>
+          <li><strong>三分类分诊 + 2 轮硬停损</strong>：主 Agent 逐条采纳/驳回/删简 <code>P2 [BLOAT]</code>，防无限内耗</li>
+          <li><strong>异步观测与自愈降级</strong>：阻塞屏 3~5s 识别自愈、缺异构 CLI 自动降级同构同模型、<code>send</code> 双向干预</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- 页脚 -->
+    <p class="footer">
+      Flower Trellis 0.6.14 vs 1.0.0 工作流与刻意卡点对照图 • 离线单文件 HTML/SVG，零外链、零 JavaScript
+    </p>
+  </div>
+</body>
+</html>

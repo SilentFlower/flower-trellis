@@ -3,7 +3,7 @@
   "hashes": {
     ".agents/skills/ft-break-loop/SKILL.md": "ac391f5de7115225de3347c2a0ca9d9bfa184023879674b9d4fb93df429d7976",
     ".agents/skills/ft-channel/SKILL.md": "a273db3d92a97c037ac1517d683f06bc9f9f554eb2dc87b9c34d4e85ad9a9a7c",
-    ".agents/skills/ft-check/SKILL.md": "86b1cc379852d8522e3295dad5db217df5a70758c971598c5cb87bc77b6cf666",
+    ".agents/skills/ft-check/SKILL.md": "3091ffb2c62382b768c7542c68cfb6508a9a479bc2d00310bdf954548d0e98e4",
     ".agents/skills/ft-design/SKILL.md": "62a52956250db25ce57b0f0bd90f35e26e4eaf4a2169f3487e7521f39d66c1c8",
     ".agents/skills/ft-diff-brief/SKILL.md": "3aa9f5a51b328ad55fed65ee315b8ede4677e0ec65b6d63642e82a675bc2e3d7",
     ".agents/skills/ft-full-chain/SKILL.md": "f328cf8a5d8538ad95cefeb0f073b055bca4ae8723e38b0183f4d21069b56299",
@@ -12,13 +12,13 @@
     ".agents/skills/ft-prd/SKILL.md": "6c8f552b3f490dbf6fd77d27b8c6d814a2744c95096e0679bfeea48406cabd1b",
     ".agents/skills/ft-push/SKILL.md": "9311c555c09ee078fbcb84c4ac30bef1bbe853e425f0e66f919cb47b5217dd53",
     ".agents/skills/ft-red-team/SKILL.md": "c2abb5b6ccc7f728520b48a486db4f85d78bccb2a60b849bcddb6f7b20c2e4f8",
-    ".agents/skills/ft-spec/SKILL.md": "2c58e0b53ab45be688662a0023aed977f19b1b9adea5df52fd8ed6f0b238d530",
+    ".agents/skills/ft-spec/SKILL.md": "379e9c5071c5f089609cddf1adb186c34bb68568d6aca359488d34a0773fa19f",
     ".agents/skills/ft-update/SKILL.md": "1e1c1ea6a6508b6cbeb874a7ca1bc43ac51db48c61ed0dc4313eecad37f11584",
     ".agents/skills/ft-visualize/SKILL.md": "d7e0d56646f91d2939e3069be0f49e1c0fd7ee424ff736f2c87584d3116e5837",
     ".agents/skills/ft-visualize/templates/template.html": "d17a1631a14f108dd469ad16c83d667d917565ebe780f42fad7321be327de442",
     ".claude/skills/ft-break-loop/SKILL.md": "ac391f5de7115225de3347c2a0ca9d9bfa184023879674b9d4fb93df429d7976",
     ".claude/skills/ft-channel/SKILL.md": "a273db3d92a97c037ac1517d683f06bc9f9f554eb2dc87b9c34d4e85ad9a9a7c",
-    ".claude/skills/ft-check/SKILL.md": "86b1cc379852d8522e3295dad5db217df5a70758c971598c5cb87bc77b6cf666",
+    ".claude/skills/ft-check/SKILL.md": "3091ffb2c62382b768c7542c68cfb6508a9a479bc2d00310bdf954548d0e98e4",
     ".claude/skills/ft-design/SKILL.md": "62a52956250db25ce57b0f0bd90f35e26e4eaf4a2169f3487e7521f39d66c1c8",
     ".claude/skills/ft-diff-brief/SKILL.md": "3aa9f5a51b328ad55fed65ee315b8ede4677e0ec65b6d63642e82a675bc2e3d7",
     ".claude/skills/ft-full-chain/SKILL.md": "f328cf8a5d8538ad95cefeb0f073b055bca4ae8723e38b0183f4d21069b56299",
@@ -27,12 +27,12 @@
     ".claude/skills/ft-prd/SKILL.md": "6c8f552b3f490dbf6fd77d27b8c6d814a2744c95096e0679bfeea48406cabd1b",
     ".claude/skills/ft-push/SKILL.md": "9311c555c09ee078fbcb84c4ac30bef1bbe853e425f0e66f919cb47b5217dd53",
     ".claude/skills/ft-red-team/SKILL.md": "c2abb5b6ccc7f728520b48a486db4f85d78bccb2a60b849bcddb6f7b20c2e4f8",
-    ".claude/skills/ft-spec/SKILL.md": "2c58e0b53ab45be688662a0023aed977f19b1b9adea5df52fd8ed6f0b238d530",
+    ".claude/skills/ft-spec/SKILL.md": "379e9c5071c5f089609cddf1adb186c34bb68568d6aca359488d34a0773fa19f",
     ".claude/skills/ft-update/SKILL.md": "1e1c1ea6a6508b6cbeb874a7ca1bc43ac51db48c61ed0dc4313eecad37f11584",
     ".claude/skills/ft-visualize/SKILL.md": "d7e0d56646f91d2939e3069be0f49e1c0fd7ee424ff736f2c87584d3116e5837",
     ".claude/skills/ft-visualize/templates/template.html": "d17a1631a14f108dd469ad16c83d667d917565ebe780f42fad7321be327de442",
     ".trellis/agents/red-team.md": "f6da764a1a39da5a0c748399ae888eb3c310336d42d2d6a3165d84b49a58652b",
     ".trellis/config.yaml": "37f3caee3c369576d33cb1230d2229f015e888900d6f496a222bec025f2d9200",
-    ".trellis/workflow.md": "d1247b2c11f964193d90d83240f2e96f7bbd743e3f991a953813deb6983103f8"
+    ".trellis/workflow.md": "7256ffacc73dbd00d43d9a61f56ec1c8d911f9ad59e82db997f0cfeb9fe1c653"
   }
 }

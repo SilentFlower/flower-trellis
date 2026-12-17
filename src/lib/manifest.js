@@ -125,15 +125,17 @@ function normalizeLastReleaseNotes(value) {
  * 归一化远端 dist-tags 缓存。
  *
  * @param {object|null|undefined} value 原始 lastRemote 字段
- * @returns {{latest:string|null,beta:string|null}|null} 归一化后的 dist-tags
+ * @returns {{latest:string|null,beta:string|null,next?:string}|null} 归一化后的 dist-tags
  */
 function normalizeLastRemote(value) {
-  return value && typeof value === "object"
-    ? {
-        latest: typeof value.latest === "string" ? value.latest : null,
-        beta: typeof value.beta === "string" ? value.beta : null,
-      }
-    : null;
+  if (!value || typeof value !== "object") return null;
+  const next = typeof value.next === "string" ? value.next : null;
+  const normalized = {
+    latest: typeof value.latest === "string" ? value.latest : null,
+    beta: typeof value.beta === "string" ? value.beta : null,
+  };
+  if (next) normalized.next = next;
+  return normalized;
 }
 
 /**

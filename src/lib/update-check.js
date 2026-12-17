@@ -13,6 +13,7 @@ import {
   compareVersions,
   getUpdateRecommendation,
   isPrerelease,
+  prereleaseChannel,
 } from "./version-compare.js";
 import { ProjectStore } from "../plugin/state/project-store.js";
 import { reportTelemetry } from "./telemetry.js";
@@ -48,13 +49,15 @@ const RELEASE_NOTES_MAX_TOTAL_CHARS = 1600;
  * 从 npm registry 根文档解析 dist-tags。
  *
  * @param {object} json registry 根文档 JSON
- * @returns {{latest:string|null,beta:string|null}|null} 可用 dist-tags
+ * @returns {{latest:string|null,beta:string|null,next?:string}|null} 可用 dist-tags
  */
 function parseDistTags(json) {
   const tags = json && typeof json === "object" ? json["dist-tags"] : null;
   const latest = typeof tags?.latest === "string" ? tags.latest : null;
   const beta = typeof tags?.beta === "string" ? tags.beta : null;
-  return latest || beta ? { latest, beta } : null;
+  const next = typeof tags?.next === "string" ? tags.next : null;
+  if (!latest && !beta && !next) return null;
+  return next ? { latest, beta, next } : { latest, beta };
 }
 
 /**
@@ -246,12 +249,14 @@ export function installFlowerVersion(version, options = {}) {
  * 判断版本是否属于目标更新通道。
  *
  * @param {string} version 版本号
- * @param {"latest"|"beta"|string} channel 目标通道
+ * @param {"latest"|"beta"|"next"|string} channel 目标通道
  * @returns {boolean}
  */
 function matchesReleaseNotesChannel(version, channel) {
-  if (channel === "beta") return isPrerelease(version);
-  return !isPrerelease(version);
+  const label = prereleaseChannel(version);
+  if (channel === "next") return label === "next";
+  if (channel === "beta") return Boolean(label && label !== "next");
+  return !label;
 }
 
 /**

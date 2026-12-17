@@ -39,7 +39,9 @@ function parseDistTags(json) {
   if (!json || typeof json !== "object") return null;
   const latest = typeof json.latest === "string" ? json.latest : null;
   const beta = typeof json.beta === "string" ? json.beta : null;
-  return latest || beta ? { latest, beta } : null;
+  const next = typeof json.next === "string" ? json.next : null;
+  if (!latest && !beta && !next) return null;
+  return next ? { latest, beta, next } : { latest, beta };
 }
 
 /**

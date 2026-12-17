@@ -42,6 +42,17 @@ export function isPrerelease(version) {
 }
 
 /**
+ * 提取版本号所属的预发布通道名（如 `beta`、`next`）；稳定版或无法解析时返回 null。
+ *
+ * @param {string} version 版本号
+ * @returns {string|null} 预发布通道名
+ */
+export function prereleaseChannel(version) {
+  const parsed = parseVersion(version);
+  return parsed?.prerelease?.length ? parsed.prerelease[0] : null;
+}
+
+/**
  * 比较 prerelease 标识符数组。
  *
  * 同一 base 下，稳定版高于 prerelease；相同 label（如 beta.1 → beta.2）按数值递增比较。
@@ -101,20 +112,23 @@ export function compareVersions(a, b) {
 /**
  * 根据当前版本和 npm dist-tags 生成升级推荐。
  *
- * 稳定版只跟随稳定形态的 latest，避免把稳定用户引导到预发布通道；预发布版同时看
- * 稳定形态的 latest / beta，且 latest 高于当前版本时优先推荐 latest，用于 beta 线被
- * 稳定版追上后的回归稳定。
+ * 稳定版只跟随稳定形态的 latest，避免把稳定用户引导到预发布通道；
+ * 预发布版先检查更高稳定形态的 latest（用于 GA 发布后平滑回归稳定），
+ * 否则严格只跟同通道预发布标签（`next` 只跟 `tags.next`，`beta` 只跟 `tags.beta`），
+ * 防止 `next` 与 `beta` 互相串线打扰。
  *
  * @param {string} current 当前安装的 flower-trellis 版本
- * @param {{latest?:string|null,beta?:string|null}|null} tags npm dist-tags
+ * @param {{latest?:string|null,beta?:string|null,next?:string|null}|null} tags npm dist-tags
  * @param {string} [pkg] npm 包名（默认 `flower-trellis`）
- * @returns {{version:string,tag:"latest"|"beta",command:string}|null} 升级推荐
+ * @returns {{version:string,tag:"latest"|"beta"|"next",command:string}|null} 升级推荐
  */
 export function getUpdateRecommendation(current, tags, pkg = DEFAULT_PKG) {
   if (!current || !tags) return null;
-  const currentIsPrerelease = isPrerelease(current);
+  const channel = prereleaseChannel(current);
+  const currentIsPrerelease = Boolean(channel);
   const latest = typeof tags.latest === "string" ? tags.latest : null;
   const beta = typeof tags.beta === "string" ? tags.beta : null;
+  const next = typeof tags.next === "string" ? tags.next : null;
   const latestIsStable = latest && !isPrerelease(latest);
 
   if (latestIsStable && compareVersions(latest, current) === 1) {
@@ -124,7 +138,14 @@ export function getUpdateRecommendation(current, tags, pkg = DEFAULT_PKG) {
       command: `npm i -g ${pkg}@${latest} --prefer-online`,
     };
   }
-  if (currentIsPrerelease && beta && compareVersions(beta, current) === 1) {
+  if (channel === "next" && next && compareVersions(next, current) === 1) {
+    return {
+      version: next,
+      tag: "next",
+      command: `npm i -g ${pkg}@${next} --prefer-online`,
+    };
+  }
+  if (currentIsPrerelease && channel !== "next" && beta && compareVersions(beta, current) === 1) {
     return {
       version: beta,
       tag: "beta",

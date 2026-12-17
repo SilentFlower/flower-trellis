@@ -1,4 +1,4 @@
-# 发布工作流:推送 vX.Y.Z / vX.Y.Z-beta.N tag 时触发,按版本号发布到 npm latest / beta。
+# 发布工作流:推送 vX.Y.Z / vX.Y.Z-beta.N / vX.Y.Z-next.N tag 时触发,按版本号发布到 npm latest / beta / next。
 #
 # 职责边界:版本号、CHANGELOG 与 package.json.flowerReleaseNotes 由本地 `npm run release`
 # (`commit-and-tag-version`) 生成并经人工把关,这里只做「严格前置校验 + 发出去」的机械动作。
@@ -6,7 +6,7 @@
 # 一次性前置(否则首次 npm publish 会因缺少可信发布者而失败):
 #   在 npmjs.com 的本包设置里配置 Trusted Publisher,绑定 SilentFlower/flower-trellis 仓库
 #   与本 workflow 文件(release.yml)。npm 每个包只能绑定一个 Trusted Publisher workflow,
-#   所以稳定版与 beta 共用本文件。配好后无需任何 NPM_TOKEN。
+#   所以稳定版、beta 与 next 独立通道共用本文件。配好后无需任何 NPM_TOKEN。
 name: Release
 
 on:
@@ -38,6 +38,10 @@ jobs:
           if [[ "${GITHUB_REF_NAME}" == *"-beta."* ]]; then
             echo "name=beta" >> "$GITHUB_OUTPUT"
             echo "publish_args=--tag beta" >> "$GITHUB_OUTPUT"
+            echo "release_flags=--prerelease" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF_NAME}" == *"-next."* ]]; then
+            echo "name=next" >> "$GITHUB_OUTPUT"
+            echo "publish_args=--tag next" >> "$GITHUB_OUTPUT"
             echo "release_flags=--prerelease" >> "$GITHUB_OUTPUT"
           elif [[ "${GITHUB_REF_NAME}" == *"-"* ]]; then
             echo "不支持的 prerelease tag:${GITHUB_REF_NAME}" >&2

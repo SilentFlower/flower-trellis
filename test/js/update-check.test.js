@@ -199,6 +199,63 @@ test("升级推荐锁定精确版本并优先在线读取", () => {
       command: "npm i -g flower-trellis@0.5.0-beta.0 --prefer-online",
     },
   );
+  // 独立 next 通道严格隔离：不影响现有 latest 正式版和 beta 用户，仅 next 用户互推且可平滑升级到更高稳定版。
+  assert.equal(
+    getUpdateRecommendation("0.6.14", {
+      latest: "0.6.14",
+      beta: "0.6.13-beta.24",
+      next: "1.0.0-next.1",
+    }),
+    null,
+  );
+  assert.equal(
+    getUpdateRecommendation("0.6.13-beta.24", {
+      latest: "0.6.14",
+      beta: "0.6.13-beta.24",
+      next: "1.0.0-next.1",
+    }).tag,
+    "latest",
+  );
+  assert.equal(
+    getUpdateRecommendation("0.6.15-beta.1", {
+      latest: "0.6.14",
+      beta: "0.6.15-beta.1",
+      next: "1.0.0-next.1",
+    }),
+    null,
+  );
+  assert.deepEqual(
+    getUpdateRecommendation("1.0.0-next.1", {
+      latest: "0.6.14",
+      beta: "1.0.0-beta.5",
+      next: "1.0.0-next.2",
+    }),
+    {
+      version: "1.0.0-next.2",
+      tag: "next",
+      command: "npm i -g flower-trellis@1.0.0-next.2 --prefer-online",
+    },
+  );
+  assert.equal(
+    getUpdateRecommendation("1.0.0-next.1", {
+      latest: "0.6.14",
+      beta: "1.0.0-beta.5",
+      next: "1.0.0-next.1",
+    }),
+    null,
+  );
+  assert.deepEqual(
+    getUpdateRecommendation("1.0.0-next.2", {
+      latest: "1.0.0",
+      beta: "1.0.0-beta.5",
+      next: "1.0.0-next.2",
+    }),
+    {
+      version: "1.0.0",
+      tag: "latest",
+      command: "npm i -g flower-trellis@1.0.0 --prefer-online",
+    },
+  );
 });
 
 test("精确版本安装仅对 ETARGET 等待并重试一次", () => {
