@@ -4,6 +4,14 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.2](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.1...v1.0.0-next.2) (2026-12-17)
+
+
+### 🐛 修复 Bug Fixes
+
+* **ci,sync,loop,mem,channel,docs:** 修复三端路径CI、Codex审查10项一致性缺陷及工作流文档对齐 ([5da3751](https://github.com/SilentFlower/flower-trellis/commit/5da3751c1b781dc5052c52ee8ce6e1cba4747dd2))
+* **ci:** 统一 localReference 与 update-all 临时根路径规范化并补齐 Windows GitLab 登录断言 ([5e9674a](https://github.com/SilentFlower/flower-trellis/commit/5e9674aa6fd8e8b4deb4bbf9b25643c36a76a069))
+
 ## [1.0.0-next.1](https://github.com/SilentFlower/flower-trellis/compare/v0.6.14...v1.0.0-next.1) (2026-12-17)
 
 
