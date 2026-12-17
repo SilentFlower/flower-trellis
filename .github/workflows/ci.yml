@@ -70,12 +70,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # 1.0 为纯 Node.js 零原生编译，Ubuntu（POSIX）+ Windows（大小写不敏感/反斜杠/进程树）已覆盖核心跨平台边界；
+        # GitHub 托管 macOS arm64 runner 资源紧缺且排队满 15 分钟自动取消，故不再纳入强卡矩阵。
         include:
           - os: ubuntu-latest
             node: "20"
           - os: ubuntu-latest
-            node: "22"
-          - os: macos-latest
             node: "22"
           - os: windows-latest
             node: "22"

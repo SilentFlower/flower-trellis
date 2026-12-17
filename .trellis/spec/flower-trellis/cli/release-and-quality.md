@@ -45,7 +45,7 @@ triggers: [发版, 发布, 发个版本, 新版本, release, publish, npm publis
    - 核对本地生成的 release commit diff 与 tag，再经用户确认执行 `git push --follow-tags origin <branch>` 触发 CI 发布。
 
 ### CI 与 OIDC 硬约束（踩坑禁区）
-- `.github/workflows/ci.yml`：`gates` 在未执行 `npm ci` 前先跑 `check:licenses` 与 `check:budget`，保证 `release.yml` 免 `npm ci` 路径零外部依赖；随后不加 `--ignore-scripts` 跑 `npm ci`（实证零 `postinstall` 与零原生编译）与 `npm pack --dry-run`；`test` 矩阵覆盖 Ubuntu（Node 20/22）、macOS（Node 22）、Windows（Node 22）。
+- `.github/workflows/ci.yml`：`gates` 在未执行 `npm ci` 前先跑 `check:licenses` 与 `check:budget`，保证 `release.yml` 免 `npm ci` 路径零外部依赖；随后不加 `--ignore-scripts` 跑 `npm ci`（实证零 `postinstall` 与零原生编译）与 `npm pack --dry-run`；`test` 矩阵覆盖 Ubuntu（Node 20/22）与 Windows（Node 22）（1.0 纯 Node 零原生编译，且 GitHub 托管 macOS arm64 runner 长期排队 15 分钟被取消，不再强卡 `macos-latest`）。
 - `.github/workflows/release.yml`（推送 `v*` tag 触发，先复用 `ci.yml` 完整回归，全绿才 publish）：
   - **单 workflow 约束**：npm 每个包只能绑定 1 个 Trusted Publisher workflow（`SilentFlower/flower-trellis` + `release.yml`），`latest` / `beta` / `next` **必须共用 `release.yml`**，严禁另建 `release-next.yml` 或 `release-beta.yml`；不设 `NPM_TOKEN` / `NODE_AUTH_TOKEN`。
   - **严格前置校验**：`npm publish` 前 fail-closed 核验 `tag`（去 `v`）=== `package.json.version` === `package-lock.json.version` === `package.json.flowerReleaseNotes.version`，且 `scripts/extract-changelog.mjs` 抽出非空段落；未识别的其他 `-xxx` prerelease 必须 `exit 1` 阻断，防止误发 `latest`。
