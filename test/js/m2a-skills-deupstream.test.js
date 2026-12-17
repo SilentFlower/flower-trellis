@@ -102,6 +102,8 @@ test("M2a 14 个核心 ft-* Skill 预算、触发词与零 .trellis/scripts/ 渲
   const ftPrd = rendered.files.get(".claude/skills/ft-prd/SKILL.md").toString("utf8");
   assert.equal(rendered.files.has(".claude/skills/ft-plan/SKILL.md"), false, "ft-plan 已更名为 ft-prd，不应残留旧名");
   assert.match(ftDesign, /实现计划/, "ft-design 必须承接单任务实现计划与重构规划触发词");
+  assert.match(ftDesign, /现有代码行为只是实现证据/, "ft-design 必须明确区分现有实现证据与产品约束");
+  assert.match(ftDesign, /局部组件成功不等于端到端用户操作成功/, "ft-design 必须要求覆盖关联入口与恢复/迁移交接");
   assert.match(ftPrd, /ft-design/, "ft-prd 必须显式标明普通技术方案/重构计划应走 ft-design");
   for (const [label, text] of [
     [".trellis/workflow.md", workflowText],
