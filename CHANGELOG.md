@@ -4,6 +4,14 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.5](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.4...v1.0.0-next.5) (2026-12-17)
+
+
+### ✨ 新功能 Features
+
+* **templates,docs:** 将 ftl-push 交互默认行为调整为一次确认 commit + push 并保留自动批跑 commit-only 红线 ([6280e46](https://github.com/SilentFlower/flower-trellis/commit/6280e464111b1025e0a7dabbb7a0e446e520fc51))
+* **templates:** 优化 ftl-design 为详设落盘与一屏开工 Brief 拍板并补齐日常限制自然加粗提示 ([da45f0e](https://github.com/SilentFlower/flower-trellis/commit/da45f0ef0d7a35aae869eb602c820e4f6d75e1c4))
+
 ## [1.0.0-next.4](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.3...v1.0.0-next.4) (2026-12-17)
 
 
