@@ -507,7 +507,7 @@ export function runSessionStartHook(options = {}) {
     const status = currentTask.task?.status || "in_progress";
     lines.push(`当前任务：${currentTask.path}${title}；状态=${status}。`);
   } else if (currentTask.status === "missing") {
-    lines.push(`当前任务指针失效：${currentTask.path}。请运行 \`ft task list\` 或清理 \`.trellis/.current-task\`。`);
+    lines.push(`当前任务指针失效：${currentTask.path}。请运行 \`ft task list\`、\`ft task switch <id>\` 或 \`ft task clear\`。`);
   } else {
     lines.push("当前任务：无。");
   }

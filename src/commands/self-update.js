@@ -24,7 +24,7 @@ function printSelfUpdateHelp() {
   --project-only  跳过全局包升级，仅修复项目版本差异
   --              把后续冲突策略转发给项目 update
 
-建议先运行 --dry-run；真实更新完成后按输出进入 trellis-push。`);
+建议先运行 --dry-run；真实更新完成后按输出进入 ft-push。`);
 }
 
 /** 判断参数里是否包含指定 flag。 */
@@ -209,8 +209,8 @@ async function executeSelfUpdate(ctx) {
 
   beginTelemetryOperation(ctx);
   if (shouldInstallFlower) {
-    console.log("  · 正在安装 Flower 新版本（含依赖与全局同步）");
-    const res = timeOperation("self-update", "全局安装（含依赖与postinstall）", () => installFlowerVersion(check.recommendation.version, { cwd: ctx.target }));
+    console.log("  · 正在安装 Flower 新版本");
+    const res = timeOperation("self-update", "全局安装", () => installFlowerVersion(check.recommendation.version, { cwd: ctx.target }));
     if (res.status !== 0) {
       const reason = res.error ? res.error.message : `退出码 ${res.status ?? 1}`;
       throw Object.assign(new Error(`全局 flower-trellis 升级失败(${reason})`), { code: res.status === 130 ? "FLOWER_OPERATION_CANCELLED" : "FLOWER_UPSTREAM_FAILED" });

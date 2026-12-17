@@ -15,10 +15,12 @@ import {
 import { findProjectSpecs } from "../../src/core/runtime/spec-find.js";
 import { lintProjectSpecs } from "../../src/core/runtime/spec-lint.js";
 import {
+  clearCurrentTask,
   completeTask,
   createTask,
   getCurrentTask,
   listTasks,
+  switchTask,
 } from "../../src/core/runtime/task.js";
 import { readConfiguredPackages } from "../../src/lib/config-preserver.js";
 import { readUpdateCheck } from "../../src/lib/manifest.js";
@@ -322,20 +324,53 @@ test("M1 ft task <new|list|current|complete> 闭环与路径穿越/软链防御"
     else process.env.TZ = prevTz;
   }
 
-  // 2. 路径逃逸与软链防御。
+  // 2. `ft task switch`（别名 `use`）与 `ft task clear` 闭环及边界校验。
+  const taskA = createTask(target, { slug: "task-alpha", title: "任务 A", now: new Date("2026-12-16T00:00:00Z") });
+  const taskB = createTask(target, { slug: "task-beta", title: "任务 B", now: new Date("2026-12-16T00:00:00Z") });
+  assert.equal(getCurrentTask(target).id, taskB.id);
+
+  const switchedCli = runCli(["task", "switch", taskA.id, "--target", target, "--json"]);
+  assert.equal(switchedCli.status, 0, switchedCli.stderr);
+  assert.equal(JSON.parse(switchedCli.stdout).id, taskA.id);
+  assert.equal(getCurrentTask(target).id, taskA.id);
+
+  const usedCli = runCli(["task", "use", taskB.path, "--target", target, "--json"]);
+  assert.equal(usedCli.status, 0, usedCli.stderr);
+  assert.equal(getCurrentTask(target).id, taskB.id);
+
+  // 已完结未归档任务不可切换为当前活跃任务。
+  assert.throws(() => switchTask(target, { id: clashTask.id }), /已完结/);
+  assert.throws(() => switchTask(target, { id: "missing-task" }), /不存在/);
+  assert.throws(() => switchTask(target, { id: "archive" }), /路径穿越/);
+
+  const clearedCli = runCli(["task", "clear", "--target", target, "--json"]);
+  assert.equal(clearedCli.status, 0, clearedCli.stderr);
+  assert.equal(JSON.parse(clearedCli.stdout).cleared, true);
+  assert.equal(getCurrentTask(target).status, "none");
+  assert.equal(clearCurrentTask(target).cleared, false, "重复 clear 应幂等返回 cleared=false");
+
+  // 指针失效时 SessionStart 应给出 `ft task clear` / `ft task switch` 指引，且 `ft task clear` 可直接清掉坏指针。
+  fs.writeFileSync(path.join(target, ".trellis/.current-task"), ".trellis/tasks/12-16-gone\n", "utf8");
+  const missingHintCtx = runSessionStartHook({ target, env: {} }).hookSpecificOutput.additionalContext;
+  assert.match(missingHintCtx, /ft task clear/);
+  assert.equal(clearCurrentTask(target).cleared, true);
+
+  // 3. 路径逃逸与软链防御。
   assert.throws(() => createTask(target, { slug: "../escape" }), /不合法/);
   assert.throws(() => createTask(target, { slug: "archive" }), /不合法/);
   assert.throws(() => completeTask(target, { id: "../outside" }), /路径穿越/);
 
-  // 恶意 .current-task 指向项目外路径，返回 invalid 且不读项目外文件。
+  // 恶意 .current-task 指向项目外路径，返回 invalid 且不读项目外文件；`ft task clear` 可直接清掉。
   fs.writeFileSync(path.join(target, ".trellis/.current-task"), "../../etc/passwd\n", "utf8");
   assert.equal(getCurrentTask(target).status, "invalid");
+  assert.equal(clearCurrentTask(target).cleared, true);
 
-  // 任务目录为软链指向项目外，completeTask 与 getCurrentTask 均拒绝。
+  // 任务目录为软链指向项目外，completeTask、switchTask 与 getCurrentTask 均拒绝。
   const outside = makeTempDir(t, "flower-m1-task-outside-");
   fs.writeFileSync(path.join(outside, "task.json"), JSON.stringify({ status: "in_progress" }), "utf8");
   fs.symlinkSync(outside, path.join(target, ".trellis/tasks/12-15-evil-link"));
   assert.throws(() => completeTask(target, { id: "12-15-evil-link" }), /软链/);
+  assert.throws(() => switchTask(target, { id: "12-15-evil-link" }), /软链/);
   fs.writeFileSync(path.join(target, ".trellis/.current-task"), ".trellis/tasks/12-15-evil-link\n", "utf8");
   assert.equal(getCurrentTask(target).status, "invalid");
 });

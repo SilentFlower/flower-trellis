@@ -169,6 +169,11 @@ export function hasActiveTask(target) {
       continue;
     }
     for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      // 跳过历史归档目录，避免已归档任务误判为活跃任务阻断自动更新安全门槛。
+      if (dir === tasksDir && entry.isDirectory() && entry.name === "archive") {
+        continue;
+      }
       const abs = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         stack.push(abs);

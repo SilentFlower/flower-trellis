@@ -7,7 +7,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { updateAll } from "../../src/commands/update-all.js";
 import { parseCliArgs } from "../../src/lib/cli-args.js";
-import { discoverFlowerProjects } from "../../src/lib/update-all-projects.js";
+import { hasActiveTask } from "../../src/lib/self-check.js";
+import { discoverFlowerProjects, projectTaskSafety } from "../../src/lib/update-all-projects.js";
 import { flowerVersion, trellisVersion } from "../../src/lib/versions.js";
 import { writeLegacyManifest } from "./plugin-test-helpers.js";
 
@@ -323,3 +324,26 @@ test("真实执行缺少 --yes 立即拒绝，CLI dry-run 在项目外运行且�
   assert.match(result.stdout, /待更新:/);
   assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }), "");
 });
+
+test(".trellis/tasks/archive/ 内的历史任务不误拦 update-all 与 self-check 安全门槛", async (t) => {
+  const root = createRoot(t, ["archived-only"]);
+  const proj = path.join(root, "archived-only");
+  const archA = path.join(proj, ".trellis", "tasks", "archive", "2026-11", "11-01-paused");
+  const archB = path.join(proj, ".trellis", "tasks", "archive", "2026-12", "12-01-legacy");
+  fs.mkdirSync(archA, { recursive: true });
+  fs.mkdirSync(archB, { recursive: true });
+  fs.writeFileSync(path.join(archA, "task.json"), '{"status":"in_progress"}\n');
+  fs.writeFileSync(path.join(archB, "task.json"), '{"status":"archived"}\n');
+  commitRoot(root);
+
+  assert.equal(hasActiveTask(proj), false, "归档目录下的 in_progress 历史任务不得被 hasActiveTask 误判为活动任务");
+  assert.deepEqual(projectTaskSafety(proj), { safe: true, reason: null });
+
+  const logs = [];
+  const code = await updateAll(commandContext(["--target", proj, "--dry-run", "--no-update-check"]), {
+    log: (line) => logs.push(line),
+  });
+  assert.equal(code, 0, logs.join("\n"));
+  assert.match(logs.join("\n"), /待更新:/);
+});
+

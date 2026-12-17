@@ -2,16 +2,32 @@
  * `ft mem` 跨会话记忆检索与决策记录命令入口。
  */
 import { hasHelpFlag } from "../lib/cli-args.js";
-import { appendMemoryNote, listRecentMemory, searchMemory } from "../core/mem/index.js";
+import {
+  appendMemoryNote,
+  listProjectSessions,
+  listRecentMemory,
+  readProjectSession,
+  searchMemory,
+} from "../core/mem/index.js";
 
 function printMemHelp(output = console) {
   output.log(`flower-trellis mem — 轻量跨会话记忆检索（零外部依赖）
 
 用法:
   ft mem search <query> [--scope all|workspace|tasks|spec] [--since YYYY-MM-DD]
-                        [--limit <n>] [--include-git] [--include-sessions] [--target <dir>] [--json]
+                        [--limit <n>] [--include-git] [--include-sessions]
+                        [--max-sessions <n>] [--include-summaries] [--target <dir>] [--json]
+  ft mem sessions [--provider all|claude|codex] [--since YYYY-MM-DD] [--limit <n>] [--target <dir>] [--json]
+  ft mem show <session> [--around <line>] [--context <n>] [--tail <n>] [--limit <n>]
+                        [--include-summaries] [--target <dir>] [--json]
   ft mem recent [--limit <n>] [--target <dir>] [--json]
   ft mem note <text> [--title <title>] [--developer <name>] [--target <dir>] [--json]`);
+}
+
+function parseIntArg(flag, raw) {
+  const n = Number.parseInt(String(raw ?? ""), 10);
+  if (!Number.isFinite(n)) throw new Error(`${flag} 需要整数参数:${raw}`);
+  return n;
 }
 
 function parseMemArgs(argv) {
@@ -20,10 +36,16 @@ function parseMemArgs(argv) {
     positionals: [],
     target: process.cwd(),
     scope: "all",
+    provider: "all",
     since: null,
-    limit: 20,
+    limit: null,
     includeGit: false,
     includeSessions: false,
+    includeSummaries: false,
+    maxSessions: undefined,
+    around: null,
+    context: undefined,
+    tail: null,
     title: null,
     developer: null,
     json: false,
@@ -36,10 +58,16 @@ function parseMemArgs(argv) {
     }
     if (arg === "--target") opts.target = argv[++i];
     else if (arg === "--scope") opts.scope = argv[++i];
+    else if (arg === "--provider") opts.provider = argv[++i];
     else if (arg === "--since") opts.since = argv[++i];
-    else if (arg === "--limit") opts.limit = Number.parseInt(argv[++i], 10);
+    else if (arg === "--limit") opts.limit = parseIntArg("--limit", argv[++i]);
     else if (arg === "--include-git") opts.includeGit = true;
     else if (arg === "--include-sessions") opts.includeSessions = true;
+    else if (arg === "--include-summaries") opts.includeSummaries = true;
+    else if (arg === "--max-sessions") opts.maxSessions = parseIntArg("--max-sessions", argv[++i]);
+    else if (arg === "--around") opts.around = parseIntArg("--around", argv[++i]);
+    else if (arg === "--context") opts.context = parseIntArg("--context", argv[++i]);
+    else if (arg === "--tail") opts.tail = parseIntArg("--tail", argv[++i]);
     else if (arg === "--title") opts.title = argv[++i];
     else if (arg === "--developer") opts.developer = argv[++i];
     else if (arg === "--json") opts.json = true;
@@ -76,9 +104,11 @@ export async function mem(argv = []) {
       const res = searchMemory(opts.target, query, {
         scope: opts.scope,
         since: opts.since,
-        limit: opts.limit,
+        limit: opts.limit ?? 20,
         includeGit: opts.includeGit,
         includeSessions: opts.includeSessions,
+        maxSessions: opts.maxSessions,
+        includeSummaries: opts.includeSummaries,
       });
       if (opts.json) {
         console.log(JSON.stringify(res, null, 2));
@@ -89,12 +119,71 @@ export async function mem(argv = []) {
         for (const h of res.hits) {
           console.log(`  [${h.source}] ${h.path}:${h.line} (${h.updatedAt}) ${h.snippet}`);
         }
+        if (res.sessionsMeta && (res.sessionsMeta.claude.truncated || res.sessionsMeta.codex.truncated)) {
+          console.log(
+            `  提示: 本次仅扫描了近期会话（claude=${res.sessionsMeta.claude.scanned}, codex=${res.sessionsMeta.codex.scanned}），如需全量扫描请加 --max-sessions 0 或配合 --since 缩小范围。`,
+          );
+        }
+      }
+      return;
+    }
+
+    if (opts.subcommand === "sessions") {
+      const res = listProjectSessions(opts.target, {
+        provider: opts.provider,
+        since: opts.since,
+        limit: opts.limit ?? 20,
+      });
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (res.sessions.length === 0) {
+        console.log("当前项目未发现本地 Claude/Codex 会话记录");
+      } else {
+        console.log(`当前项目近期本地会话（共 ${res.sessions.length} 条，可用 \`ft mem show <会话引用>\` 查看清洗后对话）：`);
+        for (const s of res.sessions) {
+          const kb = (s.sizeBytes / 1024).toFixed(0);
+          const preview = s.firstUserPrompt ? `  ${s.firstUserPrompt}` : "";
+          console.log(`  [${s.provider}] ${s.pathRef} (${s.updatedAt}, ${kb} KB)${preview}`);
+        }
+      }
+      return;
+    }
+
+    if (opts.subcommand === "show") {
+      const sessionRef = opts.positionals[0];
+      if (!sessionRef) {
+        throw new Error("缺少会话引用:用法 ft mem show <session> [--around <line>] [--context <n>] [--tail <n>]");
+      }
+      const res = readProjectSession(opts.target, sessionRef, {
+        around: opts.around,
+        context: opts.context,
+        tail: opts.tail,
+        limit: opts.limit ?? undefined,
+        includeSummaries: opts.includeSummaries,
+      });
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        const compactNote = res.compactedCount > 0 ? `，含 ${res.compactedCount} 次压缩边界` : "";
+        console.log(`会话 ${res.pathRef}（${res.updatedAt}，共 ${res.totalEntries} 条有效对话${compactNote}，当前显示第 ${res.window.startIndex + 1}..${res.window.endIndex} 条）：`);
+        for (const item of res.entries) {
+          if (item.kind === "compact_boundary") {
+            console.log(`\n  [L${item.line}] ${item.text}`);
+            continue;
+          }
+          const ts = item.timestamp ? ` ${item.timestamp.slice(0, 19).replace("T", " ")}` : "";
+          console.log(`\n[L${item.line} ${item.role}${ts}]`);
+          console.log(item.text);
+        }
+        if (res.truncated) {
+          console.log(`\n提示: 仅显示窗口片段（共 ${res.totalEntries} 条）；可用 --around <行号> --context <n> 或 --tail <n> / --limit <n> 查看更多。`);
+        }
       }
       return;
     }
 
     if (opts.subcommand === "recent") {
-      const res = listRecentMemory(opts.target, { limit: opts.limit });
+      const res = listRecentMemory(opts.target, { limit: opts.limit ?? 10 });
       if (opts.json) {
         console.log(JSON.stringify(res, null, 2));
       } else {
@@ -120,7 +209,7 @@ export async function mem(argv = []) {
       return;
     }
 
-    throw new Error(`未知 mem 子命令:${opts.subcommand}（支持: search / recent / note）`);
+    throw new Error(`未知 mem 子命令:${opts.subcommand}（支持: search / sessions / show / recent / note）`);
   } catch (error) {
     console.error(`错误:${error.message}`);
     process.exitCode = 1;

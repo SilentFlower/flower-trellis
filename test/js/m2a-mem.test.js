@@ -7,7 +7,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   appendMemoryNote,
+  listProjectSessions,
   listRecentMemory,
+  readProjectSession,
   searchMemory,
 } from "../../src/core/mem/index.js";
 
@@ -130,3 +132,130 @@ test("M2a ft mem search / recent / note 覆盖范围过滤、--since 日期过�
   assert.equal(cliRes.status, 0, cliRes.stderr);
   assert.equal(JSON.parse(cliRes.stdout).hits.length, 2);
 });
+
+test("M2a ft mem sessions / show 支持压缩长会话原文搜索、噪声过滤、超长 Codex 首行与 Git 开发者名兜底", (t) => {
+  const project = makeTempDir(t, "flower-m2a-mem-v2-");
+  const otherProject = makeTempDir(t, "flower-m2a-mem-v2-other-");
+  const fakeSessions = makeTempDir(t, "flower-m2a-sessions-v2-");
+  fs.mkdirSync(path.join(project, ".trellis"), { recursive: true });
+
+  // 1. 无 `.trellis/.developer` 时，`ft mem note` 自动回退 git config user.name。
+  spawnSync("git", ["init"], { cwd: project, stdio: "ignore" });
+  spawnSync("git", ["config", "user.email", "bob@example.com"], { cwd: project, stdio: "ignore" });
+  spawnSync("git", ["config", "user.name", "Bob Chen"], { cwd: project, stdio: "ignore" });
+  const gitNote = appendMemoryNote(project, {
+    title: "Cache TTL",
+    text: "Use 30m cooldown for offline update checks.",
+    now: new Date("2026-12-16T08:00:00Z"),
+  });
+  assert.equal(gitNote.path, ".trellis/workspace/Bob-Chen/notes.md");
+
+  // 2. 构造含压缩边界、工具噪声、developer 样板和 >20KB 首行 session_meta 的 Claude + Codex 会话。
+  const claudeDir = path.join(fakeSessions, "claude");
+  const codexDir = path.join(fakeSessions, "codex");
+  const realProject = fs.realpathSync(project);
+  const encodedProj = realProject.replace(/[^a-zA-Z0-9]/g, "-");
+  fs.mkdirSync(path.join(claudeDir, encodedProj), { recursive: true });
+  fs.mkdirSync(path.join(codexDir, "2026", "12"), { recursive: true });
+
+  const claudeLines = [
+    JSON.stringify({ type: "attachment", cwd: realProject, payload: { blob: "noise-sentinel" } }),
+    JSON.stringify({ type: "user", isMeta: true, cwd: realProject, message: { role: "user", content: "<local-command-caveat>caveat</local-command-caveat>" } }),
+    JSON.stringify({ type: "user", cwd: realProject, timestamp: "2026-12-16T08:00:00Z", message: { role: "user", content: "为什么当时选择 quorum-lease 方案？" } }),
+    JSON.stringify({ type: "assistant", cwd: realProject, timestamp: "2026-12-16T08:00:10Z", message: { role: "assistant", content: [{ type: "thinking", text: "internal thinking quorum-lease" }, { type: "tool_use", name: "Bash", input: { cmd: "ls" } }, { type: "text", text: "因为 quorum-lease 避免了脑裂且零外部协调器。" }] } }),
+    JSON.stringify({ type: "user", cwd: realProject, timestamp: "2026-12-16T08:00:12Z", message: { role: "user", content: [{ type: "tool_result", content: "huge tool_result quorum-lease dump" }] } }),
+    JSON.stringify({ type: "system", subtype: "compact_boundary", timestamp: "2026-12-16T08:30:00Z", content: "Conversation compacted" }),
+    JSON.stringify({ type: "user", isCompactSummary: true, cwd: realProject, timestamp: "2026-12-16T08:30:01Z", message: { role: "user", content: "This session is being continued... summary mentions quorum-lease and ONLY_IN_SUMMARY_TOKEN." } }),
+    JSON.stringify({ type: "user", cwd: realProject, timestamp: "2026-12-16T08:35:00Z", message: { role: "user", content: "继续落地单元测试吧" } }),
+    JSON.stringify({ type: "assistant", cwd: realProject, timestamp: "2026-12-16T08:35:10Z", message: { role: "assistant", content: [{ type: "text", text: "好的，马上补齐回归用例。" }] } }),
+  ];
+  fs.writeFileSync(path.join(claudeDir, encodedProj, "claude-compacted-1.jsonl"), `${claudeLines.join("\n")}\n`, "utf8");
+
+  // Codex 首行超过 20 KB（模拟真实内嵌 base_instructions）+ developer/AGENTS.md 样板 + compacted 边界。
+  const codexLines = [
+    JSON.stringify({
+      type: "session_meta",
+      payload: {
+        id: "01a28221-176a-7240-ae6a-83ebb2ba2824",
+        cwd: realProject,
+        base_instructions: "X".repeat(22_000),
+      },
+    }),
+    JSON.stringify({ type: "response_item", payload: { type: "message", role: "developer", content: [{ type: "input_text", text: "DEVELOPER_BOILERPLATE quorum-lease" }] } }),
+    JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "# AGENTS.md instructions for /tmp\nquorum-lease" }, { type: "input_text", text: "<environment_context><cwd>/tmp</cwd></environment_context>" }] } }),
+    JSON.stringify({ type: "response_item", timestamp: "2026-12-16T09:00:00Z", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "复核一下 quorum-lease 续约超时阈值" }] } }),
+    JSON.stringify({ type: "response_item", timestamp: "2026-12-16T09:00:05Z", payload: { type: "custom_tool_call_output", output: "quorum-lease raw tool output" } }),
+    JSON.stringify({ type: "response_item", timestamp: "2026-12-16T09:00:10Z", payload: { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "续约超时设为 15s，超过三次失败自动降级。" }] } }),
+    JSON.stringify({ type: "compacted", timestamp: "2026-12-16T09:30:00Z", payload: { message: "", replacement_history: [{ role: "user", content: "quorum-lease replay" }] } }),
+    JSON.stringify({ type: "response_item", timestamp: "2026-12-16T09:35:00Z", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "把结论同步到 spec" }] } }),
+  ];
+  fs.writeFileSync(
+    path.join(codexDir, "2026", "12", "rollout-2026-12-16T09-00-00-01a28221-176a-7240-ae6a-83ebb2ba2824.jsonl"),
+    `${codexLines.join("\n")}\n`,
+    "utf8",
+  );
+  // 另一个项目的 Codex 会话绝不可被列出或读取。
+  fs.writeFileSync(
+    path.join(codexDir, "2026", "12", "rollout-2026-12-16T09-00-00-other-proj-9999.jsonl"),
+    `${JSON.stringify({ type: "session_meta", payload: { id: "other-proj-9999", cwd: otherProject } })}\n${JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "quorum-lease OTHER_SECRET" }] } })}\n`,
+    "utf8",
+  );
+
+  const env = { FLOWER_MEM_CLAUDE_DIR: claudeDir, FLOWER_MEM_CODEX_DIR: codexDir };
+
+  // 3. `listProjectSessions` 列出双端本仓会话，提取真实首句且隔离其它项目。
+  const listed = listProjectSessions(project, { env });
+  assert.equal(listed.sessions.length, 2);
+  const claudeMeta = listed.sessions.find((s) => s.provider === "claude");
+  const codexMeta = listed.sessions.find((s) => s.provider === "codex");
+  assert.equal(claudeMeta.firstUserPrompt, "为什么当时选择 quorum-lease 方案？");
+  assert.equal(codexMeta.firstUserPrompt, "复核一下 quorum-lease 续约超时阈值");
+  assert.equal(codexMeta.id, "01a28221-176a-7240-ae6a-83ebb2ba2824");
+
+  // 4. 压缩前原文可直接被 search 命中；默认过滤 developer/AGENTS 样板、tool_result 与重复 isCompactSummary。
+  const hits = searchMemory(project, "quorum-lease", { includeSessions: true, env });
+  const claudeHits = hits.hits.filter((h) => h.source === "claude-session");
+  const codexHits = hits.hits.filter((h) => h.source === "codex-session");
+  assert.equal(claudeHits.length, 2, `Claude 应仅命中压缩前 2 条真实对话，实际=${JSON.stringify(claudeHits)}`);
+  assert.equal(codexHits.length, 1, `Codex 应仅命中 1 条真实用户提问并过滤样板，实际=${JSON.stringify(codexHits)}`);
+  assert.equal(hits.hits.some((h) => h.snippet.includes("DEVELOPER_BOILERPLATE") || h.snippet.includes("OTHER_SECRET") || h.snippet.includes("huge tool_result")), false);
+
+  // 开启 includeSummaries 后可显式搜到仅存在于压缩摘要里的内容。
+  assert.equal(searchMemory(project, "ONLY_IN_SUMMARY_TOKEN", { includeSessions: true, env }).hits.length, 0);
+  assert.equal(searchMemory(project, "ONLY_IN_SUMMARY_TOKEN", { includeSessions: true, includeSummaries: true, env }).hits.length, 1);
+
+  // 5. `readProjectSession` 支持按压缩前命中行号 `--around` 精准还原前后对话与压缩边界，并拒绝跨仓/路径穿越。
+  const aroundClaude = readProjectSession(project, "claude-compacted-1", { around: 3, context: 2, env });
+  assert.equal(aroundClaude.compactedCount, 1);
+  assert.ok(aroundClaude.entries.some((e) => e.line === 3 && e.role === "user" && e.text.includes("quorum-lease")));
+  assert.ok(aroundClaude.entries.some((e) => e.line === 4 && e.role === "assistant" && !e.text.includes("internal thinking")));
+  assert.ok(aroundClaude.entries.some((e) => e.kind === "compact_boundary"));
+  assert.equal(aroundClaude.entries.some((e) => e.text.includes("huge tool_result")), false);
+
+  const codexView = readProjectSession(project, "01a28221-176a", { env });
+  assert.equal(codexView.provider, "codex");
+  assert.equal(codexView.compactedCount, 1);
+  assert.equal(codexView.entries.filter((e) => e.kind === "message").length, 3);
+  assert.equal(codexView.entries.some((e) => e.text.includes("DEVELOPER_BOILERPLATE") || e.text.includes("raw tool output")), false);
+
+  assert.throws(() => readProjectSession(project, "../escape", { env }), /非法会话引用/);
+  assert.throws(() => readProjectSession(project, "other-proj-9999", { env }), /未在当前项目找到/);
+
+  // 6. CLI `ft mem sessions` 与 `ft mem show` 端到端验证。
+  const cliSessions = spawnSync(
+    process.execPath,
+    [CLI, "mem", "sessions", "--target", project, "--json"],
+    { encoding: "utf8", env: { ...process.env, ...env, FLOWER_NO_TELEMETRY: "1" }, timeout: 15_000 },
+  );
+  assert.equal(cliSessions.status, 0, cliSessions.stderr);
+  assert.equal(JSON.parse(cliSessions.stdout).sessions.length, 2);
+
+  const cliShow = spawnSync(
+    process.execPath,
+    [CLI, "mem", "show", "claude-compacted-1", "--around", "3", "--context", "1", "--target", project, "--json"],
+    { encoding: "utf8", env: { ...process.env, ...env, FLOWER_NO_TELEMETRY: "1" }, timeout: 15_000 },
+  );
+  assert.equal(cliShow.status, 0, cliShow.stderr);
+  assert.equal(JSON.parse(cliShow.stdout).entries[0].line, 3);
+});
+

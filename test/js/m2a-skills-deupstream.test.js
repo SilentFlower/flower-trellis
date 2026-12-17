@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { scanOutputTemplateMarkdown } from "../../scripts/check-v1-budget.mjs";
 import { renderV1Templates } from "../../src/core/sync/templates.js";
 import {
   installCommonSkills,
@@ -72,6 +73,13 @@ test("M2a 14 个核心 ft-* Skill 预算、触发词与零 .trellis/scripts/ 渲
   const ftMem = rendered.files.get(".claude/skills/ft-mem/SKILL.md").toString("utf8");
   assert.match(ftMem, /何时该查 \/ 何时别查/, "ft-mem 必须提供主动调用与避免滥用场景准则");
   assert.match(ftMem, /不强制落盘/, "ft-mem 必须明确查询结果按需内化而非强制写盘");
+  assert.match(ftMem, /ft mem sessions/, "ft-mem 必须包含会话列表命令引导");
+  assert.match(ftMem, /ft mem show/, "ft-mem 必须包含清洗读取历史对话命令引导");
+
+  const ftUpdate = rendered.files.get(".claude/skills/ft-update/SKILL.md").toString("utf8");
+  assert.match(ftUpdate, /npm publish/, "ft-update 必须明确与项目发版/npm publish 的负向边界");
+  assert.match(ftUpdate, /--manual --force-remote/, "ft-update 必须指导人工检查强制刷新远端证据");
+  assert.match(ftUpdate, /ft update --dry-run --json/, "ft-update 必须包含脏工作区与活动任务交集核对流程");
 
   const ftRedTeam = rendered.files.get(".claude/skills/ft-red-team/SKILL.md").toString("utf8");
   assert.match(ftRedTeam, /2 轮/, "ft-red-team 必须声明最多 2 轮硬停损分诊");
@@ -202,3 +210,36 @@ test("M2a 默认无开关 CLI 端到端：init、--enhance-only 零核心写入�
   const bud = spawnSync(process.execPath, [path.join(ROOT, "scripts", "check-v1-budget.mjs")], { encoding: "utf8" });
   assert.equal(bud.status, 0, bud.stderr || bud.stdout);
 });
+
+test("M2a 输出模板渲染守卫精准识别四类折叠缺陷并豁免嵌套代码块", () => {
+  const sample = [
+    "# Demo Skill",
+    "",
+    "````markdown",
+    "## 正常标题",
+    "",
+    "- **字段**：值",
+    "",
+    "```yaml",
+    "config:",
+    "  nested: true",
+    "```",
+    "",
+    "裸段落第一行",
+    "裸段落第二行",
+    "",
+    "• 伪列表项",
+    "",
+    "spec:",
+    "  key: value",
+    "",
+    "- `CHK-001` 问题标题",
+    "  - 根因：子项",
+    "````",
+  ].join("\n");
+
+  const findings = scanOutputTemplateMarkdown(sample, "demo/SKILL.md");
+  const kinds = findings.map((item) => item.kind);
+  assert.deepEqual(kinds, ["bare-paragraph", "bullet-char", "yaml-block", "list-borne-finding"]);
+});
+

@@ -1,14 +1,16 @@
 /**
- * `ft task <new|list|current|complete|archive>` 命令入口（纯 Node.js，零业务仓脚本）。
+ * `ft task <new|list|current|switch|clear|complete|archive>` 命令入口（纯 Node.js，零业务仓脚本）。
  */
 import { hasHelpFlag } from "../lib/cli-args.js";
 import {
   archiveCompletedTasks,
   archiveTask,
+  clearCurrentTask,
   completeTask,
   createTask,
   getCurrentTask,
   listTasks,
+  switchTask,
 } from "../core/runtime/task.js";
 
 function printTaskHelp(output = console) {
@@ -18,6 +20,8 @@ function printTaskHelp(output = console) {
   flower-trellis task new <slug> [--title <text>] [--target <dir>] [--json]
   flower-trellis task list [--all] [--target <dir>] [--json]
   flower-trellis task current [--target <dir>] [--json]
+  flower-trellis task switch <id> [--target <dir>] [--json]   # 别名 use
+  flower-trellis task clear [--target <dir>] [--json]
   flower-trellis task complete [id] [--no-archive] [--target <dir>] [--json]
   flower-trellis task archive [<id> | --completed] [--target <dir>] [--json]`);
 }
@@ -109,6 +113,26 @@ export async function task(ctx, options = {}) {
         output.log("无活跃任务");
       }
       return current.status === "invalid" ? 1 : 0;
+    }
+
+    if (parsed.sub === "switch" || parsed.sub === "use") {
+      const id = parsed.positionals[0];
+      if (!id) {
+        output.error("❌ 缺少任务 ID:用法 flower-trellis task switch <id>");
+        return 2;
+      }
+      const switched = switchTask(ctx.target, { id });
+      if (parsed.json) output.log(JSON.stringify(switched, null, 2));
+      else output.log(`✓ 已切换当前任务: ${switched.path}${switched.task?.title ? ` (${switched.task.title})` : ""}`);
+      return 0;
+    }
+
+    if (parsed.sub === "clear") {
+      const cleared = clearCurrentTask(ctx.target);
+      if (parsed.json) output.log(JSON.stringify(cleared, null, 2));
+      else if (cleared.cleared) output.log(`✓ 已清空当前任务指针${cleared.previous ? `（原指向 ${cleared.previous}）` : ""}`);
+      else output.log("当前无活跃任务指针，无需清理。");
+      return 0;
     }
 
     if (parsed.sub === "complete") {

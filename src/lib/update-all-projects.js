@@ -148,6 +148,10 @@ export function projectTaskSafety(target) {
     for (const entry of entries) {
       const absolute = path.join(directory, entry.name);
       if (entry.isSymbolicLink()) return { safe: false, reason: `任务目录含软链接:${path.relative(target, absolute)}` };
+      // 跳过历史归档目录，避免已归档的暂停/旧状态任务误拦批量升级，与 listTasks 口径保持一致。
+      if (directory === tasksDir && entry.isDirectory() && entry.name === "archive") {
+        continue;
+      }
       if (entry.isDirectory()) {
         stack.push(absolute);
         continue;

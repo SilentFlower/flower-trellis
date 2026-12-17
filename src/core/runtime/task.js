@@ -1,5 +1,5 @@
 /**
- * Flower Trellis 1.0 极简任务管理运行时（`ft task <new|list|current|complete|archive>`）。
+ * Flower Trellis 1.0 极简任务管理运行时（`ft task <new|list|current|switch|clear|complete|archive>`）。
  *
  * 为什么取代业务仓 `.trellis/scripts/task.py` + 98 KB `task_lifecycle.py`：
  * 1.0 彻底移除重型多状态机和业务仓 Python 脚本，只在跨天大需求时按需维护轻量的
@@ -180,6 +180,57 @@ export function getCurrentTask(projectRoot) {
   }
   const task = readTaskJsonSafe(realRoot, info.id);
   return { status: "active", id: info.id, path: info.relPath, task };
+}
+
+/**
+ * 将 `.trellis/.current-task` 切换指向指定已存在且未完结的任务目录（拒绝软链、归档与越界路径）。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {{id:string}} options 切换参数
+ * @returns {{id:string,path:string,task:object|null}} 切换后的当前任务摘要
+ */
+export function switchTask(projectRoot, options = {}) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  if (!options?.id) {
+    throw new Error("缺少待切换任务 ID");
+  }
+  const info = resolveSafeTaskDir(realRoot, options.id);
+  if (!fs.existsSync(info.absPath)) {
+    throw new Error(`任务目录不存在:${info.relPath}`);
+  }
+  const task = readTaskJsonSafe(realRoot, info.id);
+  if (task?.status === "completed") {
+    throw new Error(`任务已完结，不可设为当前活跃任务:${info.relPath}`);
+  }
+  const currentAbs = resolveSafeProjectPath(realRoot, CURRENT_TASK_REL, {
+    ensureParents: true,
+    expectKind: "file",
+  });
+  atomicWriteFile(currentAbs, `${info.relPath}\n`, 0o644);
+  return { id: info.id, path: info.relPath, task };
+}
+
+/**
+ * 清空 `.trellis/.current-task` 活跃任务指针（幂等；即使指针内容失效或损坏也可安全清理）。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @returns {{cleared:boolean,previous:string|null}} 清理结果
+ */
+export function clearCurrentTask(projectRoot) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  const currentAbs = resolveSafeProjectPath(realRoot, CURRENT_TASK_REL, { expectKind: "file" });
+  if (!fs.existsSync(currentAbs)) {
+    return { cleared: false, previous: null };
+  }
+  let previous = null;
+  try {
+    const raw = fs.readFileSync(currentAbs, "utf8").trim();
+    previous = raw || null;
+  } catch {
+    previous = null;
+  }
+  fs.unlinkSync(currentAbs);
+  return { cleared: true, previous };
 }
 
 /**

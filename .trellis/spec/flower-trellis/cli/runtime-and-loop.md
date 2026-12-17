@@ -9,7 +9,7 @@ applies_to: [src/core/runtime/**, src/core/loop/**, src/core/mem/**, src/lib/ver
 - **冷启动与依赖隔离**：`src/core/runtime/hook.js` 与后台刷新器 `src/lib/update-check-refresh.js` 必须保持轻量零交互依赖，仅引入零依赖 `src/lib/version-compare.js` 做版本比较与通道推荐，绝不可静态导入含 `@inquirer/prompts` 的 `src/lib/update-check.js`。
 - **零阻塞、版本对齐与后台静默刷新**：`ft hook session-start` 主进程零同步网络、不输出倒挂降级提示，并纯本地比对项目版本与本机 CLI 检测 `project_out_of_sync`（均尊重 `FLOWER_NO_UPDATE_CHECK`、`skip`、`snooze` 与 24h 冷却）；仅在 CLI 入口且缓存过期、存在项目版本证据并满足 30 分钟失败/并发冷却时 detached 异步唤起 `src/lib/update-check-refresh.js` 刷新 `.flower/update-check.tmp`（绝不写入 `lastPromptedAt`）；向上查找 `.trellis/` 遇到 `.git` 文件/目录/软链边界必须立即停止，防止 worktree 越界穿透到外层仓库。
 - **工作流直注、实时健康感知与内置 Plan Mode 禁令**：`ft hook session-start` 以项目 `.trellis/workflow.md` 为单一真相源直接注入 `<workflow>` 区块（严格拒读软链与仓外文件，单次注入上限 6,000 字符防撞穿宿主截断线；当文件缺失或未含 `EnterPlanMode` 禁令时自动兜底补回内置 Plan Mode 禁令）；并与 `ft update` 结尾共同只读运行 `lintProjectSpecs` 与未归档已完成任务计数——全健康时静默不刷屏，存在真实 error/warn 或堆积 `completed` 任务时主动点出病灶与清理入口。
-- **任务完结自动归档**：`ft task complete` 默认按月将任务目录移入 `.trellis/tasks/archive/`（归档目标冲突时在写盘前 fail-closed 阻断，传 `--no-archive` 留原地），同时提供 `ft task archive` 清理历史堆积；`ft loop commit` 内部保持 `archive: false` 确保单任务精确回滚与 DAG 依赖查询。
+- **任务完结自动归档与指针切换**：`ft task complete` 默认按月将任务目录移入 `.trellis/tasks/archive/`（归档目标冲突时在写盘前 fail-closed 阻断，传 `--no-archive` 留原地），同时提供 `ft task switch`（别名 `use`，拒绝已完结/归档/软链）、`ft task clear`（可安全清掉失效或损坏指针）与 `ft task archive`；`listTasks`、`src/lib/update-all-projects.js` 与 `src/lib/self-check.js` 均统一跳过 `.trellis/tasks/archive/`，避免已归档历史任务误拦升级。`ft loop commit` 内部保持 `archive: false` 确保单任务精确回滚与 DAG 依赖查询。
 - **管道防挂起**：`readHookStdinJson` 在 TTY 或短超时（默认 200ms）后必须立刻移除监听器并 `unref`，绝不阻塞 Claude Code / Codex 启动。
 - **零插件项目缓存**：`src/lib/self-check.js` 与 `src/lib/update-check.js` 对默认零插件 1.0 项目须依托 `.trellis/.version` 正常持久化 `lastRemote` 缓存（仅非 `--dry-run` 时）。
 
@@ -30,4 +30,6 @@ applies_to: [src/core/runtime/**, src/core/loop/**, src/core/mem/**, src/lib/ver
 
 ## `ft mem`（轻量跨会话记忆）
 
-- `src/core/mem/index.js` 零外部依赖直接扫描本地 `~/.claude/projects/` 与 `~/.codex/sessions/` JSONL，不依赖上游历史数据库或外部服务。
+- `src/core/mem/index.js` 零外部依赖直接扫描本地 `~/.claude/projects/` 与 `~/.codex/sessions/` JSONL，不依赖上游历史数据库或外部服务；Codex 仅通过有界首行读取（上限 256 KB 覆盖 `base_instructions`）校验 `session_meta.cwd` 严格隔离当前项目，绝不可对全目录整文件 `readFileSync`。
+- 会话检索（`search --include-sessions`）与会话阅览（`sessions` / `show`）统一采用 256 KB 分块流式按行读取并过滤 `tool_use` / `tool_result` / `thinking` / `developer` / `AGENTS.md` 注入样板；Claude 与 Codex 的 append-only 日志完整保留 `/compact` 压缩前的原始对话，默认跳过重复的 `isCompactSummary` 与 `compacted` 回放噪声（`show` 保留压缩边界标记，显式 `--include-summaries` 可展开摘要）。
+- `ft mem note` 解析开发者名依次回退显式 `--developer` → `.trellis/.developer` → `git config user.name` → `default`。

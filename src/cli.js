@@ -62,12 +62,12 @@ function printHelp() {
   ft uninstall [--dry-run] [--target <dir>]             干净卸载受管资产
   ft status | enable | disable [--target <dir>]         项目级极简开关
   ft hook <session-start|telemetry>                     无 Python 宿主 Hook 运行时
-  ft task <new|list|current|complete|archive>           极简任务目录与自动归档管理
+  ft task <new|list|current|switch|clear|complete|archive> 极简任务目录与自动归档管理
   ft spec <find|lint> [args]                            Spec 活规范发现（SOP 路由）与确定性体检
   ft channel <setup|doctor|run|ls|attach|read|send|open> herdr-core (hc) 持久终端与协作通道
   ft red-team [--mode design|diff]                      物理只读跨端技术红队审查
   ft loop <start|next|status|red-team|commit|fail|stop> 极简显式 DAG 任务循环与本地提交
-  ft mem <search|recent|note>                           跨会话记忆检索与决策记录
+  ft mem <search|sessions|show|recent|note>             跨会话记忆检索与决策记录
   ft plugin [add|update|remove|list|verify|...]         可选内置与外部 Plugin 管理
   ft skill [--target <dir>]                             交互管理内置可选垂直工具技能
   ft self-check --json [--manual] [--target <dir>]      输出启动更新检查 JSON
