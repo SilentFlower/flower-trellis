@@ -17,8 +17,11 @@ export const SUPPORTED_PROVIDERS = Object.freeze(["codex", "claude"]);
 
 const CLAUDE_READONLY_TOOLS = "Read,Glob,Grep,LS";
 const CLAUDE_WRITE_TOOLS = "Bash,Edit,Write,NotebookEdit";
-const RATE_LIMIT_RE = /\b429\b|rate[\s_-]*limit|too many requests|overloaded|econnreset|etimedout|socket hang up/i;
-const AUTH_ERROR_RE = /\b(?:401|403)\b|unauthorized|unauthenticated|invalid[\s_-]*api[\s_-]*key|authentication|login required|not logged in/i;
+const RATE_LIMIT_RE = /\b429\b|rate[\s_-]*limit|too many requests|overloaded/i;
+const NETWORK_ERROR_RE = /econnreset|etimedout|econnrefused|enotfound|socket hang up|network error|connection (?:reset|refused|timed out|closed)|fetch failed/i;
+const AUTH_ERROR_RE = /\b(?:401|403)\b|unauthorized|unauthenticated|invalid[\s_-]*api[\s_-]*key|authentication|login required|not logged in|sign in with/i;
+const MODEL_UNAVAILABLE_RE = /model[\s_-]*(?:not[\s_-]*found|unavailable|unsupported|invalid)|(?:unknown|invalid|unsupported)\s+model\b|model\s+['"`]?[A-Za-z0-9._:/-]+['"`]?\s+(?:not found|does not exist|is not supported|is unavailable)|does not have access to (?:the )?model/i;
+const QUOTA_EXCEEDED_RE = /insufficient[\s_-]*quota|quota[\s_-]*exceeded|usage limit reached|credit balance is too low|billing[\s_-]*(?:hard[\s_-]*limit|error|disabled)/i;
 
 /**
  * 解析 Provider 对应的可执行命令（支持环境变量覆写用于离线替身测试）。
@@ -218,7 +221,17 @@ export function buildInteractiveProviderInvocation(spec) {
   } else if (provider === "claude") {
     args = [];
     if (readOnly) {
-      args.push("--tools", CLAUDE_READONLY_TOOLS, "--disallowedTools", CLAUDE_WRITE_TOOLS);
+      // 只读红队附加 `--strict-mcp-config` 跳过项目 `.mcp.json` 审批屏并阻断借外部可写 MCP 越界；
+      // 附加 `--permission-mode dontAsk` 使未授权动作直接拒绝而不卡交互权限弹窗。
+      args.push(
+        "--tools",
+        CLAUDE_READONLY_TOOLS,
+        "--disallowedTools",
+        CLAUDE_WRITE_TOOLS,
+        "--strict-mcp-config",
+        "--permission-mode",
+        "dontAsk",
+      );
     }
     if (model) args.push("--model", model);
     if (resumeSessionId) args.push("--resume", resumeSessionId);
@@ -265,7 +278,15 @@ export function buildProviderInvocation(spec) {
   } else if (provider === "claude") {
     args = ["-p", "--output-format", "stream-json", "--verbose"];
     if (readOnly) {
-      args.push("--tools", CLAUDE_READONLY_TOOLS, "--disallowedTools", CLAUDE_WRITE_TOOLS);
+      args.push(
+        "--tools",
+        CLAUDE_READONLY_TOOLS,
+        "--disallowedTools",
+        CLAUDE_WRITE_TOOLS,
+        "--strict-mcp-config",
+        "--permission-mode",
+        "dontAsk",
+      );
     }
     if (model) args.push("--model", model);
     if (resumeSessionId) args.push("--resume", resumeSessionId);
@@ -277,15 +298,18 @@ export function buildProviderInvocation(spec) {
 }
 
 /**
- * 对错误文本进行瞬态限流 / 鉴权失败分类，供红队重试与自动降级决策使用。
+ * 对错误文本进行故障分类，供红队重试、异构自动降级与恢复引导决策使用。
  *
  * @param {string} text 错误或 stderr 文本
- * @returns {"rate_limit"|"auth_failed"|null} 错误类别
+ * @returns {"auth_failed"|"model_unavailable"|"quota_exceeded"|"rate_limit"|"network_error"|null} 错误类别
  */
 export function classifyProviderError(text) {
   if (!text) return null;
   if (AUTH_ERROR_RE.test(text)) return "auth_failed";
+  if (MODEL_UNAVAILABLE_RE.test(text)) return "model_unavailable";
+  if (QUOTA_EXCEEDED_RE.test(text)) return "quota_exceeded";
   if (RATE_LIMIT_RE.test(text)) return "rate_limit";
+  if (NETWORK_ERROR_RE.test(text)) return "network_error";
   return null;
 }
 
@@ -294,7 +318,7 @@ export function classifyProviderError(text) {
  *
  * @param {"codex"|"claude"} provider Provider 名称
  * @param {string} rawLine 原始 stdout 单行
- * @returns {Array<{type:"session"|"tool_use"|"text"|"final_text"|"error",sessionId?:string,tool?:string,detail?:string,text?:string,error?:string,errorKind?:string|null}>} 归一化事件
+ * @returns {Array<{type:"session"|"tool_use"|"text"|"commentary"|"final_text"|"error",sessionId?:string,tool?:string,detail?:string,text?:string,error?:string,errorKind?:string|null}>} 归一化事件
  */
 export function parseProviderJsonlLine(provider, rawLine) {
   const trimmed = rawLine.trim();
@@ -322,11 +346,18 @@ export function parseProviderJsonlLine(provider, rawLine) {
     const item = obj.item;
     if (item && typeof item === "object") {
       if (obj.type === "item.started" && (item.type === "command_execution" || item.type === "tool_call" || item.type === "mcp_tool_call")) {
-        events.push({
-          type: "tool_use",
-          tool: item.name || item.tool || item.type,
-          detail: item.command || item.path || "",
-        });
+        const toolName = item.name || item.tool || item.type;
+        const detail = item.command || item.path || "";
+        // Codex 新版会为每条命令先发一个无参数的 `tool_call(tool="exec")` 占位事件，紧接着发带完整 command 的 `command_execution`；
+        // 跳过该空占位事件，避免进度流里每步都多打一行无意义的 `🔧 exec:`。
+        const isEmptyExecWrapper = item.type === "tool_call" && (toolName === "exec" || toolName === "exec_command") && !detail;
+        if (!isEmptyExecWrapper) {
+          events.push({
+            type: "tool_use",
+            tool: toolName,
+            detail,
+          });
+        }
       }
       if ((obj.type === "item.completed" || obj.type === "item.updated") && item.type === "agent_message") {
         const text = typeof item.text === "string"
@@ -335,12 +366,16 @@ export function parseProviderJsonlLine(provider, rawLine) {
             ? item.content.map((c) => c?.text || "").join("")
             : "";
         if (text) {
-          events.push({ type: obj.type === "item.completed" ? "final_text" : "text", text });
+          if (item.phase === "commentary") {
+            events.push({ type: "commentary", text });
+          } else {
+            events.push({ type: obj.type === "item.completed" ? "final_text" : "text", text });
+          }
         }
       }
     }
     if (obj.type === "agent_message" && typeof obj.text === "string" && obj.text) {
-      events.push({ type: "final_text", text: obj.text });
+      events.push({ type: obj.phase === "commentary" ? "commentary" : "final_text", text: obj.text });
     }
     return events;
   }

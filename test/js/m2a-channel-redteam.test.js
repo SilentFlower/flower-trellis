@@ -9,7 +9,9 @@ import { maybeInstallHcDuringInit } from "../../src/commands/init.js";
 import {
   buildInteractiveProviderInvocation,
   buildProviderInvocation,
+  classifyProviderError,
   detectInheritedHostModel,
+  parseProviderJsonlLine,
   resolveProviderExecutablePath,
 } from "../../src/core/channel/adapters.js";
 import {
@@ -41,8 +43,28 @@ import {
 import { detectHcInstallTarget, ensureHerdrCoreInstalled, installHerdrCore } from "../../src/core/channel/hc-installer.js";
 import { formatWindowsCmdCommand, runHeadlessTurn } from "../../src/core/channel/headless-runner.js";
 import { openInteractiveAgent, openObserveSplitPane } from "../../src/core/channel/open-tui.js";
-import { buildHcIsolatedArgv, parseRedTeamVerdict, resolveRedTeamCandidates, runRedTeam } from "../../src/core/channel/red-team.js";
+import {
+  buildHcIsolatedArgv,
+  buildRecoveryHint,
+  parseRedTeamVerdict,
+  resolveRedTeamCandidates,
+  runRedTeam,
+} from "../../src/core/channel/red-team.js";
+import {
+  computeJobAttention,
+  getRedTeamJobStatus,
+  recoverRedTeamJob,
+  sendRedTeamJobMessage,
+  startRedTeamJob,
+  stopRedTeamJob,
+  waitRedTeamJob,
+} from "../../src/core/channel/red-team-jobs.js";
+import { executeRedTeamWorkerJob } from "../../src/core/channel/red-team-worker.js";
 import { summarizeToolAction } from "../../src/core/channel/tool-summary.js";
+import {
+  checkProviderDirectoryTrust,
+  detectTuiScreenBlocker,
+} from "../../src/core/channel/trust-check.js";
 import {
   encodeClaudeProjectDir,
   parseClaudeSessionDelta,
@@ -1036,3 +1058,482 @@ setTimeout(() => {
   assert.ok(wtArgs.includes("-V") && !wtArgs.includes("-H"), "Windows Terminal 必须使用 -V 左右竖分屏");
   assert.equal(wtArgs.includes("--observe"), false, "默认应自动重绘而非 --observe 锁尺寸");
 });
+
+test("M2a 信任预检、TUI 阻塞屏极速识别/自愈、异构多故障同构降级与空 exec 过滤", async (t) => {
+  const root = makeTempDir(t, "ft-trust-fallback-");
+  const codexHome = path.join(root, "codex-home");
+  const claudeCfgDir = path.join(root, "claude-cfg");
+  const trustedParent = path.join(root, "workspace");
+  const trustedChild = path.join(trustedParent, "repo-a");
+  const explicitUntrustedChild = path.join(trustedParent, "untrusted-repo");
+  const outsideRepo = path.join(root, "other-repo");
+  for (const d of [codexHome, claudeCfgDir, trustedChild, explicitUntrustedChild, outsideRepo]) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+
+  // 1. Codex 信任预检支持同仓子目录继承，近层显式 untrusted 覆盖外层，且独立 Git 仓不越过 `.git` 边界误继承外层目录。
+  const independentGitRepo = path.join(trustedParent, "independent-git-repo");
+  fs.mkdirSync(path.join(independentGitRepo, ".git"), { recursive: true });
+  fs.writeFileSync(
+    path.join(codexHome, "config.toml"),
+    [
+      `[projects.${JSON.stringify(trustedParent)}]`,
+      'trust_level = "trusted"',
+      "",
+      `[projects.${JSON.stringify(explicitUntrustedChild)}]`,
+      'trust_level = "untrusted"',
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  assert.equal(checkProviderDirectoryTrust("codex", trustedChild, { env: { CODEX_HOME: codexHome } }).trusted, true);
+  assert.equal(checkProviderDirectoryTrust("codex", explicitUntrustedChild, { env: { CODEX_HOME: codexHome } }).trusted, false);
+  assert.equal(
+    checkProviderDirectoryTrust("codex", independentGitRepo, { env: { CODEX_HOME: codexHome } }).trusted,
+    false,
+    "独立 Git 仓不得越过 .git 边界误继承外层目录信任",
+  );
+  assert.equal(checkProviderDirectoryTrust("codex", outsideRepo, { env: { CODEX_HOME: codexHome } }).trusted, false);
+
+  // 2. Claude 信任预检：读取 hasTrustDialogAccepted、识别缺失配置与未完成首次引导。
+  fs.writeFileSync(
+    path.join(claudeCfgDir, ".claude.json"),
+    JSON.stringify({
+      hasCompletedOnboarding: true,
+      projects: {
+        [trustedChild]: { hasTrustDialogAccepted: true },
+        [explicitUntrustedChild]: { hasTrustDialogAccepted: false },
+      },
+    }),
+    "utf8",
+  );
+  assert.equal(checkProviderDirectoryTrust("claude", trustedChild, { env: { CLAUDE_CONFIG_DIR: claudeCfgDir } }).trusted, true);
+  assert.equal(checkProviderDirectoryTrust("claude", explicitUntrustedChild, { env: { CLAUDE_CONFIG_DIR: claudeCfgDir } }).trusted, false);
+
+  const claudeUnonboarded = path.join(root, "claude-unonboarded");
+  fs.mkdirSync(claudeUnonboarded, { recursive: true });
+  fs.writeFileSync(
+    path.join(claudeUnonboarded, ".claude.json"),
+    JSON.stringify({ hasCompletedOnboarding: false, projects: { [trustedChild]: { hasTrustDialogAccepted: true } } }),
+    "utf8",
+  );
+  assert.equal(
+    checkProviderDirectoryTrust("claude", trustedChild, { env: { CLAUDE_CONFIG_DIR: claudeUnonboarded } }).trusted,
+    false,
+    "未完成首次引导的 Claude 配置不得预判为已信任",
+  );
+
+  // 2b. Claude 只读调用默认附带 --strict-mcp-config 与 --permission-mode dontAsk（避免 .mcp.json 确认屏与权限弹窗）。
+  const claudeInteractiveRo = buildInteractiveProviderInvocation({
+    provider: "claude",
+    cwd: trustedChild,
+    readOnly: true,
+    prompt: "Audit",
+  });
+  assert.ok(claudeInteractiveRo.args.includes("--strict-mcp-config"));
+  assert.ok(claudeInteractiveRo.args.includes("--permission-mode"));
+  assert.ok(claudeInteractiveRo.args.includes("dontAsk"));
+  const claudeHeadlessRo = buildProviderInvocation({
+    provider: "claude",
+    cwd: trustedChild,
+    readOnly: true,
+  });
+  assert.ok(claudeHeadlessRo.args.includes("--strict-mcp-config"));
+  assert.ok(claudeHeadlessRo.args.includes("dontAsk"));
+
+  // 3. Codex + Claude 全类 TUI 阻塞屏高精度识别。
+  assert.equal(detectTuiScreenBlocker("codex", "Trust this folder?\n› 1. Trust and continue")?.kind, "trust_prompt");
+  assert.equal(detectTuiScreenBlocker("claude", "Accessing workspace:\n/tmp/a\nQuick safety check: Is this a project you created?\n❯ No, exit\n  Yes, I trust this folder")?.kind, "trust_prompt");
+  assert.equal(detectTuiScreenBlocker("codex", "Hooks need review\n2 hooks are new\n3. Continue without trusting")?.kind, "hooks_review");
+  assert.equal(detectTuiScreenBlocker("claude", "New MCP server found in this project: demo\n❯ Continue without using this MCP server")?.kind, "mcp_review");
+  assert.equal(detectTuiScreenBlocker("claude", "Choose the text style\n1. Dark mode\nEnter to confirm")?.kind, "onboarding_prompt");
+  assert.equal(detectTuiScreenBlocker("claude", "Detected a custom API key in your environment\nDo you want to use this API key?")?.kind, "api_key_prompt");
+  assert.equal(detectTuiScreenBlocker("claude", "Do you want to proceed?\n1. Allow once\n2. Allow for this session")?.kind, "permission_prompt");
+  assert.equal(detectTuiScreenBlocker("codex", "Background server has incompatible feature settings")?.kind, "daemon_conflict");
+  assert.equal(detectTuiScreenBlocker("claude", "Invalid API key, please run claude login")?.kind, "auth_failed");
+  assert.equal(detectTuiScreenBlocker("claude", "Not logged in · Please run /login")?.kind, "auth_failed");
+  assert.equal(detectTuiScreenBlocker("codex", "Error: model 'gpt-999' does not exist")?.kind, "model_unavailable");
+  assert.equal(detectTuiScreenBlocker("codex", "Error: insufficient_quota reached")?.kind, "quota_exceeded");
+  assert.equal(detectTuiScreenBlocker("codex", "Working normally on src/cli.js"), null);
+
+  // 4. Codex 新版空 tool_call(tool="exec") 过滤与 commentary 阶段思考事件拆分。
+  assert.deepEqual(
+    parseProviderJsonlLine("codex", JSON.stringify({ type: "item.started", item: { type: "tool_call", tool: "exec" } })),
+    [],
+    "无 command 详情的占位 exec tool_call 必须过滤，避免重复空行",
+  );
+  const cmdEvents = parseProviderJsonlLine("codex", JSON.stringify({
+    type: "item.started",
+    item: { type: "command_execution", command: "/bin/bash -lc pwd" },
+  }));
+  assert.equal(cmdEvents.length, 1);
+  assert.equal(cmdEvents[0].type, "tool_use");
+  assert.equal(cmdEvents[0].detail, "/bin/bash -lc pwd");
+
+  const commentaryEvents = parseProviderJsonlLine("codex", JSON.stringify({
+    type: "item.completed",
+    item: { type: "agent_message", text: "正在复核旧版作业", phase: "commentary" },
+  }));
+  assert.deepEqual(commentaryEvents, [{ type: "commentary", text: "正在复核旧版作业" }]);
+  assert.equal(classifyProviderError("Error: model 'gpt-5-unknown' not found"), "model_unavailable");
+  assert.equal(classifyProviderError("credit balance is too low"), "quota_exceeded");
+
+  // 5. transport=auto 下 hc 遇到 trust_prompt 阻塞屏：极速检测后自动清屏切同 Provider headless 自愈并成功通过。
+  const repo = path.join(root, "auto-heal-repo");
+  fs.mkdirSync(repo, { recursive: true });
+  initGitRepo(repo);
+  const stubDir = path.join(root, "stubs");
+  fs.mkdirSync(stubDir, { recursive: true });
+  const passCodexStub = path.join(stubDir, "codex-pass.mjs");
+  fs.writeFileSync(
+    passCodexStub,
+    `import fs from "node:fs";
+fs.readFileSync(0, "utf8");
+process.stdout.write(JSON.stringify({ type: "thread.started", thread_id: "codex-healed-1" }) + "\\n");
+process.stdout.write(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "正在检查变更", phase: "commentary" } }) + "\\n");
+process.stdout.write(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Clean.\\nVERDICT: PASS", phase: "final_answer" } }) + "\\n");
+`,
+    "utf8",
+  );
+  const events = [];
+  let hcCleaned = 0;
+  const healedRes = await runRedTeam(repo, {
+    host: "claude",
+    transport: "auto",
+    pollMs: 15,
+    screenCheckInitialDelayMs: 10,
+    screenCheckIntervalMs: 15,
+    screenCheckConfirmCount: 2,
+    env: {
+      FLOWER_CHANNEL_CODEX_BIN: passCodexStub,
+      FLOWER_CHANNEL_DISABLE_CLAUDE: "1",
+      FLOWER_HC_DISABLE: "1",
+    },
+    prompt: "Audit auto heal",
+    hcLauncher: async () => true,
+    hcAliveChecker: () => ({ alive: true }),
+    hcScreenBlockerChecker: () => ({
+      kind: "trust_prompt",
+      message: "原版 codex TUI 停在目录信任确认屏",
+      interactivePrompt: true,
+      screenTail: "Trust this folder? 1. Trust and continue",
+    }),
+    hcCleaner: () => { hcCleaned += 1; },
+    onEvent: (ev) => events.push(ev),
+  });
+  assert.equal(healedRes.exitCode, 0, healedRes.error || "");
+  assert.equal(healedRes.transport, "headless");
+  assert.equal(healedRes.provider, "codex");
+  assert.equal(healedRes.verdict, "PASS");
+  assert.equal(hcCleaned, 1, "切走 headless 前必须清理卡屏 hc 终端");
+  assert.ok(events.some((e) => e.type === "transport_fallback" && /自愈续跑/.test(e.reason)));
+  assert.ok(events.some((e) => e.type === "commentary" && e.text === "正在检查变更"));
+
+  // 6. 异构 Codex 报 model_unavailable 时，自动无缝降级为同构同模型 Claude 并播报 provider_fallback；
+  // 显式锁 --provider codex 失败时输出包含同构同模型建议的 recoveryHint。
+  const modelErrCodex = path.join(stubDir, "codex-model-err.mjs");
+  const claudePass = path.join(stubDir, "claude-pass.mjs");
+  fs.writeFileSync(
+    modelErrCodex,
+    `import fs from "node:fs";
+fs.readFileSync(0, "utf8");
+process.stderr.write("Error: model 'bad-model-x' does not exist\\n");
+process.exit(1);
+`,
+    "utf8",
+  );
+  fs.writeFileSync(
+    claudePass,
+    `import fs from "node:fs";
+fs.readFileSync(0, "utf8");
+const modelIdx = process.argv.indexOf("--model");
+const model = modelIdx >= 0 ? process.argv[modelIdx + 1] : "none";
+process.stdout.write(JSON.stringify({ type: "system", session_id: "claude-fb-1" }) + "\\n");
+process.stdout.write(JSON.stringify({ type: "result", result: "Audited with " + model + "\\nVERDICT: PASS" }) + "\\n");
+`,
+    "utf8",
+  );
+  const fbEvents = [];
+  const fbRes = await runRedTeam(repo, {
+    host: "claude",
+    transport: "headless",
+    env: {
+      FLOWER_CHANNEL_CODEX_BIN: modelErrCodex,
+      FLOWER_CHANNEL_CLAUDE_BIN: claudePass,
+      CLAUDE_MODEL: "claude-opus-4-6",
+      FLOWER_HC_DISABLE: "1",
+    },
+    prompt: "Audit fallback",
+    onEvent: (ev) => fbEvents.push(ev),
+  });
+  assert.equal(fbRes.exitCode, 0, fbRes.error || "");
+  assert.equal(fbRes.provider, "claude");
+  assert.equal(fbRes.model, "claude-opus-4-6");
+  assert.equal(fbRes.fallbackUsed, true);
+  assert.match(fbRes.output, /Audited with claude-opus-4-6/);
+  assert.ok(fbEvents.some((e) => e.type === "provider_fallback" && e.toProvider === "claude" && e.toModel === "claude-opus-4-6"));
+
+  const lockedErr = await runRedTeam(repo, {
+    host: "claude",
+    provider: "codex",
+    transport: "headless",
+    env: {
+      FLOWER_CHANNEL_CODEX_BIN: modelErrCodex,
+      CLAUDE_MODEL: "claude-opus-4-6",
+      FLOWER_HC_DISABLE: "1",
+    },
+    prompt: "Audit locked",
+  });
+  assert.equal(lockedErr.exitCode, 10);
+  assert.equal(lockedErr.errorKind, "model_unavailable");
+  assert.equal(lockedErr.recoveryHint?.action, "fallback_homogenous");
+  assert.match(lockedErr.recoveryHint?.homogenousCommand || "", /--provider claude --model claude-opus-4-6/);
+
+  // 7. 机器根本未安装异构 codex CLI 时：
+  // 7a. 默认调用自动降级同构同模型 claude，并立即发射 provider_fallback(errorKind="provider_not_installed") 清晰告知；
+  const missingCodexEvents = [];
+  const autoHomogenous = await runRedTeam(repo, {
+    host: "claude",
+    transport: "headless",
+    env: {
+      FLOWER_CHANNEL_DISABLE_CODEX: "1",
+      FLOWER_CHANNEL_CLAUDE_BIN: claudePass,
+      CLAUDE_MODEL: "claude-opus-4-6",
+      FLOWER_HC_DISABLE: "1",
+    },
+    prompt: "Audit without codex installed",
+    onEvent: (ev) => missingCodexEvents.push(ev),
+  });
+  assert.equal(autoHomogenous.exitCode, 0, autoHomogenous.error || "");
+  assert.equal(autoHomogenous.provider, "claude");
+  assert.equal(autoHomogenous.model, "claude-opus-4-6");
+  assert.equal(autoHomogenous.fallbackUsed, true);
+  assert.ok(
+    missingCodexEvents.some((e) => e.type === "provider_fallback" && e.errorKind === "provider_not_installed" && e.fromProvider === "codex" && e.toProvider === "claude"),
+    "未装异构 codex 自动降级同构时必须立即播报 provider_fallback 原因",
+  );
+
+  // 7b. 显式指定 --provider codex 但未装 codex：精确报 provider_not_installed 并推荐同构同模型命令；
+  const missingLocked = await runRedTeam(repo, {
+    host: "claude",
+    provider: "codex",
+    transport: "headless",
+    env: {
+      FLOWER_CHANNEL_DISABLE_CODEX: "1",
+      FLOWER_CHANNEL_CLAUDE_BIN: claudePass,
+      CLAUDE_MODEL: "claude-opus-4-6",
+      FLOWER_HC_DISABLE: "1",
+    },
+    prompt: "Explicit missing codex",
+  });
+  assert.equal(missingLocked.exitCode, 10);
+  assert.equal(missingLocked.errorKind, "provider_not_installed");
+  assert.equal(missingLocked.recoveryHint?.action, "fallback_homogenous");
+  assert.match(missingLocked.recoveryHint?.summary || "", /未检测到 codex CLI/);
+  assert.match(missingLocked.recoveryHint?.homogenousCommand || "", /--provider claude --model claude-opus-4-6/);
+
+  // 7c. 双端均未安装时不得误推荐同构命令，直接引导安装并运行 ft channel doctor。
+  const noneInstalled = await runRedTeam(repo, {
+    host: "claude",
+    transport: "headless",
+    env: {
+      FLOWER_CHANNEL_DISABLE_CODEX: "1",
+      FLOWER_CHANNEL_DISABLE_CLAUDE: "1",
+      FLOWER_HC_DISABLE: "1",
+    },
+    prompt: "None installed",
+  });
+  assert.equal(noneInstalled.exitCode, 10);
+  assert.equal(noneInstalled.errorKind, "provider_not_installed");
+  assert.equal(noneInstalled.recoveryHint?.action, "check_provider_health");
+  assert.match(noneInstalled.recoveryHint?.summary || "", /安装 codex 或 claude CLI/);
+
+  // 7d. 异步 CLI `ft red-team start --provider codex` 遇未安装时即时返回 exit 10 与恢复引导，不误导继续 wait。
+  const startMissingCli = spawnSync(
+    process.execPath,
+    [CLI, "red-team", "start", "--host", "claude", "--provider", "codex", "--headless", "--target", repo, "Audit missing"],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        FLOWER_CHANNEL_DISABLE_CODEX: "1",
+        FLOWER_CHANNEL_CLAUDE_BIN: claudePass,
+        CLAUDE_MODEL: "claude-opus-4-6",
+        FLOWER_HC_DISABLE: "1",
+        FLOWER_NO_TELEMETRY: "1",
+        FLOWER_NO_UPDATE_CHECK: "1",
+      },
+      timeout: 15_000,
+    },
+  );
+  assert.equal(startMissingCli.status, 10, startMissingCli.stderr || startMissingCli.stdout);
+  assert.match(startMissingCli.stderr, /未检测到可用红队 Provider/);
+  assert.match(startMissingCli.stderr, /--provider claude --model claude-opus-4-6/);
+  assert.doesNotMatch(startMissingCli.stdout, /下一步观测: ft red-team wait/);
+});
+
+test("M2a 异步红队观测、attention 主动介入、双向 send 通信与一键 recover 自愈闭环", async (t) => {
+  const root = makeTempDir(t, "ft-rt-async-");
+  const repo = path.join(root, "repo");
+  fs.mkdirSync(repo, { recursive: true });
+  initGitRepo(repo);
+
+  // 1. computeJobAttention 覆盖 4 类主动介入提醒优先级。
+  const now = Date.parse("2026-12-17T04:10:00.000Z");
+  const baseJob = {
+    jobId: "rt-demo-1",
+    projectRoot: repo,
+    status: "running",
+    provider: "codex",
+    hardTimeoutSec: 600,
+    startedAt: "2026-12-17T04:01:00.000Z", // 540s elapsed -> 60s remaining (<= 90s)
+    lastActivityAt: "2026-12-17T04:09:50.000Z",
+    toolCount: 12,
+  };
+  assert.equal(computeJobAttention(baseJob, { nowMs: now })?.kind, "approaching_timeout");
+  assert.equal(
+    computeJobAttention({
+      ...baseJob,
+      startedAt: "2026-12-17T04:08:00.000Z",
+      lastActivityAt: "2026-12-17T04:08:30.000Z",
+    }, { nowMs: now, attentionIdleSec: 45 })?.kind,
+    "stalled",
+  );
+  assert.equal(
+    computeJobAttention({
+      ...baseJob,
+      startedAt: "2026-12-17T04:08:00.000Z",
+      lastActivityAt: "2026-12-17T04:09:55.000Z",
+      toolCount: 45,
+    }, { nowMs: now })?.kind,
+    "excessive_tools",
+  );
+  assert.equal(
+    computeJobAttention({
+      ...baseJob,
+      status: "waiting_intervention",
+      terminalName: "ft-rt-abc",
+      intervention: { kind: "trust_prompt", message: "等待目录信任确认" },
+    }, { nowMs: now })?.kind,
+    "trust_prompt",
+  );
+
+  // 2. 端到端异步作业：start -> worker 写事件 -> wait 完结 -> status -> send (hc_send + headless_resume) -> recover -> stop。
+  let capturedJobDir = null;
+  const started = await startRedTeamJob(repo, {
+    mode: "diff",
+    host: "claude",
+    provider: "codex",
+    transport: "hc",
+    prompt: "Audit async",
+    bootWaitMs: 30,
+    spawnWorker: async ({ jobDir }) => {
+      capturedJobDir = jobDir;
+      return { pid: null };
+    },
+  });
+  assert.ok(started.jobId.startsWith("rt-"));
+  assert.ok(capturedJobDir);
+
+  // 模拟 worker 遇到显式 --hc 信任屏保活 -> 触发 waiting_intervention -> 用户确认后恢复 -> 最终 VERDICT: PASS。
+  let resolveRun;
+  const workerPromise = executeRedTeamWorkerJob(capturedJobDir, {
+    runRedTeamImpl: async (_root, opts) => {
+      opts.onEvent?.({ type: "tui_started", provider: "codex", model: null, terminalName: "ft-rt-live-1" });
+      opts.onEvent?.({ type: "waiting_intervention", kind: "trust_prompt", message: "等待目录信任", terminalName: "ft-rt-live-1" });
+      await new Promise((r) => { resolveRun = r; });
+      opts.onEvent?.({ type: "intervention_resolved", reason: "已确认信任" });
+      opts.onEvent?.({ type: "session_observed", sessionId: "sess-async-1" });
+      opts.onEvent?.({ type: "tool_use", tool: "Read", detail: "app.js" });
+      opts.onEvent?.({ type: "commentary", text: "正在核查边界条件" });
+      return {
+        ok: true,
+        exitCode: 0,
+        verdict: "PASS",
+        transport: "hc",
+        mode: "diff",
+        host: "claude",
+        provider: "codex",
+        model: null,
+        fallbackUsed: false,
+        sessionId: "sess-async-1",
+        terminalName: null,
+        output: "All clean.\nVERDICT: PASS",
+        error: null,
+        durationMs: 120,
+      };
+    },
+  });
+
+  // 2a. wait 在 waiting_intervention 时必须立刻提前唤醒主 Agent。
+  const alerted = await waitRedTeamJob(repo, started.jobId, { timeoutSec: 5, pollMs: 15 });
+  assert.equal(alerted.done, false);
+  assert.equal(alerted.attentionTriggered, true);
+  assert.equal(alerted.snapshot.status, "waiting_intervention");
+  assert.equal(alerted.snapshot.attention?.kind, "trust_prompt");
+
+  // 2b. 解除确认后 wait 收到终态 VERDICT: PASS。
+  resolveRun();
+  await workerPromise;
+  const finished = await waitRedTeamJob(repo, started.jobId, { timeoutSec: 5, pollMs: 15 });
+  assert.equal(finished.done, true);
+  assert.equal(finished.snapshot.status, "completed");
+  assert.equal(finished.snapshot.sessionId, "sess-async-1");
+  assert.equal(finished.snapshot.toolCount, 1);
+  assert.equal(finished.snapshot.lastMessage, "正在核查边界条件");
+  assert.equal(finished.snapshot.result?.verdict, "PASS");
+
+  // 2c. 对已有 sessionId 的作业调用 send → 自动无缝以 --resume 启动续接作业。
+  let resumedSpec = null;
+  const sent = await sendRedTeamJobMessage(repo, started.jobId, "请补充检查并发边界", {
+    bootWaitMs: 20,
+    spawnWorker: async ({ spec }) => {
+      resumedSpec = spec;
+      return { pid: null };
+    },
+  });
+  assert.equal(sent.delivered, true);
+  assert.equal(sent.mode, "headless_resume");
+  assert.equal(resumedSpec?.resumeSessionId, "sess-async-1");
+  assert.equal(resumedSpec?.prompt, "请补充检查并发边界");
+  assert.equal(resumedSpec?.transport, "headless");
+
+  // 2d. recover --homogenous 切回同构宿主并继承宿主模型，且把旧作业标记 superseded。
+  let recoveredSpec = null;
+  const recovered = await recoverRedTeamJob(repo, sent.jobId, {
+    strategy: "homogenous",
+    env: { CLAUDE_MODEL: "claude-sonnet-4-6" },
+    bootWaitMs: 20,
+    spawnWorker: async ({ spec }) => {
+      recoveredSpec = spec;
+      return { pid: null };
+    },
+  });
+  assert.equal(recovered.strategy, "homogenous");
+  assert.equal(recoveredSpec?.provider, "claude");
+  assert.equal(recoveredSpec?.model, "claude-sonnet-4-6");
+  assert.equal(getRedTeamJobStatus(repo, sent.jobId).status, "superseded");
+
+  // 2e. stop 干净置为 stopped（不破坏其他文件）。
+  const stopped = stopRedTeamJob(repo, recovered.snapshot.jobId, { reason: "test cleanup" });
+  assert.equal(stopped.status, "stopped");
+  assert.equal(buildRecoveryHint({
+    realRoot: repo,
+    mode: "diff",
+    host: "claude",
+    provider: "codex",
+    model: null,
+    exitCode: 124,
+    errorKind: null,
+    sessionId: "sess-async-1",
+    terminalName: null,
+    fallbackUsed: false,
+  })?.action, "resume_and_converge");
+
+  // 2f. CLI `ft red-team start --help` / `wait --help` 零写盘退出 0。
+  for (const sub of ["start", "status", "wait", "send", "recover", "stop"]) {
+    const h = spawnSync(process.execPath, [CLI, "red-team", sub, "--help"], { encoding: "utf8" });
+    assert.equal(h.status, 0, `ft red-team ${sub} --help 应返回 0`);
+  }
+});
+

@@ -1,32 +1,62 @@
 ---
 name: ft-red-team
-description: "调用物理只读红队 `ft red-team` 执行写前设计评审或写后 Diff 审查，并由主 Agent 执行三分类分诊与最多 2 轮硬停损。触发：红队、red team、审一下设计、审一下改动、交叉审查、review diff。"
+description: "调用物理只读红队 `ft red-team` 执行写前设计评审或写后 Diff 审查：优先走异步可观测通信流（start/wait/status/send/recover），支持 TUI 围观保活、卡住/快超时自动介入、异构故障同构同模型降级引导与 2 轮硬停损分诊。触发：红队、red team、审一下设计、审一下改动、交叉审查、review diff。"
 ---
 
-# `ft-red-team` — 物理只读红队与两轮硬停损分诊
+# `ft-red-team` — 物理只读红队、异步观测通信与两轮硬停损
 
-红队只负责**独立只读翻漏**，没有一票否决权；主 Agent 掌握**分诊与停损拍板权**，严禁为了刷出 `VERDICT: PASS` 陷入无止境返工。
+红队只负责**独立只读翻漏**，没有一票否决权；主 Agent 掌握**观测调度、双向沟通、自愈降级与分诊停损拍板权**，严禁前台黑箱干等，也严禁为了刷出 `VERDICT: PASS` 陷入无止境返工。
 
-## 调用命令
+## 主 Agent 标准工作流（默认优先异步观测，告别前台黑箱卡死）
 
+> **铁律**：除非是极短微改（<30 秒），**不要直接前台阻塞运行 `ft red-team ...`**（宿主 UI 会把 stderr 折叠成静止灰框，用户体感卡死且主 Agent 无法中途纠偏）。默认严格按以下 4 步推进：
+
+### Step 1：非阻塞启动并立即告知用户
 ```bash
 # 写前设计评审
-ft red-team --mode design --file <design.md> "Audit design against existing codebase"
+ft red-team start --mode design --file <design.md> "Audit design against existing codebase"
 
-# 写后 diff 审查（默认自动选异构 Provider，对端不可用自动降级同厂商独立只读上下文）
-ft red-team --mode diff "Audit current workspace changes"
-
-# 第 2 轮复核（可重开干净上下文，或用 --resume last 同会话续接并透传 --context 驳回摘要，杜绝左右互搏）
-ft red-team --mode diff --resume last --context "Round 1 rejected as intentional: <摘要>" "Review only Round 2 fixes"
+# 写后 diff 审查（默认已信任目录走 hc 原版 TUI 可围观；未信任目录 auto 模式自动 0 秒切 headless 防卡死）
+ft red-team start --mode diff "Audit current workspace changes"
 ```
+启动秒级返回后，**立刻用 1~2 行向用户同步**：
+- 当前 `jobId`、所用异构/同构 Provider 与模式；
+- 若输出包含 `ft channel attach <name> --observe`，一并贴给用户方便随时实时围观（`Ctrl+\` 退围观绝不杀后台）。
 
-可选覆写：`--provider <codex|claude>`、`--model <model>`、`--resume <session-id|last>`、`--role <file>`（临时替换角色卡）、`--hc`（默认自动安装并使用 `herdr-core (hc)` 后台零弹窗运行原版只读 TUI，运行中随时 `ft channel attach --last` 实时围观，`Ctrl+\` 退围观绝不杀后台）、`--open`（在支持的分屏终端中自动右侧竖分屏挂载围观）、`--headless`（强制无头 `-p`/`codex exec` + stdin）、`--interactive`（纯人工接管立即返回 `exit 3`）、`--json`。
+### Step 2：分段 `wait` 观测与进度播报
+```bash
+# 默认每 45s 返回一次进度心跳；若遇终结或触发主动介入提醒（卡住/阻塞屏/临近超时/工具过密）会立即提前返回
+ft red-team wait <jobId> --timeout 45
+```
+- 返回 `STATE=RUNNING`：用 **1 句话**向用户同步当前耗时、工具进度与红队最新思考，然后继续下一段 `wait`（如需看原版 TUI 屏幕可调用 `ft red-team status <jobId> --screen`）；
+- 返回终态（`COMPLETED` / `FAILED`）：按退出码进入自愈或三分类分诊。
+
+### Step 3：遇到 `STATE=ATTENTION_NEEDED` 主动介入通信与自愈
+`wait` 会在以下 4 种异常信号出现时**立即提前唤醒主 Agent**，按类型精准处置：
+
+| 提醒类型 (`attention.kind`) | 主 Agent 标准处置动作 |
+| --- | --- |
+| `trust_prompt` / `hooks_review` / `mcp_review` / `onboarding_prompt` / `api_key_prompt` / `permission_prompt` / `daemon_conflict`（显式 `--hc` 保活等待确认） | **不轻易丢掉 `hc` 围观**：先提示用户可执行 `ft channel attach <terminal>` 完成一次确认（确认后原作业自动续跑）；若用户希望直接跳过或无人交互，主 Agent 执行 `ft red-team recover <jobId> --headless` 立即自愈续跑（注：`auto` 模式已自动预检/自愈，且 Claude 只读模式默认带 `--strict-mcp-config --permission-mode dontAsk` 跳过项目 `.mcp.json` 与权限弹窗）。 |
+| `approaching_timeout`（临近硬超时）或 `excessive_tools`（工具调用过密/疑似深挖跑偏） | **主动发消息收口/纠偏**：运行 `ft red-team send <jobId> "请停止继续调用新工具或深挖，直接基于已查证的源码证据输出最终结论与 VERDICT"`（`hc` 模式实时注入 TUI；`headless` 模式自动基于同 `sessionId` 无缝 `--resume` 续接）。 |
+| `stalled`（持续无新进展） | 运行 `ft red-team status <jobId> --screen` 查看屏幕尾部：若只是慢思考可继续 `wait`；若卡在报错/死循环，用 `ft red-team send` 干预或 `ft red-team recover` 自愈。 |
+
+### Step 4：异构未安装/故障自愈与同构同模型降级引导
+- **零强制依赖（无异构 CLI / 无 `hc` 仍可用异步流）**：
+  - 机器未安装异构 CLI（如 Claude 宿主下未装 `codex`）时，默认自动降级为**同构同模型**独立只读审查，并立刻在日志与异步 `notices` 播报原因（无需改配置）；
+  - 机器未安装 `hc` 时，`ft red-team start/status/wait/send/recover` 依然完全可用（底层自动以独立后台无头进程运行并通过 `sessionId` 通信，仅少了 TUI 围观）。
+- 异构主选遇到**未安装、模型不可用、鉴权失败、额度耗尽、限流、网络异常或启动期崩溃**时，框架会**自动无缝降级为同构同模型**（继承当前宿主模型）独立只读审查，并在事件流明确播报；
+- 若因显式锁定 `--provider`、超时或其他故障导致未自动恢复，**严禁静默跳过门禁**，必须读取输出中的 **`恢复引导`（`recoveryHint`）** 立即自愈或引导用户：
+  - 超时但已留存 `sessionId` → `ft red-team send <jobId> "停止调用新工具，立即基于已有证据输出最终审查结论与 VERDICT"`（秒级收口，不浪费已有分析）；
+  - 异构未安装或模型/账号故障 → `ft red-team recover <jobId> --homogenous`（一键切同构同模型独立只读审查，并向用户说明原因）；
+  - 双端 CLI 均未安装或均不可用 → 提示用户安装至少一个受支持的 CLI 并运行 `ft channel doctor` 检查登录与网络，暂停放行。
+
+> **常用运维命令**：`ft red-team stop <jobId>` 安全终止作业并清理终端；第 2 轮复核可使用 `ft red-team start --mode diff --resume last --context "Round 1 rejected as intentional: <摘要>" "Review only Round 2 fixes"`。
 
 ## 退出码处理（Fail-Closed）
-- `0`：`VERDICT: PASS` → 直接通过；
+- `0`：`VERDICT: PASS`（或带 `--allow-revise`；异步 `wait` 运行中心跳/提醒亦返回 `0` 并标注 `STATE`）；
 - `2`：`VERDICT: REVISE` → 进入下方三分类分诊；
 - `3`：`--interactive` 人工接管（未产出自动 `VERDICT`，**绝不可当作门禁通过**，需等待用户确认结果）；
-- `10`（双端不可用/鉴权失败）、`12`（非法 VERDICT）、`13`（只读越界漂移）、`124/125`（超时）：**绝不静默跳过**，立即向用户报告原因与诊断信息。
+- `10`（双端 Provider/模型/额度不可用或鉴权失败）、`12`（非法 VERDICT）、`13`（只读越界漂移）、`124/125`（超时）：**绝不静默跳过**，优先按 `recoveryHint` 自愈（如 `send` 收口或 `recover --homogenous`），无法自愈时如实向用户报告诊断信息。
 
 ## 主 Agent 强制分诊与 2 轮硬停损纪律
 

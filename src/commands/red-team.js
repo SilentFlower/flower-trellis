@@ -1,15 +1,34 @@
 /**
- * `ft red-team` 一等公民物理只读红队审查命令入口。
+ * `ft red-team` 一等公民物理只读红队审查命令入口（支持异步可观测通信 `start/status/wait/send/recover/stop` 与同步直跑）。
  */
 import fs from "node:fs";
 import { hasHelpFlag } from "../lib/cli-args.js";
 import { runRedTeam } from "../core/channel/red-team.js";
+import {
+  getRedTeamJobStatus,
+  recoverRedTeamJob,
+  sendRedTeamJobMessage,
+  startRedTeamJob,
+  stopRedTeamJob,
+  waitRedTeamJob,
+} from "../core/channel/red-team-jobs.js";
 import { summarizeToolAction } from "../core/channel/tool-summary.js";
 
-function printRedTeamHelp(output = console) {
-  output.log(`flower-trellis red-team — 物理只读跨端技术红队审查
+const ASYNC_SUBCOMMANDS = new Set(["start", "status", "wait", "send", "recover", "stop"]);
+const JOB_REF_RE = /^(?:last|rt-[a-z0-9_-]+)$/;
 
-用法:
+function printRedTeamHelp(output = console) {
+  output.log(`flower-trellis red-team — 物理只读跨端技术红队审查（支持异步观测、双向通信与自愈）
+
+异步观测与通信（主 Agent 推荐，告别黑箱干等）:
+  ft red-team start [--mode <design|diff>] [--target <dir>] [选项] [<prompt>]
+  ft red-team status [<jobId|last>] [--target <dir>] [--screen] [--lines <n>] [--json]
+  ft red-team wait [<jobId|last>] [--target <dir>] [--timeout <sec>] [--attention-idle <sec>] [--attention-tools <n>] [--json]
+  ft red-team send [<jobId|last>] "<消息>" [--target <dir>] [--hard-timeout <sec>] [--json]
+  ft red-team recover [<jobId|last>] [--headless | --homogenous] [--model <m>] [--target <dir>] [--json]
+  ft red-team stop [<jobId|last>] [--target <dir>] [--json]
+
+同步直跑（兼容既有脚本与单次调用）:
   ft red-team [--mode <design|diff>] [--target <dir>]
               [--provider <codex|claude>] [--model <model>] [--host <claude|codex>]
               [--resume <session-id|last>] [--role <file>] [--context <text-or-file>]
@@ -19,15 +38,16 @@ function printRedTeamHelp(output = console) {
               [--allow-revise] [--json] [<prompt>]
 
 说明:
-  已安装 herdr-core (hc) 时默认在后台零弹窗运行原版只读 TUI，随时可用
-  \`ft channel attach --last --observe\` 实时只读围观（Ctrl+\\ 退围观绝不杀后台）；
-  未装 hc 或传 --headless 时自动使用零依赖流式模式（-p / codex exec），跑完可用 \`ft channel open --last\` 续聊。
+  • 已信任目录默认在 hc 后台零弹窗运行原版只读 TUI，随时可用 \`ft channel attach --last --observe\` 实时围观；
+  • 未信任目录在 auto 模式下 0 秒预判切 headless 防卡死并给出信任指引；显式 --hc 时 3~5 秒保活提醒人工确认；
+  • 异构红队遇到模型不可用/鉴权失败/限流/额度耗尽时自动降级为同构同模型，或输出精确自愈命令；
+  • 异步 wait 默认每 45s 返回进度心跳，遇卡住/阻塞屏/临近硬超时立即提前唤醒主 Agent 介入通信。
 
-退出码:
-  0   VERDICT: PASS（或带 --allow-revise）
+终态退出码:
+  0   VERDICT: PASS（或带 --allow-revise；异步 wait 未终结心跳亦返回 0 并标注 STATE）
   2   VERDICT: REVISE
   3   --interactive 已移交人工交互接管（未产出自动 VERDICT，不可作门禁通过）
-  10  双端 Provider 均不可用或鉴权失败
+  10  双端 Provider / 模型 / 额度不可用或鉴权失败
   11  子进程崩溃 / 提前异常退出
   12  回复为空或缺失合法 VERDICT（追问后仍无效）
   13  只读越界 / 工作区内容指纹漂移
@@ -86,6 +106,241 @@ function parseRedTeamArgs(argv) {
   return opts;
 }
 
+function parseAsyncControlArgs(argv) {
+  const opts = {
+    target: process.cwd(),
+    json: false,
+    screen: false,
+    lines: 25,
+    timeoutSec: undefined,
+    attentionIdleSec: undefined,
+    attentionToolThreshold: undefined,
+    hardTimeoutSec: undefined,
+    strategy: "auto",
+    model: null,
+    positionals: [],
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--target") opts.target = argv[++i];
+    else if (arg === "--json") opts.json = true;
+    else if (arg === "--screen") opts.screen = true;
+    else if (arg === "--lines") opts.lines = Number(argv[++i]);
+    else if (arg === "--timeout") opts.timeoutSec = Number(argv[++i]);
+    else if (arg === "--attention-idle") opts.attentionIdleSec = Number(argv[++i]);
+    else if (arg === "--attention-tools") opts.attentionToolThreshold = Number(argv[++i]);
+    else if (arg === "--hard-timeout") opts.hardTimeoutSec = Number(argv[++i]);
+    else if (arg === "--headless") opts.strategy = "headless";
+    else if (arg === "--homogenous" || arg === "--same-provider") opts.strategy = "homogenous";
+    else if (arg === "--model") opts.model = argv[++i];
+    else if (arg.startsWith("-")) throw new Error(`未知参数:${arg}`);
+    else opts.positionals.push(arg);
+  }
+  return opts;
+}
+
+function readPromptWithStdinFallback(positionals) {
+  const joined = positionals.join(" ").trim();
+  if (joined) return joined;
+  if (!process.stdin.isTTY) {
+    try {
+      return fs.readFileSync(0, "utf8").trim();
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+function printRecoveryHint(hint) {
+  if (!hint) return;
+  console.error(`[red-team] 恢复引导: ${hint.summary}`);
+  if (hint.attachCommand) console.error(`[red-team] 保留围观: ${hint.attachCommand}`);
+  if (hint.suggestedCommand) console.error(`[red-team] 建议命令: ${hint.suggestedCommand}`);
+  if (hint.trustHint) console.error(`[red-team] 信任说明: ${hint.trustHint}`);
+}
+
+function printJobSnapshot(snap, options = {}) {
+  const stateLabel = snap.done
+    ? snap.status.toUpperCase()
+    : (snap.attention ? "ATTENTION_NEEDED" : snap.status.toUpperCase());
+  const modelTag = snap.model ? ` (${snap.model})` : "";
+  const fallbackTag = snap.fallbackUsed ? " [已降级同构]" : "";
+  console.log(
+    `[red-team] STATE=${stateLabel} job=${snap.jobId} provider=${snap.provider || "-"}${modelTag}${fallbackTag} transport=${snap.transport || "-"} elapsed=${snap.elapsedSec}s/${snap.hardTimeoutSec}s tools=${snap.toolCount || 0}`,
+  );
+  if (snap.attachCommand) {
+    console.log(`  · 实时围观: ${snap.attachCommand}（Ctrl+\\ 退围观绝不杀后台）`);
+  }
+  if (snap.sessionId) {
+    console.log(`  · 会话 ID: ${snap.sessionId}`);
+  }
+  if (snap.notices?.length > 0) {
+    console.log(`  · 近期事件: ${snap.notices[snap.notices.length - 1]}`);
+  }
+  if (snap.lastMessage) {
+    const compactMsg = snap.lastMessage.replace(/\s+/g, " ").slice(0, 180);
+    console.log(`  · 最新思考: ${compactMsg}`);
+  }
+  if (snap.recentTools?.length > 0) {
+    const tail = snap.recentTools.slice(-5);
+    console.log("  · 最近动作:");
+    for (const item of tail) {
+      console.log(`    - ${item.icon} ${item.label}: ${item.summary}`);
+    }
+  }
+  if (snap.attention && !snap.done) {
+    console.log(`  ⚠ 需要介入 [${snap.attention.kind}]: ${snap.attention.message}`);
+    console.log(`    → ${snap.attention.suggestedAction}`);
+    if (snap.attention.attachCommand) console.log(`    → 围观接管: ${snap.attention.attachCommand}`);
+    if (snap.attention.suggestedCommand) console.log(`    → 自愈/干预命令: ${snap.attention.suggestedCommand}`);
+  }
+  if (snap.screenTail && (options.includeScreen || snap.attention)) {
+    console.log("  · 屏幕尾部:");
+    for (const line of snap.screenTail.split(/\r?\n/).slice(-10)) {
+      console.log(`    | ${line}`);
+    }
+  }
+}
+
+async function handleAsyncSubcommand(sub, rest) {
+  if (hasHelpFlag(rest)) {
+    printRedTeamHelp();
+    return;
+  }
+
+  if (sub === "start") {
+    const opts = parseRedTeamArgs(rest);
+    if (opts.interactive) {
+      throw new Error("ft red-team start 仅用于异步后台审查；人工交互请直接运行 ft red-team --interactive");
+    }
+    const prompt = readPromptWithStdinFallback(opts.positionals);
+    const snap = await startRedTeamJob(opts.target, { ...opts, prompt });
+    if (opts.json) {
+      console.log(JSON.stringify(snap, null, 2));
+      if (snap.done && snap.result) {
+        process.exitCode = snap.result.exitCode ?? (snap.status === "completed" ? 0 : 11);
+      }
+      return;
+    }
+    printJobSnapshot(snap);
+    if (snap.done) {
+      if (snap.result?.output) console.log(snap.result.output);
+      if (snap.result?.error) console.error(`[red-team] 失败: ${snap.result.error}`);
+      if (snap.result?.recoveryHint || snap.recoveryHint) {
+        printRecoveryHint(snap.result?.recoveryHint || snap.recoveryHint);
+      }
+      process.exitCode = snap.result?.exitCode ?? (snap.status === "completed" ? 0 : 11);
+      return;
+    }
+    console.log(`  · 下一步观测: ft red-team wait ${snap.jobId} --timeout 45 --target ${JSON.stringify(snap.projectRoot)}`);
+    return;
+  }
+
+  const ctrl = parseAsyncControlArgs(rest);
+
+  if (sub === "status") {
+    const jobRef = ctrl.positionals[0] || "last";
+    const snap = getRedTeamJobStatus(ctrl.target, jobRef, {
+      includeScreen: ctrl.screen,
+      screenLines: ctrl.lines,
+      attentionIdleSec: ctrl.attentionIdleSec,
+      attentionToolThreshold: ctrl.attentionToolThreshold,
+    });
+    if (ctrl.json) {
+      console.log(JSON.stringify(snap, null, 2));
+      return;
+    }
+    printJobSnapshot(snap, { includeScreen: ctrl.screen });
+    if (snap.done && snap.result?.error) {
+      console.error(`[red-team] 失败: ${snap.result.error}`);
+    }
+    if (snap.recoveryHint) printRecoveryHint(snap.recoveryHint);
+    return;
+  }
+
+  if (sub === "wait") {
+    const jobRef = ctrl.positionals[0] || "last";
+    const waited = await waitRedTeamJob(ctrl.target, jobRef, {
+      timeoutSec: ctrl.timeoutSec,
+      attentionIdleSec: ctrl.attentionIdleSec,
+      attentionToolThreshold: ctrl.attentionToolThreshold,
+    });
+    const snap = waited.snapshot;
+    if (ctrl.json) {
+      console.log(JSON.stringify(waited, null, 2));
+      if (waited.done && snap.result) {
+        process.exitCode = snap.result.exitCode ?? (snap.status === "completed" ? 0 : 11);
+      }
+      return;
+    }
+    if (!waited.done) {
+      printJobSnapshot(snap, { includeScreen: waited.attentionTriggered });
+      return;
+    }
+    const res = snap.result;
+    if (res?.output) console.log(res.output);
+    if (res?.error) console.error(`[red-team] 失败: ${res.error}`);
+    console.error(
+      `[red-team] job=${snap.jobId} transport=${res?.transport || snap.transport || "-"} provider=${res?.provider || snap.provider || "-"} fallback=${Boolean(res?.fallbackUsed || snap.fallbackUsed)} verdict=${res?.verdict || "NONE"} session=${res?.sessionId || snap.sessionId || "-"} elapsed=${snap.elapsedSec}s`,
+    );
+    if (res?.recoveryHint || snap.recoveryHint) {
+      printRecoveryHint(res?.recoveryHint || snap.recoveryHint);
+    }
+    process.exitCode = res?.exitCode ?? (snap.status === "completed" ? 0 : 11);
+    return;
+  }
+
+  if (sub === "send") {
+    let jobRef = "last";
+    let messageParts = ctrl.positionals;
+    if (ctrl.positionals.length >= 2 && JOB_REF_RE.test(ctrl.positionals[0])) {
+      jobRef = ctrl.positionals[0];
+      messageParts = ctrl.positionals.slice(1);
+    }
+    const message = readPromptWithStdinFallback(messageParts);
+    const sent = await sendRedTeamJobMessage(ctrl.target, jobRef, message, {
+      hardTimeoutSec: ctrl.hardTimeoutSec,
+    });
+    if (ctrl.json) {
+      console.log(JSON.stringify(sent, null, 2));
+      return;
+    }
+    const modeLabel = sent.mode === "hc_send"
+      ? "已实时注入原版 hc TUI"
+      : `已基于原会话无缝 --resume 续接为新作业 ${sent.jobId}`;
+    console.log(`[red-team] 通信已送达（${modeLabel}）`);
+    printJobSnapshot(sent.snapshot);
+    return;
+  }
+
+  if (sub === "recover") {
+    const jobRef = ctrl.positionals[0] || "last";
+    const recovered = await recoverRedTeamJob(ctrl.target, jobRef, {
+      strategy: ctrl.strategy,
+      model: ctrl.model,
+      hardTimeoutSec: ctrl.hardTimeoutSec,
+    });
+    if (ctrl.json) {
+      console.log(JSON.stringify(recovered, null, 2));
+      return;
+    }
+    console.log(`[red-team] 已触发一键自愈（strategy=${recovered.strategy}，原作业=${recovered.previousJobId} → 新作业=${recovered.snapshot.jobId}）`);
+    printJobSnapshot(recovered.snapshot);
+    return;
+  }
+
+  if (sub === "stop") {
+    const jobRef = ctrl.positionals[0] || "last";
+    const stopped = stopRedTeamJob(ctrl.target, jobRef);
+    if (ctrl.json) {
+      console.log(JSON.stringify(stopped, null, 2));
+      return;
+    }
+    console.log(`[red-team] 已停止作业 ${stopped.jobId}（status=${stopped.status}）`);
+  }
+}
+
 /**
  * 执行 `ft red-team` 命令。
  *
@@ -93,6 +348,17 @@ function parseRedTeamArgs(argv) {
  * @returns {Promise<void>}
  */
 export async function redTeam(argv = []) {
+  const first = argv[0];
+  if (first && ASYNC_SUBCOMMANDS.has(first)) {
+    try {
+      await handleAsyncSubcommand(first, argv.slice(1));
+    } catch (error) {
+      console.error(`错误:${error.message}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   if (hasHelpFlag(argv)) {
     printRedTeamHelp();
     return;
@@ -107,14 +373,7 @@ export async function redTeam(argv = []) {
     return;
   }
 
-  let prompt = opts.positionals.join(" ").trim();
-  if (!prompt && !process.stdin.isTTY) {
-    try {
-      prompt = fs.readFileSync(0, "utf8").trim();
-    } catch {
-      prompt = "";
-    }
-  }
+  const prompt = readPromptWithStdinFallback(opts.positionals);
 
   try {
     const result = await runRedTeam(opts.target, {
@@ -127,15 +386,18 @@ export async function redTeam(argv = []) {
             const modelTag = ev.model ? ` (${ev.model})` : "";
             const viewHint = ev.openedWindow
               ? `已在 ${ev.openedWindow} 右侧分屏挂载围观`
-              : `随时执行 ft channel attach ${ev.terminalName} 实时围观（Ctrl+\\ 退围观不杀后台）`;
+              : `随时执行 ft channel attach ${ev.terminalName} --observe 实时围观（Ctrl+\\ 退围观不杀后台）`;
             console.error(`[red-team] 已在 hc 后台启动原版 ${ev.provider}${modelTag} [read-only] TUI（${ev.terminalName}；${viewHint}）...`);
           } else if (ev.type === "worker_started") {
             console.error(`[red-team] 启动 ${ev.provider}${ev.model ? ` (${ev.model})` : ""} [read-only, headless]...`);
-          } else if (ev.type === "transport_fallback") {
+          } else if (ev.type === "transport_fallback" || ev.type === "provider_fallback" || ev.type === "trust_warning") {
             console.error(`[red-team] ${ev.reason}`);
           } else if (ev.type === "tool_use") {
             const info = summarizeToolAction(ev.tool, ev.detail, { projectRoot: opts.target, maxLen: 88 });
             console.error(`[red-team] ${info.icon} ${info.label}: ${info.summary}`);
+          } else if (ev.type === "commentary" && ev.text) {
+            const compact = String(ev.text).replace(/\s+/g, " ").trim().slice(0, 140);
+            if (compact) console.error(`[red-team] 💭 ${compact}`);
           }
         },
     });
@@ -148,6 +410,9 @@ export async function redTeam(argv = []) {
       console.error(
         `[red-team] transport=${result.transport || "headless"} provider=${result.provider || "-"} fallback=${result.fallbackUsed} verdict=${result.verdict || "NONE"} session=${result.sessionId || "-"} elapsed=${Math.round(result.durationMs / 1000)}s`,
       );
+      if (result.recoveryHint) {
+        printRecoveryHint(result.recoveryHint);
+      }
     }
     process.exitCode = result.exitCode;
   } catch (error) {

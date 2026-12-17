@@ -11,7 +11,7 @@
     ".agents/skills/ft-mem/SKILL.md": "dfcaa77ff256e74b8b8be5dd3cc39449047dfb4774db6389d1770e2620b00fe1",
     ".agents/skills/ft-prd/SKILL.md": "6c8f552b3f490dbf6fd77d27b8c6d814a2744c95096e0679bfeea48406cabd1b",
     ".agents/skills/ft-push/SKILL.md": "9311c555c09ee078fbcb84c4ac30bef1bbe853e425f0e66f919cb47b5217dd53",
-    ".agents/skills/ft-red-team/SKILL.md": "f5dbf5fc7eb40d52d8c2734b9cbb9286c3411803a476d862c3a9f312788f5d4d",
+    ".agents/skills/ft-red-team/SKILL.md": "c2abb5b6ccc7f728520b48a486db4f85d78bccb2a60b849bcddb6f7b20c2e4f8",
     ".agents/skills/ft-spec/SKILL.md": "2c58e0b53ab45be688662a0023aed977f19b1b9adea5df52fd8ed6f0b238d530",
     ".agents/skills/ft-update/SKILL.md": "6d4cc70ad7aef528ad1d7f6e0d30ffa692f28f131249db6707f67023c510b6db",
     ".agents/skills/ft-visualize/SKILL.md": "d7e0d56646f91d2939e3069be0f49e1c0fd7ee424ff736f2c87584d3116e5837",
@@ -26,12 +26,12 @@
     ".claude/skills/ft-mem/SKILL.md": "dfcaa77ff256e74b8b8be5dd3cc39449047dfb4774db6389d1770e2620b00fe1",
     ".claude/skills/ft-prd/SKILL.md": "6c8f552b3f490dbf6fd77d27b8c6d814a2744c95096e0679bfeea48406cabd1b",
     ".claude/skills/ft-push/SKILL.md": "9311c555c09ee078fbcb84c4ac30bef1bbe853e425f0e66f919cb47b5217dd53",
-    ".claude/skills/ft-red-team/SKILL.md": "f5dbf5fc7eb40d52d8c2734b9cbb9286c3411803a476d862c3a9f312788f5d4d",
+    ".claude/skills/ft-red-team/SKILL.md": "c2abb5b6ccc7f728520b48a486db4f85d78bccb2a60b849bcddb6f7b20c2e4f8",
     ".claude/skills/ft-spec/SKILL.md": "2c58e0b53ab45be688662a0023aed977f19b1b9adea5df52fd8ed6f0b238d530",
     ".claude/skills/ft-update/SKILL.md": "6d4cc70ad7aef528ad1d7f6e0d30ffa692f28f131249db6707f67023c510b6db",
     ".claude/skills/ft-visualize/SKILL.md": "d7e0d56646f91d2939e3069be0f49e1c0fd7ee424ff736f2c87584d3116e5837",
     ".claude/skills/ft-visualize/templates/template.html": "d17a1631a14f108dd469ad16c83d667d917565ebe780f42fad7321be327de442",
-    ".trellis/agents/red-team.md": "f72d1cbad86a0c9f28ad385e1b8bfb1ea528b51edc960e60f7aa922633f39f4a",
+    ".trellis/agents/red-team.md": "f6da764a1a39da5a0c748399ae888eb3c310336d42d2d6a3165d84b49a58652b",
     ".trellis/config.yaml": "37f3caee3c369576d33cb1230d2229f015e888900d6f496a222bec025f2d9200",
     ".trellis/workflow.md": "d1247b2c11f964193d90d83240f2e96f7bbd743e3f991a953813deb6983103f8"
   }

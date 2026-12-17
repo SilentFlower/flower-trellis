@@ -104,8 +104,10 @@ export async function runHeadlessTurn(options) {
   return await new Promise((resolve) => {
     let settled = false;
     let sessionId = resumeSessionId || null;
+    let reportedSessionId = null;
     let currentTool = null;
     let finalText = "";
+    let lastCommentary = "";
     const textChunks = [];
     const plainLines = [];
     let lastError = null;
@@ -163,7 +165,7 @@ export async function runHeadlessTurn(options) {
         stdoutLineBuf = "";
       }
 
-      const output = (finalText || textChunks.join("") || plainLines.join("\n")).trim();
+      const output = (finalText || textChunks.join("") || plainLines.join("\n") || lastCommentary).trim();
       const stderrTail = stderrBuf.trim().slice(-2000);
 
       let driftedFiles = [];
@@ -220,7 +222,10 @@ export async function runHeadlessTurn(options) {
       const combinedErr = lastError || (rawCode !== 0 ? (stderrTail || `${provider} 退出码 ${rawCode}`) : null);
       const inferredKind = lastErrorKind || classifyProviderError(combinedErr || stderrTail);
       if (hasEffectiveError) {
-        const exitCode = inferredKind === "auth_failed" ? 10 : 11;
+        const providerUnavailable = inferredKind === "auth_failed"
+          || inferredKind === "model_unavailable"
+          || inferredKind === "quota_exceeded";
+        const exitCode = providerUnavailable ? 10 : 11;
         resolve({
           exitCode,
           sessionId,
@@ -256,9 +261,16 @@ export async function runHeadlessTurn(options) {
       for (const ev of events) {
         if (ev.type === "session" && ev.sessionId) {
           sessionId = ev.sessionId;
+          if (reportedSessionId !== sessionId) {
+            reportedSessionId = sessionId;
+            onEvent?.({ type: "session_observed", sessionId });
+          }
         } else if (ev.type === "tool_use") {
           currentTool = ev.tool;
           onEvent?.({ type: "tool_use", tool: ev.tool, detail: ev.detail || "" });
+        } else if (ev.type === "commentary" && ev.text) {
+          lastCommentary = ev.text;
+          onEvent?.({ type: "commentary", text: ev.text });
         } else if (ev.type === "text" && ev.text) {
           textChunks.push(ev.text);
           if (!fatalResultError) {
@@ -274,7 +286,12 @@ export async function runHeadlessTurn(options) {
         } else if (ev.type === "error") {
           lastError = ev.error;
           lastErrorKind = ev.errorKind || classifyProviderError(ev.error);
-          if (provider === "claude" && lastErrorKind === "auth_failed") fatalResultError = true;
+          if (
+            provider === "claude"
+            && (lastErrorKind === "auth_failed" || lastErrorKind === "model_unavailable" || lastErrorKind === "quota_exceeded")
+          ) {
+            fatalResultError = true;
+          }
         }
       }
     };

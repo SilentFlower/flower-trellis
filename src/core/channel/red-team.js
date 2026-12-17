@@ -44,6 +44,12 @@ import { runHeadlessTurn } from "./headless-runner.js";
 import { openInteractiveAgent, openObserveSplitPane } from "./open-tui.js";
 import { registerParentCleanup } from "./process-tree.js";
 import {
+  checkProviderDirectoryTrust,
+  detectTuiScreenBlocker,
+  formatTrustGuidance,
+  INTERACTIVE_BLOCKER_KINDS,
+} from "./trust-check.js";
+import {
   countFileLines,
   findCodexRolloutBySessionId,
   getClaudeSessionFilePath,
@@ -53,6 +59,15 @@ import {
 const VERDICT_LINE_RE = /^VERDICT:\s*(PASS|REVISE)\s*$/;
 const MAX_HC_PROMPT_BYTES = process.platform === "win32" ? 20_000 : 96_000;
 const FOLLOW_UP_VERDICT_PROMPT = "Your previous response did not end with the mandatory verdict line. Respond strictly with `VERDICT: PASS` or `VERDICT: REVISE` on the final line.";
+const FALLBACK_TRIGGER_ERROR_KINDS = new Set([
+  "provider_not_installed",
+  "auth_failed",
+  "model_unavailable",
+  "quota_exceeded",
+  "rate_limit",
+  "network_error",
+]);
+const TRANSIENT_RETRY_ERROR_KINDS = new Set(["rate_limit", "network_error"]);
 
 // 跨会话非敏感路径/模型隔离键：绝不把 *_API_KEY / *_AUTH_TOKEN 明文拼进 argv（防 ps / hc get 泄露）。
 const NON_SECRET_ISOLATED_ENV_KEYS = Object.freeze([
@@ -230,13 +245,146 @@ function buildResult(fields) {
     fallbackUsed: false,
     sessionId: null,
     terminalName: null,
+    waitingIntervention: false,
     output: "",
     error: null,
+    errorKind: null,
+    recoveryHint: null,
     currentTool: null,
     stderrTail: "",
     durationMs: 0,
     ...fields,
   };
+}
+
+function shellQuoteArg(value) {
+  const s = String(value ?? "");
+  if (/^[A-Za-z0-9_./:=@+-]+$/.test(s)) return s;
+  return JSON.stringify(s);
+}
+
+/**
+ * 为失败、超时或交互阻塞结果构造结构化自愈与降级引导，方便主 Agent 自动恢复或清晰提示用户。
+ *
+ * @param {{realRoot:string,mode:string,host:string,provider:string|null,model:string|null,exitCode:number,errorKind:string|null,sessionId:string|null,terminalName:string|null,fallbackUsed:boolean,env?:NodeJS.ProcessEnv}} ctx 失败上下文
+ * @returns {{action:string,summary:string,suggestedCommand?:string,homogenousCommand?:string,resumeCommand?:string,attachCommand?:string,trustHint?:string}|null} 恢复引导
+ */
+export function buildRecoveryHint(ctx) {
+  const {
+    realRoot,
+    mode = "diff",
+    host = "claude",
+    provider,
+    exitCode,
+    errorKind,
+    sessionId,
+    terminalName,
+    env = process.env,
+  } = ctx;
+
+  if (exitCode === 0 || exitCode === 2 || exitCode === 3) return null;
+
+  const targetFlag = `--target ${shellQuoteArg(realRoot)}`;
+  const inheritedHostModel = detectInheritedHostModel(host, { env });
+  const modelFlag = inheritedHostModel ? ` --model ${shellQuoteArg(inheritedHostModel)}` : "";
+  const homogenousCommand = `ft red-team start --mode ${mode} --provider ${host}${modelFlag} ${targetFlag} "<原审查指令>"`;
+
+  if (INTERACTIVE_BLOCKER_KINDS.has(errorKind)) {
+    const trustHint = provider ? formatTrustGuidance(provider, realRoot) : null;
+    const attachCommand = terminalName ? `ft channel attach ${terminalName}` : null;
+    const headlessCmd = `ft red-team start --headless --mode ${mode}${provider ? ` --provider ${provider}` : ""} ${targetFlag} "<原审查指令>"`;
+    const actionLabel = {
+      hooks_review: "完成 Hooks 审查确认（保留 hc 围观）或改用 headless 自动自愈",
+      mcp_review: "完成项目 .mcp.json 确认（保留 hc 围观）或改用 headless 自动自愈",
+      onboarding_prompt: "完成首次启动引导确认（保留 hc 围观）或改用 headless 自动自愈",
+      api_key_prompt: "完成自定义 API Key 确认（保留 hc 围观）或改用 headless 自动自愈",
+      permission_prompt: "完成工具权限确认（保留 hc 围观）或改用 headless 自动自愈",
+      daemon_conflict: "确认 Codex daemon 特性配置或改用 headless 自动自愈",
+      trust_prompt: "信任目标目录（保留 hc 围观）或改用 headless 自动自愈",
+    }[errorKind] || "完成交互确认（保留 hc 围观）或改用 headless 自动自愈";
+    return {
+      action: errorKind,
+      summary: attachCommand
+        ? `原版 ${provider} TUI 等待确认：可执行 \`${attachCommand}\` 确认以保留实时围观，或改用 \`${headlessCmd}\` 立即无头自愈`
+        : `${actionLabel}：可改用 \`${headlessCmd}\` 立即自愈`,
+      suggestedCommand: headlessCmd,
+      ...(attachCommand ? { attachCommand } : {}),
+      ...(trustHint ? { trustHint } : {}),
+    };
+  }
+
+  if ((exitCode === 124 || exitCode === 125) && sessionId) {
+    const resumeCommand = `ft red-team --headless --mode ${mode}${provider ? ` --provider ${provider}` : ""} --resume ${sessionId} --hard-timeout 180 ${targetFlag} "停止调用新工具，立即基于已查证证据输出最终审查结论与 VERDICT"`;
+    return {
+      action: "resume_and_converge",
+      summary: `已保留会话 ${sessionId}，可直接续接要求红队停止调工具并立即收口输出 VERDICT（建议后续使用 \`ft red-team start\` + \`wait\` + \`send\` 提前介入）`,
+      suggestedCommand: resumeCommand,
+      resumeCommand,
+    };
+  }
+
+  if (
+    exitCode === 10
+    || FALLBACK_TRIGGER_ERROR_KINDS.has(errorKind)
+    || (exitCode === 11 && provider && provider !== host)
+  ) {
+    const reasonText = {
+      provider_not_installed: `本机未检测到 ${provider || "目标"} CLI（尚未安装或不在 PATH 中）`,
+      model_unavailable: "异构模型不可用或无访问权限",
+      auth_failed: "异构 Provider 未登录或鉴权失败",
+      quota_exceeded: "异构 Provider 额度耗尽",
+      rate_limit: "异构 Provider 触发限流",
+      network_error: "异构 Provider 网络连接异常",
+    }[errorKind] || "异构 Provider 调用失败";
+
+    const hostAvailable = probeProviderAvailability(host, env);
+    if (provider && provider !== host && (errorKind !== "provider_not_installed" || hostAvailable)) {
+      return {
+        action: "fallback_homogenous",
+        summary: `${reasonText}；建议改用同构同模型（${host}${inheritedHostModel ? ` / ${inheritedHostModel}` : ""}）独立只读红队继续审查`,
+        suggestedCommand: homogenousCommand,
+        homogenousCommand,
+      };
+    }
+    const installNote = errorKind === "provider_not_installed"
+      ? "请先安装 codex 或 claude CLI 并确保其在 PATH 中，再运行 `ft channel doctor` 检查环境"
+      : "请运行 `ft channel doctor` 检查登录态、模型名与网络";
+    return {
+      action: "check_provider_health",
+      summary: `${reasonText}（本机无可用同构后备或双端均不可用）；${installNote}，严禁静默跳过红队门禁`,
+      suggestedCommand: "ft channel doctor",
+    };
+  }
+
+  if (exitCode === 13) {
+    return {
+      action: "inspect_workspace_drift",
+      summary: "红队触发物理只读越界拦截，请立即执行 `git status` / `git diff` 核查被改动文件后再决定是否复跑",
+      suggestedCommand: "git status --short",
+    };
+  }
+
+  if (provider && provider !== host) {
+    return {
+      action: "fallback_homogenous",
+      summary: `异构 ${provider} 执行未完成（exit ${exitCode}）；可切换同构同模型（${host}${inheritedHostModel ? ` / ${inheritedHostModel}` : ""}）独立只读审查`,
+      suggestedCommand: homogenousCommand,
+      homogenousCommand,
+    };
+  }
+
+  return null;
+}
+
+function shouldAutoFallbackToNextCandidate(res, hasNextFallback) {
+  if (!hasNextFallback || !res || res.exitCode === 0) return false;
+  if (res.exitCode === 13 || res.errorKind === "human_takeover") return false;
+  if (INTERACTIVE_BLOCKER_KINDS.has(res.errorKind)) return false;
+  if (FALLBACK_TRIGGER_ERROR_KINDS.has(res.errorKind)) return true;
+  if (res.exitCode === 10) return true;
+  // 异构进程尚未产出任何正文即早期崩溃（如二进制损坏、不兼容参数）也自动平滑降级同构后备。
+  if (res.exitCode === 11 && !res.output && !res.sessionId) return true;
+  return false;
 }
 
 function assertConcurrencyBudget(realRoot, maxLiveWorkers, { env, platform, hcAvailable }) {
@@ -452,6 +600,20 @@ async function runRedTeamViaHc({
         return { alive: true };
       };
 
+    const checkScreenBlocker = typeof options.hcScreenBlockerChecker === "function"
+      ? () => options.hcScreenBlockerChecker(terminalName)
+      : (!options.hcLauncher
+        ? () => {
+          try {
+            const screenTail = hcRead(terminalName, { lines: 25, env, platform }).text.trim().slice(-1500);
+            const detected = detectTuiScreenBlocker(provider, screenTail);
+            return detected ? { ...detected, screenTail } : null;
+          } catch {
+            return null;
+          }
+        }
+        : null);
+
     const watchRes = await waitForTuiTurnCompletion({
       provider,
       realRoot,
@@ -464,12 +626,42 @@ async function runRedTeamViaHc({
       hardTimeoutMs: Math.max(100, remainingMs()),
       pollMs: options.pollMs ?? 250,
       softEndTurnQuietMs: options.softEndTurnQuietMs ?? 1500,
+      screenCheckInitialDelayMs: options.screenCheckInitialDelayMs ?? 3000,
+      screenCheckIntervalMs: options.screenCheckIntervalMs ?? 2000,
+      screenCheckConfirmCount: options.screenCheckConfirmCount ?? 2,
       env,
-      onEvent: options.onEvent,
+      onEvent: (ev) => {
+        if (ev?.type === "waiting_intervention") {
+          options.onEvent?.({
+            ...ev,
+            provider,
+            terminalName,
+            recoveryHint: buildRecoveryHint({
+              realRoot,
+              mode,
+              host,
+              provider,
+              model: candidate.model,
+              exitCode: 11,
+              errorKind: ev.kind,
+              sessionId: knownSessionId,
+              terminalName,
+              fallbackUsed: candidate.isFallback,
+              env,
+            }),
+          });
+          return;
+        }
+        options.onEvent?.(ev);
+      },
       checkTerminalAlive: checkAlive,
+      checkScreenBlocker,
+      waitOnInteractiveBlocker: Boolean(options.keepAliveOnBlocker),
     });
 
-    if (watchRes.errorKind === "human_takeover") {
+    const isInteractiveBlocker = INTERACTIVE_BLOCKER_KINDS.has(watchRes.errorKind);
+    const preserveForIntervention = Boolean(isInteractiveBlocker && options.keepAliveOnBlocker);
+    if (watchRes.errorKind === "human_takeover" || preserveForIntervention) {
       keepTerminalAlive = true;
     }
 
@@ -490,6 +682,19 @@ async function runRedTeamViaHc({
         terminalName: null,
         output: currentOutput,
         error: `检测到只读红队修改了工作区文件（已触发 fail-closed 拦截）: ${drifted.slice(0, 8).join(", ")}`,
+        recoveryHint: buildRecoveryHint({
+          realRoot,
+          mode,
+          host,
+          provider,
+          model: candidate.model,
+          exitCode: 13,
+          errorKind: null,
+          sessionId: currentSid,
+          terminalName: null,
+          fallbackUsed: candidate.isFallback,
+          env,
+        }),
         currentTool,
         durationMs: Date.now() - startedMs,
       });
@@ -499,25 +704,27 @@ async function runRedTeamViaHc({
     if (firstDrift) return firstDrift;
 
     if (watchRes.exitCode !== 0) {
-      let screenTail = "";
-      if (!options.hcLauncher) {
+      let screenTail = watchRes.screenTail || "";
+      if (!screenTail && !options.hcLauncher) {
         try {
           screenTail = hcRead(terminalName, { lines: 25, env, platform }).text.trim().slice(-1500);
         } catch {
           screenTail = "";
         }
       }
-      // 仅当真正观察到落盘会话且人工接管时才记录活跃会话，绝不在启动失败时覆盖旧的可续接记录。
-      if (keepTerminalAlive && watchRes.sessionObserved && watchRes.sessionId) {
+      // 若已真实观察到落盘会话（如人工接管或超时前已有进度），记录可续接会话以便主 Agent 一键 `--resume` 收口。
+      if (watchRes.sessionObserved && watchRes.sessionId) {
         saveLastRedTeamSession(realRoot, {
           provider,
           model: candidate.model,
           sessionId: watchRes.sessionId,
           mode,
           verdict: null,
-          terminalName,
+          terminalName: keepTerminalAlive ? terminalName : null,
         });
       }
+      const effectiveTerminal = keepTerminalAlive ? terminalName : null;
+      const effectiveSid = watchRes.sessionObserved ? watchRes.sessionId : null;
       return buildResult({
         exitCode: watchRes.exitCode,
         transport: "hc",
@@ -526,11 +733,25 @@ async function runRedTeamViaHc({
         provider,
         model: candidate.model,
         fallbackUsed: candidate.isFallback,
-        sessionId: watchRes.sessionObserved ? watchRes.sessionId : null,
-        terminalName: keepTerminalAlive ? terminalName : null,
+        sessionId: effectiveSid,
+        terminalName: effectiveTerminal,
+        waitingIntervention: preserveForIntervention,
         output: watchRes.output,
         error: screenTail ? `${watchRes.error} | 屏幕输出: ${screenTail.slice(-300)}` : watchRes.error,
         errorKind: watchRes.errorKind,
+        recoveryHint: buildRecoveryHint({
+          realRoot,
+          mode,
+          host,
+          provider,
+          model: candidate.model,
+          exitCode: watchRes.exitCode,
+          errorKind: watchRes.errorKind,
+          sessionId: effectiveSid,
+          terminalName: effectiveTerminal,
+          fallbackUsed: candidate.isFallback,
+          env,
+        }),
         currentTool: watchRes.currentTool,
         stderrTail: screenTail,
         durationMs: Date.now() - startedMs,
@@ -686,12 +907,45 @@ export async function runRedTeam(projectRoot, options = {}) {
   const available = candidates.filter((item) => probeProviderAvailability(item.provider, env));
 
   if (available.length === 0) {
+    const missingNames = candidates.map((c) => c.provider).join(", ");
     return buildResult({
       exitCode: 10,
       mode,
       host,
-      error: `无可用红队 Provider（已探测: ${candidates.map((c) => c.provider).join(", ")}）`,
+      provider: candidates[0]?.provider || null,
+      model: candidates[0]?.model || null,
+      error: `未检测到可用红队 Provider（尚未安装或不在 PATH 中，已探测: ${missingNames}）`,
+      errorKind: "provider_not_installed",
+      recoveryHint: buildRecoveryHint({
+        realRoot,
+        mode,
+        host,
+        provider: candidates[0]?.provider || null,
+        model: candidates[0]?.model || null,
+        exitCode: 10,
+        errorKind: "provider_not_installed",
+        sessionId: null,
+        terminalName: null,
+        fallbackUsed: false,
+        env,
+      }),
       durationMs: Date.now() - startedMs,
+    });
+  }
+
+  // 若异构首选（如 codex）未安装而直接落到后备候选（同构同模型），立刻播报降级原因，
+  // 避免用户和主 Agent 在同步日志或异步 notices 里看不清为何未走异构。
+  if (candidates.length > 0 && available[0].provider !== candidates[0].provider) {
+    const missingPrimary = candidates[0];
+    const chosen = available[0];
+    const modelLabel = chosen.model ? ` (${chosen.model})` : "";
+    effectiveOptions.onEvent?.({
+      type: "provider_fallback",
+      fromProvider: missingPrimary.provider,
+      toProvider: chosen.provider,
+      toModel: chosen.model,
+      errorKind: "provider_not_installed",
+      reason: `本机未检测到异构 ${missingPrimary.provider} CLI（尚未安装或不在 PATH 中），已自动降级为同构${chosen.model ? "同模型" : ""} ${chosen.provider}${modelLabel} 独立只读审查（如需异构互审请安装 ${missingPrimary.provider}）`,
     });
   }
 
@@ -807,12 +1061,56 @@ export async function runRedTeam(projectRoot, options = {}) {
 
     for (let idx = 0; idx < available.length; idx += 1) {
       const candidate = available[idx];
-      const hasNextFallback = idx + 1 < available.length;
+      const nextCandidate = available[idx + 1] || null;
+      const hasNextFallback = Boolean(nextCandidate);
       const isCrossProviderFallback = idx > 0 && candidate.provider !== available[0].provider;
       const attemptResumeId = isCrossProviderFallback ? null : (effectiveOptions.resumeSessionId || null);
       const attemptPrompt = (isCrossProviderFallback && effectiveOptions.resumeSessionId)
         ? buildRedTeamPrompt(realRoot, { ...effectiveOptions, resumeSessionId: null })
         : prompt;
+
+      // 按候选独立评估 hc 轨道可用性：在 `transport=auto` 下先做 1ms 只读信任预检，
+      // 未信任目录直接零干等切 headless 并给安全信任指引；显式 `--hc`/`--open` 则尊重围观诉求走 hc + 保活提醒。
+      let candidateUseHc = useHc;
+      const isExplicitHc = requestedTransport === "hc";
+      if (candidateUseHc && !effectiveOptions.hcLauncher && !effectiveOptions.skipTrustPrecheck) {
+        const trustChecker = typeof effectiveOptions.trustChecker === "function"
+          ? effectiveOptions.trustChecker
+          : checkProviderDirectoryTrust;
+        const trustInfo = trustChecker(candidate.provider, realRoot, { env, platform });
+        if (trustInfo && trustInfo.trusted === false) {
+          const trustGuide = formatTrustGuidance(candidate.provider, realRoot, trustInfo);
+          if (!isExplicitHc) {
+            candidateUseHc = false;
+            effectiveOptions.onEvent?.({
+              type: "transport_fallback",
+              from: "hc",
+              to: "headless",
+              reason: `目标目录尚未加入 ${candidate.provider} 信任列表（避免 TUI 卡在信任确认屏，已自动使用 headless 流式模式；${trustGuide}）`,
+            });
+          } else {
+            effectiveOptions.onEvent?.({
+              type: "trust_warning",
+              provider: candidate.provider,
+              reason: `目标目录尚未加入 ${candidate.provider} 信任列表；因显式指定 --hc，将继续拉起原版 TUI 并在弹出确认屏时立即提醒接管（${trustGuide}）`,
+            });
+          }
+        }
+      }
+
+      const emitProviderFallback = (failedRes) => {
+        if (!nextCandidate) return;
+        const reason = failedRes?.error || failedRes?.errorKind || `exit ${failedRes?.exitCode}`;
+        const modelLabel = nextCandidate.model ? ` (${nextCandidate.model})` : "";
+        effectiveOptions.onEvent?.({
+          type: "provider_fallback",
+          fromProvider: candidate.provider,
+          toProvider: nextCandidate.provider,
+          toModel: nextCandidate.model,
+          errorKind: failedRes?.errorKind || null,
+          reason: `异构 ${candidate.provider} 不可用（${reason}），已自动降级为同构${nextCandidate.model ? "同模型" : ""} ${nextCandidate.provider}${modelLabel} 独立只读审查...`,
+        });
+      };
 
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         const remBeforeAttemptMs = overallDeadlineMs - Date.now();
@@ -825,11 +1123,24 @@ export async function runRedTeam(projectRoot, options = {}) {
             model: candidate.model,
             fallbackUsed: candidate.isFallback || idx > 0,
             error: `红队总超时已耗尽（hard_timeout=${hardTimeoutSec}s）`,
+            recoveryHint: buildRecoveryHint({
+              realRoot,
+              mode,
+              host,
+              provider: candidate.provider,
+              model: candidate.model,
+              exitCode: 124,
+              errorKind: null,
+              sessionId: attemptResumeId,
+              terminalName: null,
+              fallbackUsed: candidate.isFallback || idx > 0,
+              env,
+            }),
             durationMs: Date.now() - startedMs,
           });
         }
 
-        if (useHc) {
+        if (candidateUseHc) {
           const hcRes = await runRedTeamViaHc({
             realRoot,
             startedMs,
@@ -838,30 +1149,49 @@ export async function runRedTeam(projectRoot, options = {}) {
             host,
             candidate: { ...candidate, isFallback: candidate.isFallback || idx > 0 },
             prompt: attemptPrompt,
-            options: { ...effectiveOptions, resumeSessionId: attemptResumeId },
+            options: {
+              ...effectiveOptions,
+              resumeSessionId: attemptResumeId,
+              keepAliveOnBlocker: Boolean(effectiveOptions.keepAliveOnBlocker && isExplicitHc),
+            },
             stallTimeoutSec,
             env,
             platform,
             hcBin: hcProbe.bin,
           });
           if (hcRes) {
-            if (hcRes.exitCode !== 0 && hcRes.errorKind === "rate_limit" && attempt < 2) {
-              const sleepMs = Math.min(retryDelayMs, Math.max(0, overallDeadlineMs - Date.now()));
-              if (sleepMs > 0) await new Promise((r) => setTimeout(r, sleepMs));
-              continue;
+            // `transport=auto` 下若 TUI 仍意外遇到交互确认屏（如 Hooks need review / 目录信任屏）：
+            // 3~5s 极速检测后立刻清屏并无缝切同 Provider 的 headless 轨道自愈续跑，不干等也不丢异构审查。
+            if (hcRes.exitCode !== 0 && INTERACTIVE_BLOCKER_KINDS.has(hcRes.errorKind) && !isExplicitHc) {
+              candidateUseHc = false;
+              const guide = formatTrustGuidance(candidate.provider, realRoot);
+              effectiveOptions.onEvent?.({
+                type: "transport_fallback",
+                from: "hc",
+                to: "headless",
+                reason: `${hcRes.error.split(" | ")[0]}，已自动切换同 Provider headless 模式自愈续跑（${guide}）`,
+              });
+            } else {
+              if (hcRes.exitCode !== 0 && TRANSIENT_RETRY_ERROR_KINDS.has(hcRes.errorKind) && attempt < 2) {
+                const sleepMs = Math.min(retryDelayMs, Math.max(0, overallDeadlineMs - Date.now()));
+                if (sleepMs > 0) await new Promise((r) => setTimeout(r, sleepMs));
+                continue;
+              }
+              if (shouldAutoFallbackToNextCandidate(hcRes, hasNextFallback)) {
+                emitProviderFallback(hcRes);
+                break;
+              }
+              return hcRes;
             }
-            if (hcRes.exitCode !== 0 && (hcRes.errorKind === "rate_limit" || hcRes.errorKind === "auth_failed") && hasNextFallback) {
-              break;
-            }
-            return hcRes;
+          } else {
+            candidateUseHc = false;
+            effectiveOptions.onEvent?.({
+              type: "transport_fallback",
+              from: "hc",
+              to: "headless",
+              reason: "hc 后台终端不适用或拉起未成功，自动降级为 headless 流式模式（stdin）",
+            });
           }
-          useHc = false;
-          effectiveOptions.onEvent?.({
-            type: "transport_fallback",
-            from: "hc",
-            to: "headless",
-            reason: "hc 后台终端不适用或拉起未成功，自动降级为 headless 流式模式（stdin）",
-          });
         }
 
         effectiveOptions.onEvent?.({
@@ -893,12 +1223,24 @@ export async function runRedTeam(projectRoot, options = {}) {
         });
 
         if (res.exitCode !== 0) {
-          if (res.errorKind === "rate_limit" && attempt < 2) {
+          // 非只读漂移的超时/中途中断若已有 sessionId，同步留存 last session，方便主 Agent 秒级 `--resume` 收口。
+          if (res.sessionId && res.exitCode !== 13) {
+            saveLastRedTeamSession(realRoot, {
+              provider: candidate.provider,
+              model: candidate.model,
+              sessionId: res.sessionId,
+              mode,
+              verdict: null,
+              terminalName: null,
+            });
+          }
+          if (TRANSIENT_RETRY_ERROR_KINDS.has(res.errorKind) && attempt < 2) {
             const sleepMs = Math.min(retryDelayMs, Math.max(0, overallDeadlineMs - Date.now()));
             if (sleepMs > 0) await new Promise((r) => setTimeout(r, sleepMs));
             continue;
           }
-          if ((res.errorKind === "rate_limit" || res.errorKind === "auth_failed") && hasNextFallback) {
+          if (shouldAutoFallbackToNextCandidate(res, hasNextFallback)) {
+            emitProviderFallback(res);
             break;
           }
           return buildResult({
@@ -911,6 +1253,20 @@ export async function runRedTeam(projectRoot, options = {}) {
             sessionId: res.sessionId,
             output: res.output,
             error: res.error,
+            errorKind: res.errorKind || null,
+            recoveryHint: buildRecoveryHint({
+              realRoot,
+              mode,
+              host,
+              provider: candidate.provider,
+              model: candidate.model,
+              exitCode: res.exitCode,
+              errorKind: res.errorKind || null,
+              sessionId: res.sessionId,
+              terminalName: null,
+              fallbackUsed: candidate.isFallback || idx > 0,
+              env,
+            }),
             currentTool: res.currentTool,
             stderrTail: res.stderrTail,
             durationMs: Date.now() - startedMs,
@@ -1022,6 +1378,19 @@ export async function runRedTeam(projectRoot, options = {}) {
       mode,
       host,
       error: "所有候选红队 Provider 均调用失败",
+      recoveryHint: buildRecoveryHint({
+        realRoot,
+        mode,
+        host,
+        provider: host,
+        model: null,
+        exitCode: 10,
+        errorKind: "auth_failed",
+        sessionId: null,
+        terminalName: null,
+        fallbackUsed: true,
+        env,
+      }),
       durationMs: Date.now() - startedMs,
     });
   } finally {

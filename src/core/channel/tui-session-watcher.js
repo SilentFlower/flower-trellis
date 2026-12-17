@@ -490,8 +490,8 @@ export function parseClaudeSessionDelta(filePath, fromLine = 0, marker = "") {
  * 为什么用 `checkTerminalAlive` 回调取代旧版 `.tui-status-*.json`：
  * 状态权威唯一归属 `herdr-core` (`hc get`)，彻底消除本地状态文件读写与同步清理之间的竞态。
  *
- * @param {{provider:"codex"|"claude",realRoot:string,startedMs:number,marker:string,sessionId?:string|null,sessionFile?:string|null,baselineLines?:number,stallTimeoutMs?:number,hardTimeoutMs?:number,pollMs?:number,softEndTurnQuietMs?:number,env?:NodeJS.ProcessEnv,onEvent?:(ev:object)=>void,checkTerminalAlive?:()=>{alive:boolean,exitCode?:number|null,error?:string|null}|null,onForceCleanup?:()=>void}} options 监听选项
- * @returns {Promise<{exitCode:number,sessionId:string|null,sessionObserved:boolean,output:string,error:string|null,errorKind:string|null,currentTool:string|null}>} 本轮执行结果
+ * @param {{provider:"codex"|"claude",realRoot:string,startedMs:number,marker:string,sessionId?:string|null,sessionFile?:string|null,baselineLines?:number,stallTimeoutMs?:number,hardTimeoutMs?:number,pollMs?:number,softEndTurnQuietMs?:number,env?:NodeJS.ProcessEnv,onEvent?:(ev:object)=>void,checkTerminalAlive?:()=>{alive:boolean,exitCode?:number|null,error?:string|null}|null,checkScreenBlocker?:()=>{kind:string,message:string,interactivePrompt?:boolean,screenTail?:string}|null,waitOnInteractiveBlocker?:boolean,screenCheckInitialDelayMs?:number,screenCheckIntervalMs?:number,screenCheckConfirmCount?:number,onForceCleanup?:()=>void}} options 监听选项
+ * @returns {Promise<{exitCode:number,sessionId:string|null,sessionObserved:boolean,output:string,error:string|null,errorKind:string|null,interactivePrompt?:boolean,screenTail?:string,currentTool:string|null}>} 本轮执行结果
  */
 export async function waitForTuiTurnCompletion(options) {
   const {
@@ -506,6 +506,11 @@ export async function waitForTuiTurnCompletion(options) {
     env = process.env,
     onEvent,
     checkTerminalAlive = null,
+    checkScreenBlocker = null,
+    waitOnInteractiveBlocker = false,
+    screenCheckInitialDelayMs = 3000,
+    screenCheckIntervalMs = 2000,
+    screenCheckConfirmCount = 2,
     onForceCleanup = null,
   } = options;
 
@@ -513,13 +518,19 @@ export async function waitForTuiTurnCompletion(options) {
   let targetFile = options.sessionFile || null;
   const baselineLines = options.baselineLines ?? 0;
   let knownSessionId = options.sessionId || null;
+  let reportedSessionId = null;
   let sessionObserved = false;
   let reportedToolCount = 0;
+  let reportedCommentary = "";
   let currentTool = null;
   let softEndTurnSinceMs = null;
   let lastTotalLines = baselineLines;
   let lastMtimeMs = 0;
   let lastActivityMs = startedMs;
+  let lastScreenCheckMs = 0;
+  let consecutiveBlockerKind = null;
+  let consecutiveBlockerHits = 0;
+  let waitingBlockerKind = null;
 
   if (!targetFile && provider === "claude" && knownSessionId) {
     targetFile = getClaudeSessionFilePath(realRoot, knownSessionId, env);
@@ -560,11 +571,22 @@ export async function waitForTuiTurnCompletion(options) {
         : findMatchingNewCodexRollout(realRoot, startedMs, marker, env);
     }
     if (!targetFile || !fs.existsSync(targetFile)) return null;
+    if (waitingBlockerKind) {
+      waitingBlockerKind = null;
+      lastActivityMs = Date.now();
+      onEvent?.({ type: "intervention_resolved", reason: "检测到会话落盘，红队已恢复自动审查" });
+    }
     sessionObserved = true;
 
     if (provider === "codex") {
       const state = parseCodexRolloutDelta(targetFile, baselineLines, marker);
-      if (state.sessionId) knownSessionId = state.sessionId;
+      if (state.sessionId) {
+        knownSessionId = state.sessionId;
+        if (reportedSessionId !== knownSessionId) {
+          reportedSessionId = knownSessionId;
+          onEvent?.({ type: "session_observed", sessionId: knownSessionId });
+        }
+      }
       touchActivityIfProgressed(targetFile, state.totalLines);
       lastTotalLines = Math.max(lastTotalLines, state.totalLines);
       while (reportedToolCount < state.tools.length) {
@@ -572,9 +594,16 @@ export async function waitForTuiTurnCompletion(options) {
         currentTool = t.tool;
         onEvent?.({ type: "tool_use", tool: t.tool, detail: t.detail });
       }
+      if (!state.done && state.text && state.text !== reportedCommentary) {
+        reportedCommentary = state.text;
+        onEvent?.({ type: "commentary", text: state.text });
+      }
       if (state.done) {
         if (state.aborted || state.errorKind) {
-          const code = state.errorKind === "auth_failed" ? 10 : 11;
+          const unavailable = state.errorKind === "auth_failed"
+            || state.errorKind === "model_unavailable"
+            || state.errorKind === "quota_exceeded";
+          const code = unavailable ? 10 : 11;
           return {
             exitCode: code,
             sessionId: knownSessionId,
@@ -599,17 +628,30 @@ export async function waitForTuiTurnCompletion(options) {
     }
 
     const state = parseClaudeSessionDelta(targetFile, baselineLines, marker);
-    if (state.sessionId) knownSessionId = state.sessionId;
+    if (state.sessionId) {
+      knownSessionId = state.sessionId;
+      if (reportedSessionId !== knownSessionId) {
+        reportedSessionId = knownSessionId;
+        onEvent?.({ type: "session_observed", sessionId: knownSessionId });
+      }
+    }
     touchActivityIfProgressed(targetFile, state.totalLines);
     while (reportedToolCount < state.tools.length) {
       const t = state.tools[reportedToolCount++];
       currentTool = t.tool;
       onEvent?.({ type: "tool_use", tool: t.tool, detail: t.detail });
     }
+    if (!state.done && state.text && state.text !== reportedCommentary) {
+      reportedCommentary = state.text;
+      onEvent?.({ type: "commentary", text: state.text });
+    }
     const hasApiFailure = Boolean(state.errorKind || (state.error && !state.text));
+    const isProviderUnavailable = state.errorKind === "auth_failed"
+      || state.errorKind === "model_unavailable"
+      || state.errorKind === "quota_exceeded";
     if (state.done || (acceptSoftEndTurn && (hasApiFailure || (state.softEndTurn && state.text)))) {
       if (hasApiFailure) {
-        const code = state.errorKind === "auth_failed" ? 10 : 11;
+        const code = isProviderUnavailable ? 10 : 11;
         return {
           exitCode: code,
           sessionId: knownSessionId,
@@ -637,7 +679,7 @@ export async function waitForTuiTurnCompletion(options) {
       } else if ((Date.now() - softEndTurnSinceMs) >= softEndTurnQuietMs) {
         if (hasApiFailure) {
           return {
-            exitCode: state.errorKind === "auth_failed" ? 10 : 11,
+            exitCode: isProviderUnavailable ? 10 : 11,
             sessionId: knownSessionId,
             sessionObserved,
             output: state.text,
@@ -688,7 +730,72 @@ export async function waitForTuiTurnCompletion(options) {
         }
       }
 
-      if (stallTimeoutMs > 0 && (Date.now() - lastActivityMs) >= stallTimeoutMs) {
+      // 尚未落盘会话（启动期）或持续无进展超过 15s 时低频巡检 TUI 屏幕，
+      // 3~5 秒内极速识别目录信任屏 / Hooks 审查屏 / 登录与模型报错，彻底告别 120s 死等。
+      if (typeof checkScreenBlocker === "function") {
+        const now = Date.now();
+        const shouldProbe = (!sessionObserved && (now - startedMs) >= screenCheckInitialDelayMs)
+          || (sessionObserved && (now - lastActivityMs) >= 15_000);
+        if (shouldProbe && (now - lastScreenCheckMs) >= screenCheckIntervalMs) {
+          lastScreenCheckMs = now;
+          const blocker = checkScreenBlocker();
+          if (blocker && blocker.kind) {
+            if (blocker.kind === consecutiveBlockerKind) {
+              consecutiveBlockerHits += 1;
+            } else {
+              consecutiveBlockerKind = blocker.kind;
+              consecutiveBlockerHits = 1;
+            }
+            if (consecutiveBlockerHits >= Math.max(1, screenCheckConfirmCount)) {
+              // 异步显式 --hc 模式下遇到目录信任/Hooks 审查屏：保留原版终端存活并持续守候，
+              // 发射 waiting_intervention 立即唤醒主 Agent/用户，待用户 attach 确认后无缝继续。
+              if (waitOnInteractiveBlocker && blocker.interactivePrompt) {
+                if (waitingBlockerKind !== blocker.kind) {
+                  waitingBlockerKind = blocker.kind;
+                  onEvent?.({
+                    type: "waiting_intervention",
+                    kind: blocker.kind,
+                    message: blocker.message,
+                    screenTail: blocker.screenTail || "",
+                  });
+                }
+                lastActivityMs = Date.now();
+              } else {
+                const unavailable = blocker.kind === "auth_failed"
+                  || blocker.kind === "model_unavailable"
+                  || blocker.kind === "quota_exceeded";
+                onEvent?.({
+                  type: "screen_blocker",
+                  kind: blocker.kind,
+                  message: blocker.message,
+                  interactivePrompt: Boolean(blocker.interactivePrompt),
+                });
+                return {
+                  exitCode: unavailable ? 10 : 11,
+                  sessionId: knownSessionId,
+                  sessionObserved,
+                  output: "",
+                  error: blocker.message,
+                  errorKind: blocker.kind,
+                  interactivePrompt: Boolean(blocker.interactivePrompt),
+                  screenTail: blocker.screenTail || "",
+                  currentTool,
+                };
+              }
+            }
+          } else {
+            if (waitingBlockerKind) {
+              waitingBlockerKind = null;
+              lastActivityMs = Date.now();
+              onEvent?.({ type: "intervention_resolved", reason: "交互确认屏已解除，红队继续运行" });
+            }
+            consecutiveBlockerKind = null;
+            consecutiveBlockerHits = 0;
+          }
+        }
+      }
+
+      if (!waitingBlockerKind && stallTimeoutMs > 0 && (Date.now() - lastActivityMs) >= stallTimeoutMs) {
         runForceCleanup();
         return {
           exitCode: 125,

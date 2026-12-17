@@ -77,10 +77,15 @@ test("M2a 14 个核心 ft-* Skill 预算、触发词与零 .trellis/scripts/ 渲
   assert.match(ftRedTeam, /2 轮/, "ft-red-team 必须声明最多 2 轮硬停损分诊");
   assert.match(ftRedTeam, /--context/, "ft-red-team 必须指导第 2 轮透传驳回摘要");
   assert.match(ftRedTeam, /P2 \[BLOAT\]/, "ft-red-team 必须包含对冗余膨胀的优先删简分诊");
+  assert.match(ftRedTeam, /ft red-team start/, "ft-red-team 必须指导主 Agent 默认走异步 start 工作流");
+  assert.match(ftRedTeam, /ft red-team wait/, "ft-red-team 必须指导分段 wait 观测与进度播报");
+  assert.match(ftRedTeam, /ft red-team send/, "ft-red-team 必须指导主动 send 双向干预通信");
+  assert.match(ftRedTeam, /ft red-team recover/, "ft-red-team 必须指导一键 recover 自愈与同构同模型降级");
 
   const redTeamAgent = rendered.files.get(".trellis/agents/red-team.md").toString("utf8");
   assert.match(redTeamAgent, /比例感与反膨胀/, "red-team.md 必须包含反过度防御与反膨胀支柱");
   assert.match(redTeamAgent, /Simplification:/, "red-team.md 必须定义冗余/膨胀发现的 Bloat/Simplification 输出格式");
+  assert.match(redTeamAgent, /收敛与时间预算纪律/, "red-team.md 必须包含收敛与时间预算纪律防过度深挖超时");
 
   // 防回归：内置 Plan Mode 禁令必须同时存在于 workflow.md、agents-block、ft-design 与 ft-prd，防止重构静默丢失；
   // 且 ft-prd 与 ft-design 必须明示各自正负向触发边界（禁止回退到易误导模型的 ft-plan 命名）。
