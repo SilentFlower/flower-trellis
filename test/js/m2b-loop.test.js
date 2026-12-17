@@ -154,9 +154,9 @@ test("M2b DAG 拓扑与 Open Questions 门禁、脏基线隔离（含预暂存�
   assert.equal(n1.task.id, taskA.id);
   assert.equal(n1.resumed, false);
 
-  // 6. 上下文压缩续跑：SessionStart Hook 输出 Active loop 提示，再次 next 幂等返回 A（resumed: true）
+  // 6. 上下文压缩续跑：SessionStart Hook 输出活跃任务循环提示，再次 next 幂等返回 A（resumed: true）
   const hookOut = runSessionStartHook({ target: repo });
-  assert.match(hookOut.hookSpecificOutput.additionalContext, new RegExp(`Active loop: 0/4 completed; active=${taskA.id}`));
+  assert.match(hookOut.hookSpecificOutput.additionalContext, new RegExp(`活跃任务循环：已完成 0/4；当前=${taskA.id}`));
   const n1Resume = nextLoopTask(repo);
   assert.equal(n1Resume.resumed, true);
   assert.equal(n1Resume.task.id, taskA.id);

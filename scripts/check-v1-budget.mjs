@@ -25,7 +25,7 @@ const EXPECTED_SKILLS = [
   "ft-full-chain",
   "ft-loop",
   "ft-mem",
-  "ft-plan",
+  "ft-prd",
   "ft-push",
   "ft-red-team",
   "ft-spec",

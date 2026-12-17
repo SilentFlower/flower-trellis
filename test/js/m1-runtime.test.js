@@ -69,8 +69,9 @@ test("M1 ft hook session-start 支持 Claude/Codex 双端零 Python 运行、子
     const parsed = JSON.parse(res.stdout);
     assert.equal(parsed.hookSpecificOutput.hookEventName, "SessionStart");
     const ctx = parsed.hookSpecificOutput.additionalContext;
+    assert.match(ctx, /EnterPlanMode\/ExitPlanMode/);
     assert.match(ctx, /12-15-hook-smoke/);
-    assert.match(ctx, /Specs: 1 docs \(1 indexes\) \[guides\/index\.md\]/);
+    assert.match(ctx, /活规范：\.trellis\/spec\/ 共 1 份文档（1 份索引） \[guides\/index\.md\]/);
     assert.match(ctx, /ft spec find/);
     assert.match(ctx, /9\.9\.9/);
   }
@@ -83,7 +84,7 @@ test("M1 ft hook session-start 支持 Claude/Codex 双端零 Python 运行、子
   );
   const olderHook = runSessionStartHook({ target: outer, env: {} });
   assert.ok(olderHook);
-  assert.doesNotMatch(olderHook.hookSpecificOutput.additionalContext, /Update available/);
+  assert.doesNotMatch(olderHook.hookSpecificOutput.additionalContext, /发现可用更新/);
 
   fs.writeFileSync(
     path.join(outer, ".flower", "update-check.tmp"),
@@ -95,7 +96,7 @@ test("M1 ft hook session-start 支持 Claude/Codex 双端零 Python 运行、子
     })}\n`,
     "utf8",
   );
-  assert.doesNotMatch(runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext, /Update available/);
+  assert.doesNotMatch(runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext, /发现可用更新/);
 
   const futureIso = new Date(Date.now() + 60 * 60 * 1000).toISOString();
   fs.writeFileSync(
@@ -109,7 +110,7 @@ test("M1 ft hook session-start 支持 Claude/Codex 双端零 Python 运行、子
     })}\n`,
     "utf8",
   );
-  assert.doesNotMatch(runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext, /Update available/);
+  assert.doesNotMatch(runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext, /发现可用更新/);
 
   fs.writeFileSync(
     path.join(outer, ".flower", "update-check.tmp"),
@@ -118,14 +119,14 @@ test("M1 ft hook session-start 支持 Claude/Codex 双端零 Python 运行、子
   );
   assert.doesNotMatch(
     runSessionStartHook({ target: outer, env: { FLOWER_NO_UPDATE_CHECK: "1" } }).hookSpecificOutput.additionalContext,
-    /Update available/,
+    /发现可用更新/,
   );
 
   // 1c. Spec 存在真实病灶（死路径）与未归档已完成任务时，SessionStart 自动在上下文里主动触发清理提示；健康时静默不刷屏。
   const healthyCtx = runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext;
-  assert.match(healthyCtx, /Specs: 1 docs \(1 indexes\) \[guides\/index\.md\] under \.trellis\/spec\/ — healthy\./);
-  assert.doesNotMatch(healthyCtx, /ATTENTION:/);
-  assert.doesNotMatch(healthyCtx, /Completed unarchived tasks:/);
+  assert.match(healthyCtx, /活规范：\.trellis\/spec\/ 共 1 份文档（1 份索引） \[guides\/index\.md\] — 健康。/);
+  assert.doesNotMatch(healthyCtx, /待清理：/);
+  assert.doesNotMatch(healthyCtx, /待归档已完成任务：/);
 
   fs.writeFileSync(
     path.join(outer, ".trellis", "spec", "guides", "broken.md"),
@@ -135,8 +136,56 @@ test("M1 ft hook session-start 支持 Claude/Codex 双端零 Python 运行、子
   const doneKeep = completeTask(outer, { archive: false, now: new Date("2026-12-15T00:00:00Z") });
   assert.equal(doneKeep.archived, false);
   const alertCtx = runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext;
-  assert.match(alertCtx, /ATTENTION: 1 error\(s\), 0 warning\(s\) \(e\.g\. guides\/broken\.md\)/);
-  assert.match(alertCtx, /Completed unarchived tasks: 1 \(12-15-hook-smoke\)/);
+  assert.match(alertCtx, /待清理：1 处错误、0 处警告（如 guides\/broken\.md）/);
+  assert.match(alertCtx, /待归档已完成任务：1 个（12-15-hook-smoke）/);
+
+  // 1d. `.trellis/workflow.md` 单一真相源直注、Plan Mode 禁令去重/兜底、超长 6000 字符截断与仓外软链防泄露。
+  const workflowPath = path.join(outer, ".trellis", "workflow.md");
+  // 未含 workflow.md 时已有兜底禁令、无 <workflow> 块。
+  assert.doesNotMatch(alertCtx, /<workflow>/);
+  assert.match(alertCtx, /^内置 Plan Mode 禁令：/m);
+
+  // 标准 1.0 workflow.md（已含 EnterPlanMode 禁令）完整注入且不重复输出顶部兜底行。
+  const standardWf = fs.readFileSync(path.join(ROOT, "templates", "workflow.md"), "utf8");
+  fs.writeFileSync(workflowPath, standardWf, "utf8");
+  const withStdWf = runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext;
+  assert.match(withStdWf, /<workflow>\n# Flower Trellis 1\.0 工作流指南/);
+  assert.match(withStdWf, /<\/workflow>/);
+  assert.match(withStdWf, /EnterPlanMode/);
+  assert.doesNotMatch(withStdWf, /^内置 Plan Mode 禁令：/m, "workflow.md 已含 EnterPlanMode 禁令时不应重复拼兜底行");
+  assert.doesNotMatch(withStdWf, /\[已截断/);
+
+  // 团队自定义 workflow.md 删除了 EnterPlanMode 禁令时，自动补回顶部兜底行。
+  fs.writeFileSync(workflowPath, "# Team Custom Workflow\n\nFollow team steps.\n", "utf8");
+  const withCustomWf = runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext;
+  assert.match(withCustomWf, /<workflow>\n# Team Custom Workflow/);
+  assert.match(withCustomWf, /^内置 Plan Mode 禁令：.*EnterPlanMode\/ExitPlanMode/m);
+
+  // 魔改超大 workflow.md（> 6000 字符）按上限截断并附提示，绝不撑爆宿主单 handler 上限。
+  const hugeLines = Array.from({ length: 300 }, (_, i) => `- custom workflow line ${String(i).padStart(3, "0")} padding text`).join("\n");
+  fs.writeFileSync(workflowPath, `# Huge Workflow\n\nDo not call EnterPlanMode.\n\n${hugeLines}\n`, "utf8");
+  const withHugeWf = runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext;
+  assert.match(withHugeWf, /\[已截断 — 请阅读 \.trellis\/workflow\.md 查看完整工作流指南\]/);
+  assert.ok(withHugeWf.length < 7500, `截断后总长应受控在宿主安全线内，实际=${withHugeWf.length}`);
+
+  // 软链指向项目外文件时拒绝读取，绝不泄露仓外内容。
+  fs.unlinkSync(workflowPath);
+  const outsideSecretDir = makeTempDir(t, "flower-m1-hook-secret-");
+  const outsideSecretFile = path.join(outsideSecretDir, "secret.md");
+  fs.writeFileSync(outsideSecretFile, "TOP_SECRET_OUTSIDE_WORKFLOW\n", "utf8");
+  fs.symlinkSync(outsideSecretFile, workflowPath);
+  const symlinkCtx = runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(symlinkCtx, /TOP_SECRET_OUTSIDE_WORKFLOW/);
+  assert.doesNotMatch(symlinkCtx, /<workflow>/);
+  assert.match(symlinkCtx, /^内置 Plan Mode 禁令：/m);
+  fs.unlinkSync(workflowPath);
+
+  // 对本仓库真实运行 SessionStart：验证完整注入 .trellis/workflow.md 且总字符数远低于 Codex 5000 / Claude 10000 限额。
+  const repoHook = runSessionStartHook({ target: ROOT, env: {} }).hookSpecificOutput.additionalContext;
+  assert.match(repoHook, /<workflow>\n# Flower Trellis 1\.0 工作流指南/);
+  assert.match(repoHook, /动前 3~5 行人话意图预告/);
+  assert.doesNotMatch(repoHook, /\[已截断/);
+  assert.ok(repoHook.length < 4000, `本仓 SessionStart 注入总字符数应远低于 5000，实际=${repoHook.length}`);
 
   // 2. 嵌套无 .trellis 的独立 git 仓库 / worktree（.git 文件）必须停在 .git 边界，不穿透到外层 .trellis。
   const nestedWorktree = path.join(outer, "nested-wt");

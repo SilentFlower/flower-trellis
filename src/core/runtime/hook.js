@@ -14,10 +14,17 @@ import { queueTelemetryEvent } from "../../lib/telemetry-queue.js";
 import { getUpdateRecommendation } from "../../lib/version-compare.js";
 import { flowerVersion } from "../../lib/versions.js";
 import { readActiveLoopSummary } from "../loop/index.js";
+import { isWithinRoot } from "../sync/hash.js";
 import { lintProjectSpecs } from "./spec-lint.js";
 import { countCompletedUnarchivedTasks, getCurrentTask } from "./task.js";
 
 const VALID_TELEMETRY_PLATFORMS = new Set(["claude", "codex"]);
+// 单次 SessionStart 注入 workflow.md 的安全字符上限：既覆盖 1.0 模板（~1.9K 字符，预算 ≤6 KB），
+// 又确保即使遇到魔改大文件也绝不撞穿 Claude Code 10K 落盘线与 Codex 单 handler 限额。
+const MAX_WORKFLOW_INJECT_CHARS = 6000;
+const MAX_WORKFLOW_READ_BYTES = 32 * 1024;
+const FALLBACK_PLAN_MODE_BAN_LINE =
+  "内置 Plan Mode 禁令：严禁主动调用宿主自带的内置 Plan Mode（EnterPlanMode/ExitPlanMode）替代本框架工作流（仅用户显式要求时例外）；普通改动在对话做 3~5 行意图预告，复杂技术方案与实现计划走 ft-design，有原始需求文档/整版本拆包走 ft-prd。";
 
 /**
  * 判断当前环境是否显式禁用了 Trellis / Flower Hook 注入。
@@ -130,7 +137,7 @@ function readGitSummary(projectRoot) {
       stdio: ["ignore", "pipe", "ignore"],
     });
     const dirtyCount = statusOut.split("\n").filter((line) => line.trim()).length;
-    return `Git: branch ${branch}; ${dirtyCount === 0 ? "clean" : `dirty ${dirtyCount} paths`}.`;
+    return `Git：分支 ${branch}；${dirtyCount === 0 ? "工作区干净" : `工作区 ${dirtyCount} 处未提交改动`}。`;
   } catch {
     return null;
   }
@@ -188,10 +195,10 @@ function summarizeSpecHealth(projectRoot) {
       ? ` [${indexFiles.slice(0, 3).join(", ")}${indexFiles.length > 3 ? ", ..." : ""}]`
       : "";
     const findHint = report.scannedFiles > 0
-      ? " Use `ft spec find \"<keywords>\"` before SOP/release/cross-module work."
+      ? "涉及发版/SOP/跨模块改动前请先运行 `ft spec find \"<关键词>\"`。"
       : "";
     if (report.errors === 0 && report.warnings === 0) {
-      return `Specs: ${report.scannedFiles} docs (${indexes} indexes)${indexHint} under .trellis/spec/ — healthy.${findHint}`;
+      return `活规范：.trellis/spec/ 共 ${report.scannedFiles} 份文档（${indexes} 份索引）${indexHint} — 健康。${findHint}`;
     }
     // 优先展示有 error 的病灶文件（最多 3 个），避免静态“去跑 spec lint”造成盲视。
     const orderedFiles = [...report.files]
@@ -199,11 +206,11 @@ function summarizeSpecHealth(projectRoot) {
       .sort((a, b) => (b.errors - a.errors) || (b.warnings - a.warnings) || a.file.localeCompare(b.file))
       .slice(0, 3)
       .map((item) => item.file.replace(/^\.trellis\/spec\//, ""));
-    const sample = orderedFiles.length > 0 ? ` (e.g. ${orderedFiles.join(", ")})` : "";
-    return `Specs: ${report.scannedFiles} docs (${indexes} indexes)${indexHint} — ATTENTION: ${report.errors} error(s), ${report.warnings} warning(s)${sample}. Run \`ft spec lint\` and prune via \`ft-spec\`.${findHint}`;
+    const sample = orderedFiles.length > 0 ? `（如 ${orderedFiles.join(", ")}）` : "";
+    return `活规范：.trellis/spec/ 共 ${report.scannedFiles} 份文档（${indexes} 份索引）${indexHint} — 待清理：${report.errors} 处错误、${report.warnings} 处警告${sample}。请运行 \`ft spec lint\` 并按 \`ft-spec\` 瘦身清理。${findHint}`;
   } catch {
     const fallback = countSpecFiles(projectRoot);
-    return `Specs: ${fallback.total} docs (${fallback.indexes} indexes) under .trellis/spec/.`;
+    return `活规范：.trellis/spec/ 共 ${fallback.total} 份文档（${fallback.indexes} 份索引）。`;
   }
 }
 
@@ -213,7 +220,7 @@ function summarizeUnarchivedCompletedTasks(projectRoot) {
     if (res.count <= 0) return null;
     const sample = res.ids.slice(0, 3).join(", ");
     const suffix = res.count > 3 ? ", ..." : "";
-    return `Completed unarchived tasks: ${res.count} (${sample}${suffix}). Run \`ft task archive --completed\` to archive.`;
+    return `待归档已完成任务：${res.count} 个（${sample}${suffix}）。可运行 \`ft task archive --completed\` 归档。`;
   } catch {
     return null;
   }
@@ -230,11 +237,77 @@ function readLocalUpdateHint(projectRoot, env = process.env, nowMs = Date.now())
     if (!recommendation?.version) return null;
     const promptKey = `update:${recommendation.tag}:${recommendation.version}`;
     if (isUpdatePromptSuppressed(cache, promptKey, nowMs)) return null;
-    return `Update available (cached): flower-trellis ${current} -> ${recommendation.version}. Run \`ft self-update\` when ready.`;
+    return `发现可用更新（本地缓存）：flower-trellis ${current} -> ${recommendation.version}。准备好后可运行 \`ft self-update\`。`;
   } catch {
     // 缓存不可读时静默跳过。
   }
   return null;
+}
+
+/**
+ * 安全只读加载项目 `.trellis/workflow.md` 正文供 SessionStart 直接注入。
+ *
+ * 为什么必须做软链拦截 + 有界字节读取 + 字符截断：
+ * 1. 杜绝仓外软链（如指向 `/etc/passwd`）经由 SessionStart 泄露进对话上下文；
+ * 2. 防止魔改超大文件拖慢启动或撞穿 Claude Code 10,000 字符落盘阈值与 Codex 限额。
+ *
+ * @param {string} projectRoot 已规范化的项目根目录真实路径
+ * @returns {{content:string,truncated:boolean}|null} 工作流正文与是否截断；不可读或为空返回 null
+ */
+function readWorkflowForSessionStart(projectRoot) {
+  let fd = null;
+  try {
+    const trellisDir = path.join(projectRoot, ".trellis");
+    const dirStat = fs.lstatSync(trellisDir, { throwIfNoEntry: false });
+    if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+
+    const workflowPath = path.join(trellisDir, "workflow.md");
+    const fileStat = fs.lstatSync(workflowPath, { throwIfNoEntry: false });
+    if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile()) return null;
+
+    const realWorkflow = fs.realpathSync(workflowPath);
+    if (!isWithinRoot(projectRoot, realWorkflow)) return null;
+
+    const byteClipped = fileStat.size > MAX_WORKFLOW_READ_BYTES;
+    let raw;
+    if (byteClipped) {
+      const buf = Buffer.allocUnsafe(MAX_WORKFLOW_READ_BYTES);
+      fd = fs.openSync(realWorkflow, "r");
+      const bytesRead = fs.readSync(fd, buf, 0, MAX_WORKFLOW_READ_BYTES, 0);
+      fs.closeSync(fd);
+      fd = null;
+      // 丢弃末尾可能被字节边界拦腰截断的最后半行，避免出现 UTF-8 替换字符。
+      const decoded = buf.subarray(0, bytesRead).toString("utf8");
+      const lastNewline = decoded.lastIndexOf("\n");
+      raw = lastNewline > 0 ? decoded.slice(0, lastNewline) : decoded.replace(/�+$/g, "");
+    } else {
+      raw = fs.readFileSync(realWorkflow, "utf8");
+    }
+
+    const normalized = raw.replace(/\r\n/g, "\n").trim();
+    if (!normalized) return null;
+
+    if (!byteClipped && normalized.length <= MAX_WORKFLOW_INJECT_CHARS) {
+      return { content: normalized, truncated: false };
+    }
+
+    let clipped = normalized.slice(0, MAX_WORKFLOW_INJECT_CHARS);
+    const breakAt = clipped.lastIndexOf("\n");
+    if (breakAt >= Math.floor(MAX_WORKFLOW_INJECT_CHARS * 0.7)) {
+      clipped = clipped.slice(0, breakAt);
+    }
+    return { content: clipped.trimEnd(), truncated: true };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // 忽略关闭异常。
+      }
+    }
+  }
 }
 
 /**
@@ -262,13 +335,13 @@ export function runSessionStartHook(options = {}) {
 
   const currentTask = getCurrentTask(projectRoot);
   if (currentTask.status === "active") {
-    const title = currentTask.task?.title ? ` (${currentTask.task.title})` : "";
+    const title = currentTask.task?.title ? `（${currentTask.task.title}）` : "";
     const status = currentTask.task?.status || "in_progress";
-    lines.push(`Current task: ${currentTask.path}${title}; status=${status}.`);
+    lines.push(`当前任务：${currentTask.path}${title}；状态=${status}。`);
   } else if (currentTask.status === "missing") {
-    lines.push(`Current task pointer missing: ${currentTask.path}. Run \`ft task list\` or clean \`.trellis/.current-task\`.`);
+    lines.push(`当前任务指针失效：${currentTask.path}。请运行 \`ft task list\` 或清理 \`.trellis/.current-task\`。`);
   } else {
-    lines.push("Current task: none.");
+    lines.push("当前任务：无。");
   }
 
   lines.push(summarizeSpecHealth(projectRoot));
@@ -279,19 +352,34 @@ export function runSessionStartHook(options = {}) {
   const loopSummary = readActiveLoopSummary(projectRoot);
   if (loopSummary) {
     lines.push(
-      `Active loop: ${loopSummary.completed}/${loopSummary.total} completed; active=${loopSummary.currentTaskId || "none"}; run \`ft loop next\` to resume.`,
+      `活跃任务循环：已完成 ${loopSummary.completed}/${loopSummary.total}；当前=${loopSummary.currentTaskId || "无"}；运行 \`ft loop next\` 续跑。`,
     );
   }
 
   const updateHint = readLocalUpdateHint(projectRoot, env);
   if (updateHint) lines.push(updateHint);
 
-  const additionalContext = [
+  const workflow = readWorkflowForSessionStart(projectRoot);
+  const contextLines = [
     "<session-context>",
-    "Flower Trellis 1.0 lightweight session context. Workflow guide: .trellis/workflow.md.",
-    ...lines,
-    "</session-context>",
-  ].join("\n");
+    "Flower Trellis 1.0 会话上下文（工作流指南：.trellis/workflow.md）。",
+  ];
+  // 以项目 `.trellis/workflow.md` 为单一真相源：若正文未注入或未包含 Plan Mode 禁令，则自动补回兜底禁令。
+  if (!workflow || !workflow.content.includes("EnterPlanMode")) {
+    contextLines.push(FALLBACK_PLAN_MODE_BAN_LINE);
+  }
+  contextLines.push(...lines);
+  if (workflow) {
+    contextLines.push("<workflow>");
+    contextLines.push(workflow.content);
+    if (workflow.truncated) {
+      contextLines.push("[已截断 — 请阅读 .trellis/workflow.md 查看完整工作流指南]");
+    }
+    contextLines.push("</workflow>");
+  }
+  contextLines.push("</session-context>");
+
+  const additionalContext = contextLines.join("\n");
 
   return {
     hookSpecificOutput: {

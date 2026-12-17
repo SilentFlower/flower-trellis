@@ -648,3 +648,45 @@ test("M1 真实 BUG 回归：旧版禁止 init/uninstall/启停、停用态阻�
   assert.equal(fs.existsSync(path.join(v1Dir, ".claude/skills/ft-push/SKILL.md")), false);
   assert.match(fs.readFileSync(path.join(v1Dir, ".claude/skills/ft-spec/SKILL.md"), "utf8"), /User Edited Skill/);
 });
+
+test("M1 1.0→1.x 模板改名退场：未修改旧 Skill 自动删净空目录、魔改保护与 --force 归档、单平台互不误伤", (t) => {
+  const target = makeTempDir(t, "flower-m1-v1-retire-");
+  const tplV1 = makeTemplatesFixture(t);
+  fs.mkdirSync(path.join(tplV1, "skills", "ft-old"), { recursive: true });
+  fs.writeFileSync(path.join(tplV1, "skills", "ft-old", "SKILL.md"), "# Old Skill v1\n", "utf8");
+
+  initProject(target, { templatesRoot: tplV1, platforms: ["claude", "codex"] });
+  assert.ok(fs.existsSync(path.join(target, ".claude/skills/ft-old/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(target, ".agents/skills/ft-old/SKILL.md")));
+
+  // 准备新版模板：ft-old 更名为 ft-new。
+  const tplV2 = makeTemplatesFixture(t);
+  fs.mkdirSync(path.join(tplV2, "skills", "ft-new"), { recursive: true });
+  fs.writeFileSync(path.join(tplV2, "skills", "ft-new", "SKILL.md"), "# New Skill v2\n", "utf8");
+
+  // 1. 单平台（仅 claude）升级：只清 .claude/skills/ft-old，绝不触碰 .agents/skills/ft-old。
+  const claudeOnly = updateProject(target, { templatesRoot: tplV2, platforms: ["claude"] });
+  assert.ok(claudeOnly.deleted.includes(".claude/skills/ft-old/SKILL.md"));
+  assert.equal(fs.existsSync(path.join(target, ".claude/skills/ft-old")), false, "旧空目录必须一并清理");
+  assert.ok(fs.existsSync(path.join(target, ".claude/skills/ft-new/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(target, ".agents/skills/ft-old/SKILL.md")), "单平台升级绝不能误删另一平台文件");
+
+  // 2. 用户改过 .agents/skills/ft-old/SKILL.md：无 --force 保留，有 --force 归档至 .legacy-preserved/ 再移除。
+  const userEdited = "# Old Skill v1\n\nTeam customization.\n";
+  fs.writeFileSync(path.join(target, ".agents/skills/ft-old/SKILL.md"), userEdited, "utf8");
+
+  const keepRes = updateProject(target, { templatesRoot: tplV2, platforms: ["claude", "codex"] });
+  assert.ok(keepRes.preservedOrArchived.kept.includes(".agents/skills/ft-old/SKILL.md"));
+  assert.equal(fs.readFileSync(path.join(target, ".agents/skills/ft-old/SKILL.md"), "utf8"), userEdited);
+
+  const forceRes = updateProject(target, { templatesRoot: tplV2, platforms: ["claude", "codex"], force: true });
+  assert.ok(
+    forceRes.preservedOrArchived.archived.some((item) => item.from === ".agents/skills/ft-old/SKILL.md"),
+    "--force 必须先归档魔改的已退役 Skill",
+  );
+  assert.equal(fs.existsSync(path.join(target, ".agents/skills/ft-old")), false);
+  assert.equal(
+    fs.readFileSync(path.join(target, ".trellis/.legacy-preserved/.agents/skills/ft-old/SKILL.md"), "utf8"),
+    userEdited,
+  );
+});

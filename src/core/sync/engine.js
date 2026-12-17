@@ -921,6 +921,37 @@ export function updateProject(projectRoot, options = {}) {
     }
   }
 
+  // 1.0 → 1.x 常规升级中，若上一版模板受管文件在新版已更名或移除（例如 Skill 改名），
+  // 仅针对当前启用平台作用域按三方哈希安全退场，避免残留僵尸模板，同时绝不误删另一平台或用户魔改文件。
+  if (!migration.isLegacy) {
+    for (const [rel, expectedHex] of Object.entries(existingHashes)) {
+      if (rendered.files.has(rel) || rel === ".trellis/config.yaml") continue;
+      if (isSacredUserPath(rel) || isProtectedByExternalPlugin(rel, externalProtection)) continue;
+      if (
+        (rel.startsWith(".claude/") && !rendered.platforms.includes("claude"))
+        || (rel.startsWith(".agents/") && !rendered.platforms.includes("codex"))
+      ) {
+        nextHashes[rel] = expectedHex;
+        continue;
+      }
+
+      const abs = resolveSafeProjectPath(realRoot, rel, { expectKind: "file" });
+      if (!fs.existsSync(abs)) continue;
+
+      const currentBuf = fs.readFileSync(abs);
+      const currentHash = hashFileBuffer(currentBuf);
+      if (currentHash.hex === expectedHex) {
+        deletes.push(rel);
+      } else if (force) {
+        const archiveTo = resolveArchiveDestination(realRoot, rel, currentBuf, reservedArchivePaths);
+        archives.push({ from: rel, to: archiveTo, content: currentBuf, removeSource: true });
+      } else {
+        kept.push(rel);
+        nextHashes[rel] = expectedHex;
+      }
+    }
+  }
+
   // 捕获 .trellis/config.yaml 用户保留配置段（1.0 白名单）。
   const configSnapshot = captureConfigPreserveSnapshot(realRoot, { keys: V1_PRESERVED_TOP_LEVEL_KEYS });
   const configAbs = resolveSafeProjectPath(realRoot, ".trellis/config.yaml", { expectKind: "file" });

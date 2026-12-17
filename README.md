@@ -18,7 +18,7 @@
 - **三尺度按需分层 + 动前 3~5 行轻护栏**：
   - **尺度一 · 日常改动**：改法唯一直接改；多方案或范围未对齐时，动代码前发 3~5 行人话意图预告，零文件仪式、无倒计时。
   - **尺度二 · 单任务双红队门禁**：高风险改动（状态机/防重、迁移/索引、生产代码 >150 行、跨层协议）走写前设计红队（`ft-design` + `ft red-team --mode design`）与写后只读红队（`ft red-team --mode diff` + 跨层实测）。
-  - **尺度三 · 整版本规划与自动循环**：`ft-plan` 逐字保真拆包 → `ft loop` 显式 DAG 队列推进 + 脏基线隔离 + 精确本地 `commit-only`。
+  - **尺度三 · 整版本需求拆包与自动循环**：有原始需求文档时用 `ft-prd` 逐字保真拆包 → `ft loop` 显式 DAG 队列推进 + 脏基线隔离 + 精确本地 `commit-only`。
 - **物理只读跨端技术红队（`ft red-team`）与持久终端通道（`ft channel`）**：
   - 默认自动安装跨平台单二进制 `herdr-core (hc)`（Apache-2.0，支持 Linux / macOS / Windows ConPTY），后台零弹窗运行原版只读 Claude / Codex TUI，运行中随时 `ft channel attach --last` 实时围观（`Ctrl+\` 退围观绝不杀后台）；
   - 未安装 `hc`、离线环境或传 `--headless` 时自动平滑降级为零依赖流式管道（`claude -p --output-format stream-json` / `codex exec --json` + `stdin`）；
@@ -117,8 +117,8 @@ ft channel doctor
 | 分组 | Skill | 职责 |
 | --- | --- | --- |
 | **规范** | `ft-spec` | 读取、初始化、覆盖精炼与 `prune` 瘦身 `.trellis/spec/`（配合 `ft spec lint`） |
-| **需求规划** | `ft-plan` | 需求拆包、逐字保真提取 PRD 与双向原文核对修正 |
-| **技术设计** | `ft-design` | 高风险单任务最简方案对比与写前砍复杂度 |
+| **需求拆包与 PRD** | `ft-prd` | 面向原始需求文档的整版本拆包、逐字保真提取 PRD 与双向原文核对修正 |
+| **技术设计** | `ft-design` | 复杂/高风险单任务的技术方案与实现计划（最简对比 + 写前砍复杂度） |
 | **只读红队** | `ft-red-team` | 直连 `ft red-team`：写前砍过度设计，写后查全路径/跨层/并发/测试真实性/反膨胀 |
 | **多端协作** | `ft-channel` | 直连 `ft channel`：跨窗口持久终端查看与多轮实时通信 |
 | **自动循环** | `ft-loop` | 直连 `ft loop`：显式 DAG 队列推进、脏基线隔离、压缩续跑与本地精确提交 |

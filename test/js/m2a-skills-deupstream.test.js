@@ -61,6 +61,24 @@ test("M2a 14 个核心 ft-* Skill 预算、触发词与零 .trellis/scripts/ 渲
   const redTeamAgent = rendered.files.get(".trellis/agents/red-team.md").toString("utf8");
   assert.match(redTeamAgent, /比例感与反膨胀/, "red-team.md 必须包含反过度防御与反膨胀支柱");
   assert.match(redTeamAgent, /Simplification:/, "red-team.md 必须定义冗余/膨胀发现的 Bloat/Simplification 输出格式");
+
+  // 防回归：内置 Plan Mode 禁令必须同时存在于 workflow.md、agents-block、ft-design 与 ft-prd，防止重构静默丢失；
+  // 且 ft-prd 与 ft-design 必须明示各自正负向触发边界（禁止回退到易误导模型的 ft-plan 命名）。
+  const workflowText = rendered.files.get(".trellis/workflow.md").toString("utf8");
+  const ftDesign = rendered.files.get(".claude/skills/ft-design/SKILL.md").toString("utf8");
+  const ftPrd = rendered.files.get(".claude/skills/ft-prd/SKILL.md").toString("utf8");
+  assert.equal(rendered.files.has(".claude/skills/ft-plan/SKILL.md"), false, "ft-plan 已更名为 ft-prd，不应残留旧名");
+  assert.match(ftDesign, /实现计划/, "ft-design 必须承接单任务实现计划与重构规划触发词");
+  assert.match(ftPrd, /ft-design/, "ft-prd 必须显式标明普通技术方案/重构计划应走 ft-design");
+  for (const [label, text] of [
+    [".trellis/workflow.md", workflowText],
+    ["agents-block.md", rendered.agentsBlock],
+    ["ft-design/SKILL.md", ftDesign],
+    ["ft-prd/SKILL.md", ftPrd],
+  ]) {
+    assert.match(text, /EnterPlanMode/, `${label} 必须声明内置 Plan Mode 禁令（EnterPlanMode）`);
+    assert.match(text, /ExitPlanMode/, `${label} 必须声明内置 Plan Mode 禁令（ExitPlanMode）`);
+  }
 });
 
 test("M2a 6 个 common 垂直工具经主仓内置目录安装、迁移（aliyun-dms-query → aliyun-ops）与 BuiltinSourceProvider 发现", (t) => {

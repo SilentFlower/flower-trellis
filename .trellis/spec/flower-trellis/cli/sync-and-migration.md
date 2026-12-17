@@ -13,7 +13,8 @@ applies_to: [src/core/sync/**, src/lib/update-transaction.js, src/lib/config-pre
 
 - **神圣白名单（绝对零触碰）**：`.trellis/spec/**`、`.trellis/tasks/**`、`.trellis/.developer`、不在冻结基线内的用户自建 Skill/Agent/脚本、以及第三方外部 Plugin 独占目录。
 - **历史 `workspace` 迁移归档**：仅在 `0.5.x` / `0.6.x` → `1.0` 迁移时将旧工作区日记目录原子归档至 `.trellis/.legacy-preserved/`（纳入事务快照支持原子回滚，遇软链安全跳过并告警）；1.0 常规升级与 `ft uninstall` 仍保护用户主动通过 `ft mem note` 创建的新笔记。
-- **可信未修改判定**：`src/core/sync/engine.js` 判定旧托管文件能否自动删除时，**严禁采信旧 `.trellis/.template-hashes.json` 或旧补丁结果哈希**（历史版本可能录入过用户修改后的磁盘文件）；仅允许命中 `src/migration/legacy-baseline-0.6.json` 同路径冻结基线哈希，或未被叠加补丁的 `flower/skill-garden` 整文件投影哈希。
+- **可信未修改判定**：`src/core/sync/engine.js` 判定 `0.5.x` / `0.6.x` 旧托管文件能否自动删除时，**严禁采信旧 `.trellis/.template-hashes.json` 或旧补丁结果哈希**（历史版本可能录入过用户修改后的磁盘文件）；仅允许命中 `src/migration/legacy-baseline-0.6.json` 同路径冻结基线哈希，或未被叠加补丁的 `flower/skill-garden` 整文件投影哈希。
+- **1.0 → 1.x 受管模板退场**：非迁移态常规升级中，当此前 1.0 `.trellis/.template-hashes.json` 记录的模板文件在新版已更名或下线（且属于当前启用平台作用域、不在白名单与外部插件独占目录内）时，哈希未改则自动删除并清掉空目录，用户改过则无 `--force` 原样保留、有 `--force` 先归档至 `.trellis/.legacy-preserved/` 再移除；单平台升级绝不触碰另一平台目录。
 - **`--force` 语义红线**：`0.6.14` 的 `self-update` 会强传 `--force` 给 1.0 的 `ft update`。因此 `--force` 仅表示非交互应用，**凡哈希已修改的用户魔改文件必须先归档至 `.trellis/.legacy-preserved/<原相对路径>`**，绝不可静默覆盖或删除。
 
 ## 宿主配置精准清理与可选插件提示
