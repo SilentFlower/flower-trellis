@@ -109,6 +109,11 @@ test("M2a 14 个核心 ftl-* Skill 预算、触发词与零 .trellis/scripts/ �
   assert.match(ftDesign, /实现计划/, "ftl-design 必须承接单任务实现计划与重构规划触发词");
   assert.match(ftDesign, /现有代码行为只是实现证据/, "ftl-design 必须明确区分现有实现证据与产品约束");
   assert.match(ftDesign, /局部组件成功不等于端到端用户操作成功/, "ftl-design 必须要求覆盖关联入口与恢复/迁移交接");
+  assert.match(ftDesign, /详设落盘、对话只给一屏「开工 Brief」/, "ftl-design 必须要求详设落盘且面向用户只输出一屏开工 Brief");
+  assert.match(ftDesign, /### 开工 Brief：/, "ftl-design 必须提供结构化开工 Brief 对话输出模板");
+  assert.match(ftDesign, /无事不填栏、克制加粗/, "ftl-design 必须约束开工 Brief 省略空栏并克制加粗");
+  assert.match(workflowText, /详设落盘 `design\.md`、对话只给一屏「开工 Brief」拍板/, "workflow.md 尺度二必须与 ftl-design 的开工 Brief 拍板口径一致");
+  assert.match(workflowText, /自然加粗点明对用户的影响，不套表/, "workflow.md 尺度一必须要求对改变用法或拒绝操作的限制自然加粗且不套表");
   assert.match(ftPrd, /ftl-design/, "ftl-prd 必须显式标明普通技术方案/重构计划应走 ftl-design");
   for (const [label, text] of [
     [".trellis/workflow.md", workflowText],
