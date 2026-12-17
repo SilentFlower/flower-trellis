@@ -18,6 +18,7 @@ import {
   getUpdateRecommendation,
   installFlowerVersion,
 } from "../../src/lib/update-check.js";
+import { prereleaseChannel } from "../../src/lib/version-compare.js";
 import { flowerVersion, trellisVersion } from "../../src/lib/versions.js";
 import { writeLegacyManifest } from "./plugin-test-helpers.js";
 
@@ -120,10 +121,13 @@ async function createSnoozedProjectOutOfSyncTarget(t) {
   const target = createTarget(t);
   const oldFlower = "0.0.1";
   const currentFlower = flowerVersion();
-  const channel = currentFlower.includes("-") ? "beta" : "latest";
-  const remoteTags = channel === "beta"
-    ? { latest: "0.0.0", beta: currentFlower }
-    : { latest: currentFlower, beta: null };
+  const preChannel = prereleaseChannel(currentFlower);
+  const channel = preChannel === "next" ? "next" : preChannel ? "beta" : "latest";
+  const remoteTags = channel === "next"
+    ? { latest: "0.0.0", beta: null, next: currentFlower }
+    : channel === "beta"
+      ? { latest: "0.0.0", beta: currentFlower }
+      : { latest: currentFlower, beta: null };
   writeLegacyManifest(target, {
     flowerVersion: oldFlower,
     variant: "0.6",

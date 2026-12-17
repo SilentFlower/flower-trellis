@@ -276,13 +276,13 @@ test("M3 1.0 零插件项目可落盘 lastRemote 缓存且 hook.js 保持轻量�
   const check = await buildSelfCheck(fresh, {
     writeCache: true,
     forceRemote: true,
-    fetchTags: async () => ({ latest: "0.6.14", beta: "1.0.0-beta.9" }),
-    fetchMetadata: async () => ({ tags: { latest: "0.6.14", beta: "1.0.0-beta.9" }, releaseNotesByVersion: {} }),
+    fetchTags: async () => ({ latest: "99.0.0", beta: "1.0.0-beta.9" }),
+    fetchMetadata: async () => ({ tags: { latest: "99.0.0", beta: "1.0.0-beta.9" }, releaseNotesByVersion: {} }),
   });
   assert.equal(check.status, "update_available");
-  assert.equal(check.recommendation?.version, "1.0.0-beta.9");
+  assert.equal(check.recommendation?.version, "99.0.0");
   const cached = readUpdateCheck(fresh);
-  assert.deepEqual(cached.lastRemote, { latest: "0.6.14", beta: "1.0.0-beta.9" });
+  assert.deepEqual(cached.lastRemote, { latest: "99.0.0", beta: "1.0.0-beta.9" });
 });
 
 test("M3 maven_verify.py 忽略 .flower/ 与 .codex/ 变更且测试不生成 __pycache__", (t) => {
