@@ -1,5 +1,5 @@
 /**
- * Flower Trellis 1.0 净室跨会话轻量记忆检索引擎（`ft mem`）。
+ * Flower Trellis 1.0 净室跨会话轻量记忆检索引擎（`ftl mem`）。
  *
  * 设计要点（纯 Node.js、零数据库、零外部依赖）：
  * 1. `search`：扫描 `.trellis/{workspace,tasks,spec}/` 文档，支持 `--scope`、`--since <YYYY-MM-DD>`、

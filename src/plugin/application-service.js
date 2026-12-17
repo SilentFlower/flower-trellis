@@ -317,7 +317,7 @@ export class PluginApplicationService {
 
   /**
    * 按现有 lock-first 身份重放完整 Plugin 图，并可冻结指定节点的 mutation/state。
-   * 当 `refreshBuiltins` 为 true（`ft update` 随包升级场景）时，内置随包 `builtin` 插件允许同步更新到
+   * 当 `refreshBuiltins` 为 true（`ftl update` 随包升级场景）时，内置随包 `builtin` 插件允许同步更新到
    * 当前 CLI 自带版本并按需放宽历史精确版本锁，外部插件继续严格保持 lock-first。
    *
    * @param {{platforms?:string[],dryRun?:boolean,preserveIds?:string[],refreshBuiltins?:boolean,nonInteractive?:boolean,onPreflight?:(result:object)=>void}} [options] 重放选项

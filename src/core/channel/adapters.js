@@ -5,7 +5,7 @@
  * - Headless 模式：
  *   - Codex：`codex exec [--sandbox read-only] -C <cwd> [resume <sessionId>] --json --skip-git-repo-check [--model <m>] -`（prompt 走 stdin）；
  *   - Claude：`claude -p --output-format stream-json --verbose [--tools Read,Glob,Grep,LS --disallowedTools Bash,Edit,Write,NotebookEdit] [--model <m>] [--resume <sid>]`（prompt 走 stdin）；
- * - 交互原版 TUI 模式（供 `hc run --bg` 与 `ft channel open`）：
+ * - 交互原版 TUI 模式（供 `hc run --bg` 与 `ftl channel open`）：
  *   - Codex：`codex [resume] [-s read-only] -C <cwd> [-m <m>] [-- [sid] [prompt]]`；
  *   - Claude：`claude [--tools ... --disallowedTools ...] [--model <m>] [--resume <sid> | --session-id <sid>] [-- <prompt>]`。
  */
@@ -184,7 +184,7 @@ function finalizeInvocation(rawBin, resolvedBin, args, platform = process.platfo
 }
 
 /**
- * 构造原版交互式 TUI 的 Provider 调用命令与参数（供 `hc run --bg`、`ft channel open` 与 `ft red-team -i`）。
+ * 构造原版交互式 TUI 的 Provider 调用命令与参数（供 `hc run --bg`、`ftl channel open` 与 `ftl red-team -i`）。
  *
  * @param {{provider:"codex"|"claude",cwd:string,readOnly?:boolean,model?:string|null,sessionId?:string|null,resumeSessionId?:string|null,prompt?:string,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform}} spec 启动规格
  * @returns {{command:string,args:string[],isBatch:boolean}} 调用规格

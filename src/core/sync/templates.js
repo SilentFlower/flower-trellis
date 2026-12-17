@@ -2,7 +2,7 @@
  * 1.0 单一真相源模板加载与平台渲染器。
  *
  * 为什么禁止向 `.trellis/scripts/` 输出：
- * 1.0 全部 Hook、Task 与 Spec 体检能力由纯 Node.js `ft` CLI 直接提供，
+ * 1.0 全部 Hook、Task 与 Spec 体检能力由纯 Node.js `ftl` CLI 直接提供，
  * 业务项目 `.trellis/scripts/` 必须保持 `0 KB`，彻底消除 Python 环境与跨平台兼容坑。
  */
 import fs from "node:fs";

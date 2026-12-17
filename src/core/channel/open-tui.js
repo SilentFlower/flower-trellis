@@ -1,8 +1,8 @@
 /**
- * 原版交互式 TUI 打开与围观挂接助手（供 `ft channel open`、`ft red-team -i` 与 `ft red-team --open`）。
+ * 原版交互式 TUI 打开与围观挂接助手（供 `ftl channel open`、`ftl red-team -i` 与 `ftl red-team --open`）。
  *
  * 设计原则：
- * 1. 纯观测 `ft channel open --last` 优先实时挂接活跃的 `hc` 红队终端（`Ctrl+\` 退围观绝不杀后台）；
+ * 1. 纯观测 `ftl channel open --last` 优先实时挂接活跃的 `hc` 红队终端（`Ctrl+\` 退围观绝不杀后台）；
  * 2. 无活跃终端或用户显式指定 `--provider`/`--resume`/`--writable`/prompt 时，直接拉起官方
  *    `codex [resume <sid>]` / `claude [--resume <sid>]` 交互进程，零中间 `.tui-launch` 文件；
  * 3. 严禁对 `wt.exe` 执行 `--help` 探测以免在 Windows 下触发弹窗。
@@ -123,7 +123,7 @@ export function openInteractiveAgent(projectRoot, options = {}) {
   if (options.last || (!provider && !resumeSessionId)) {
     const last = loadLastRedTeamSession(realRoot);
     if (!last && !provider) {
-      throw new Error("未找到运行中的红队终端或最近红队记录（请先执行 `ft red-team` 或显式传入 --provider <codex|claude>）");
+      throw new Error("未找到运行中的红队终端或最近红队记录（请先执行 `ftl red-team` 或显式传入 --provider <codex|claude>）");
     }
     if (last) {
       provider = provider || last.provider;

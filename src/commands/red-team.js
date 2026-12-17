@@ -1,5 +1,5 @@
 /**
- * `ft red-team` 一等公民物理只读红队审查命令入口（支持异步可观测通信 `start/status/wait/send/recover/stop` 与同步直跑）。
+ * `ftl red-team` 一等公民物理只读红队审查命令入口（支持异步可观测通信 `start/status/wait/send/recover/stop` 与同步直跑）。
  */
 import fs from "node:fs";
 import { hasHelpFlag } from "../lib/cli-args.js";
@@ -21,15 +21,15 @@ function printRedTeamHelp(output = console) {
   output.log(`flower-trellis red-team — 物理只读跨端技术红队审查（支持异步观测、双向通信与自愈）
 
 异步观测与通信（主 Agent 推荐，告别黑箱干等）:
-  ft red-team start [--mode <design|diff>] [--target <dir>] [选项] [<prompt>]
-  ft red-team status [<jobId|last>] [--target <dir>] [--screen] [--lines <n>] [--json]
-  ft red-team wait [<jobId|last>] [--target <dir>] [--timeout <sec>] [--attention-idle <sec>] [--attention-tools <n>] [--json]
-  ft red-team send [<jobId|last>] "<消息>" [--target <dir>] [--hard-timeout <sec>] [--json]
-  ft red-team recover [<jobId|last>] [--headless | --homogenous] [--model <m>] [--target <dir>] [--json]
-  ft red-team stop [<jobId|last>] [--target <dir>] [--json]
+  ftl red-team start [--mode <design|diff>] [--target <dir>] [选项] [<prompt>]
+  ftl red-team status [<jobId|last>] [--target <dir>] [--screen] [--lines <n>] [--json]
+  ftl red-team wait [<jobId|last>] [--target <dir>] [--timeout <sec>] [--attention-idle <sec>] [--attention-tools <n>] [--json]
+  ftl red-team send [<jobId|last>] "<消息>" [--target <dir>] [--hard-timeout <sec>] [--json]
+  ftl red-team recover [<jobId|last>] [--headless | --homogenous] [--model <m>] [--target <dir>] [--json]
+  ftl red-team stop [<jobId|last>] [--target <dir>] [--json]
 
 同步直跑（兼容既有脚本与单次调用）:
-  ft red-team [--mode <design|diff>] [--target <dir>]
+  ftl red-team [--mode <design|diff>] [--target <dir>]
               [--provider <codex|claude>] [--model <model>] [--host <claude|codex>]
               [--resume <session-id|last>] [--role <file>] [--context <text-or-file>]
               [--file <path>...] [--jsonl <path>...]
@@ -38,7 +38,7 @@ function printRedTeamHelp(output = console) {
               [--allow-revise] [--json] [<prompt>]
 
 说明:
-  • 已信任目录默认在 hc 后台零弹窗运行原版只读 TUI，随时可用 \`ft channel attach --last --observe\` 实时围观；
+  • 已信任目录默认在 hc 后台零弹窗运行原版只读 TUI，随时可用 \`ftl channel attach --last --observe\` 实时围观；
   • 未信任目录在 auto 模式下 0 秒预判切 headless 防卡死并给出信任指引；显式 --hc 时 3~5 秒保活提醒人工确认；
   • 异构红队遇到模型不可用/鉴权失败/限流/额度耗尽时自动降级为同构同模型，或输出精确自愈命令；
   • 异步 wait 默认每 45s 返回进度心跳，遇卡住/阻塞屏/临近硬超时立即提前唤醒主 Agent 介入通信。
@@ -212,7 +212,7 @@ async function handleAsyncSubcommand(sub, rest) {
   if (sub === "start") {
     const opts = parseRedTeamArgs(rest);
     if (opts.interactive) {
-      throw new Error("ft red-team start 仅用于异步后台审查；人工交互请直接运行 ft red-team --interactive");
+      throw new Error("ftl red-team start 仅用于异步后台审查；人工交互请直接运行 ftl red-team --interactive");
     }
     const prompt = readPromptWithStdinFallback(opts.positionals);
     const snap = await startRedTeamJob(opts.target, { ...opts, prompt });
@@ -233,7 +233,7 @@ async function handleAsyncSubcommand(sub, rest) {
       process.exitCode = snap.result?.exitCode ?? (snap.status === "completed" ? 0 : 11);
       return;
     }
-    console.log(`  · 下一步观测: ft red-team wait ${snap.jobId} --timeout 45 --target ${JSON.stringify(snap.projectRoot)}`);
+    console.log(`  · 下一步观测: ftl red-team wait ${snap.jobId} --timeout 45 --target ${JSON.stringify(snap.projectRoot)}`);
     return;
   }
 
@@ -342,7 +342,7 @@ async function handleAsyncSubcommand(sub, rest) {
 }
 
 /**
- * 执行 `ft red-team` 命令。
+ * 执行 `ftl red-team` 命令。
  *
  * @param {string[]} argv 参数列表
  * @returns {Promise<void>}
@@ -386,7 +386,7 @@ export async function redTeam(argv = []) {
             const modelTag = ev.model ? ` (${ev.model})` : "";
             const viewHint = ev.openedWindow
               ? `已在 ${ev.openedWindow} 右侧分屏挂载围观`
-              : `随时执行 ft channel attach ${ev.terminalName} --observe 实时围观（Ctrl+\\ 退围观不杀后台）`;
+              : `随时执行 ftl channel attach ${ev.terminalName} --observe 实时围观（Ctrl+\\ 退围观不杀后台）`;
             console.error(`[red-team] 已在 hc 后台启动原版 ${ev.provider}${modelTag} [read-only] TUI（${ev.terminalName}；${viewHint}）...`);
           } else if (ev.type === "worker_started") {
             console.error(`[red-team] 启动 ${ev.provider}${ev.model ? ` (${ev.model})` : ""} [read-only, headless]...`);

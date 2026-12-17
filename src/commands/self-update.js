@@ -24,7 +24,7 @@ function printSelfUpdateHelp() {
   --project-only  跳过全局包升级，仅修复项目版本差异
   --              把后续冲突策略转发给项目 update
 
-建议先运行 --dry-run；真实更新完成后按输出进入 ft-push。`);
+建议先运行 --dry-run；真实更新完成后按输出进入 ftl-push。`);
 }
 
 /** 判断参数里是否包含指定 flag。 */
@@ -255,6 +255,6 @@ async function executeSelfUpdate(ctx) {
     post_action: "run_trellis_push_confirmation",
     release_notes: check.releaseNotes || null,
     ai_instruction:
-      "必须先加载并遵循 `ft-push`（兼容 `trellis-push`）,不得用自行 Git 检查或手写计划替代;以本次升级变动为默认候选,展示文件列表和 commit message 后等待确认。",
+      "必须先加载并遵循 `ftl-push`（兼容 `trellis-push`）,不得用自行 Git 检查或手写计划替代;以本次升级变动为默认候选,展示文件列表和 commit message 后等待确认。",
   });
 }

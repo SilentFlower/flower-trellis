@@ -1,5 +1,5 @@
 /**
- * `ft channel` 多 Agent 持久终端通道 CLI 入口（基于 `herdr-core` / `hc` 极简原语）。
+ * `ftl channel` 多 Agent 持久终端通道 CLI 入口（基于 `herdr-core` / `hc` 极简原语）。
  */
 import fs from "node:fs";
 import { hasHelpFlag } from "../lib/cli-args.js";
@@ -31,26 +31,26 @@ function printChannelHelp(output = console) {
   output.log(`flower-trellis channel — 基于 herdr-core (hc) 的跨平台持久终端与 Agent 协作通道
 
 用法:
-  ft channel setup [--dry-run] [--force] [--version <v>] [--dir <dir>] [--json]
-  ft channel doctor [--target <dir>] [--json]
-  ft channel run [--bg] [--name <n>] [--provider <codex|claude>] [--model <m>] [--read-only]
+  ftl channel setup [--dry-run] [--force] [--version <v>] [--dir <dir>] [--json]
+  ftl channel doctor [--target <dir>] [--json]
+  ftl channel run [--bg] [--name <n>] [--provider <codex|claude>] [--model <m>] [--read-only]
                  [--cwd <dir>] [--rm] [--label <k=v>...] [--file <p>...] [--jsonl <p>...] [--json] [<prompt> | -- <cmd...>]
-  ft channel ls [--all] [--label <k=v>...] [--json]
-  ft channel get <target> [--json]
-  ft channel attach [<target> | --last] [--observe] [--history <n>] [--target <dir>]
-  ft channel read [<target> | --last] [--lines <n>] [--target <dir>] [--json]
-  ft channel send <target> <text> [--if <idle|working>] [--force] [--wait] [--timeout <sec>] [--json]
-  ft channel wait <target> [--output <text>] [--timeout <sec>] [--json]
-  ft channel interrupt <target> [--timeout <sec>] [--json]
-  ft channel kill <target> [--json]
-  ft channel rm <target> [--json]
-  ft channel open [--last] [--provider <codex|claude>] [--model <m>] [--read-only|--writable]
+  ftl channel ls [--all] [--label <k=v>...] [--json]
+  ftl channel get <target> [--json]
+  ftl channel attach [<target> | --last] [--observe] [--history <n>] [--target <dir>]
+  ftl channel read [<target> | --last] [--lines <n>] [--target <dir>] [--json]
+  ftl channel send <target> <text> [--if <idle|working>] [--force] [--wait] [--timeout <sec>] [--json]
+  ftl channel wait <target> [--output <text>] [--timeout <sec>] [--json]
+  ftl channel interrupt <target> [--timeout <sec>] [--json]
+  ftl channel kill <target> [--json]
+  ftl channel rm <target> [--json]
+  ftl channel open [--last] [--provider <codex|claude>] [--model <m>] [--read-only|--writable]
                   [--observe] [--resume <sid>] [--file <p>...] [--jsonl <p>...] [--target <dir>] [<prompt>]
 
 说明:
-  • 运行中随时用 \`ft channel attach --last --observe\` 只读围观（按 Ctrl+\\ 退围观，绝不杀后台）；
-  • 随时用 \`ft channel read <name>\` / \`ft channel send <name> <text>\` 查看或干预其他运行中窗口；
-  • 尚未安装 hc 时执行 \`ft channel setup\` 一键安装（未装 hc 时 ft red-team 自动走 headless 兜底）。`);
+  • 运行中随时用 \`ftl channel attach --last --observe\` 只读围观（按 Ctrl+\\ 退围观，绝不杀后台）；
+  • 随时用 \`ftl channel read <name>\` / \`ftl channel send <name> <text>\` 查看或干预其他运行中窗口；
+  • 尚未安装 hc 时执行 \`ftl channel setup\` 一键安装（未装 hc 时 ftl red-team 自动走 headless 兜底）。`);
 }
 
 function parseChannelArgs(argv) {
@@ -145,14 +145,14 @@ function readOptionalStdinText() {
 function resolveTargetTerminal(opts, { allowImplicitLast = false, subcommand = "" } = {}) {
   if (opts.positionals[0] && !opts.last) return opts.positionals[0];
   if (!opts.last && !allowImplicitLast) {
-    throw new Error(`用法: ft channel ${subcommand || "<cmd>"} <target>（如需操作最近红队终端，请显式传 --last）`);
+    throw new Error(`用法: ftl channel ${subcommand || "<cmd>"} <target>（如需操作最近红队终端，请显式传 --last）`);
   }
   const realRoot = assertOrdinaryProjectRoot(opts.target);
   const live = findLiveRedTeamTerminal(computeProjectTag(realRoot));
   if (live) return live.name || live.address;
   const last = loadLastRedTeamSession(realRoot);
   if (last?.terminalName) return last.terminalName;
-  throw new Error("未找到活跃的 hc 终端（请指定终端名，或先运行 ft channel ls 查看）");
+  throw new Error("未找到活跃的 hc 终端（请指定终端名，或先运行 ftl channel ls 查看）");
 }
 
 function parseLabelPairs(labels) {
@@ -166,13 +166,13 @@ function parseLabelPairs(labels) {
 }
 
 /**
- * 执行 `ft channel` 子命令。
+ * 执行 `ftl channel` 子命令。
  *
  * @param {string[]} argv 子命令及参数
  * @returns {Promise<void>}
  */
 export async function channel(argv = []) {
-  // 仅检查 `--` 之前的频道自身参数，防止 `ft channel run -- df -h` / `run -- node --help` 被截胡。
+  // 仅检查 `--` 之前的频道自身参数，防止 `ftl channel run -- df -h` / `run -- node --help` 被截胡。
   const dashIdx = argv.indexOf("--");
   const preDashArgv = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
   if (argv.length === 0 || hasHelpFlag(preDashArgv)) {
@@ -247,7 +247,7 @@ export async function channel(argv = []) {
       if (opts.json) {
         console.log(JSON.stringify(report, null, 2));
       } else {
-        console.log(`herdr-core (hc): ${hc.available ? `✓ v${hc.version} (${hc.bin})` : "✕ 未安装（执行 ft channel setup 可一键安装）"}`);
+        console.log(`herdr-core (hc): ${hc.available ? `✓ v${hc.version} (${hc.bin})` : "✕ 未安装（执行 ftl channel setup 可一键安装）"}`);
         console.log(`codex:           ${report.providers.codex.available ? `✓ ${codexPath}` : "✕ 未检测到"}`);
         console.log(`claude:          ${report.providers.claude.available ? `✓ ${claudePath}` : "✕ 未检测到"}`);
         console.log(`活跃托管终端:    ${report.liveTerminals}`);
@@ -275,7 +275,7 @@ export async function channel(argv = []) {
           prompt: promptText,
         });
         if (process.platform === "win32" && inv.isBatch && /[\r\n]/.test(promptText)) {
-          throw new Error("Windows .cmd 批处理入口不支持经 hc run 传递多行 Prompt；请改为单行指令或用 `ft red-team` 自动降级 stdin 模式");
+          throw new Error("Windows .cmd 批处理入口不支持经 hc run 传递多行 Prompt；请改为单行指令或用 `ftl red-team` 自动降级 stdin 模式");
         }
         cmdArgv = [inv.command, ...inv.args];
         labels.ft_provider = opts.provider;
@@ -338,7 +338,7 @@ export async function channel(argv = []) {
 
     if (sub === "send") {
       const [target, ...rest] = opts.positionals;
-      if (!target) throw new Error("用法: ft channel send <target> <text>");
+      if (!target) throw new Error("用法: ftl channel send <target> <text>");
       const text = rest.join(" ").trim() || readOptionalStdinText();
       if (!text) throw new Error("发送内容不能为空");
       const res = hcSend(target, text, {

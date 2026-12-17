@@ -383,7 +383,7 @@ function rememberRemoteTags(target, tags, status, releaseNotes = null) {
  *  - 非交互(`-y`/`--yes` 或非 TTY):仅打印通知 + 升级命令,不弹确认、不阻塞。
  *
  * @param {object} ctx cli-args.js parseCliArgs() 产出的上下文(用到 updateCheck / passthrough)
- * @param {string} commandLabel 当前命令名,用于「请重新运行 ft <command>」文案(如 "init"/"update")
+ * @param {string} commandLabel 当前命令名,用于「请重新运行 ftl <command>」文案(如 "init"/"update")
  * @param {{fetchMetadata?:Function,fetchTags?:Function,fetchImpl?:Function,timeoutMs?:number,report?:Function,confirm?:Function,install?:Function}} [options] 测试替换项
  * @returns {Promise<void>} 注意:用户确认升级且成功时本函数会直接退出进程,不返回
  */
@@ -462,7 +462,7 @@ async function executeCheckForUpdate(ctx, commandLabel, options, finish) {
     !process.stdin.isTTY;
   if (nonInteractive) {
     console.log(`  · 升级:${recommendation.command}`);
-    console.log(`  · 升级后请重跑 ft ${commandLabel},让新版强化包重新叠加到现有项目`);
+    console.log(`  · 升级后请重跑 ftl ${commandLabel},让新版强化包重新叠加到现有项目`);
     return;
   }
 
@@ -482,8 +482,8 @@ async function executeCheckForUpdate(ctx, commandLabel, options, finish) {
   ));
   if (res.status === 0) {
     console.log(`\n  ✓ 已升级到 ${recommendation.version}(${recommendation.tag})`);
-    console.log(`  · 请重新运行 ft ${commandLabel} 以使用新版本`);
-    console.log("  · 强化包随版本更新,升级后可 ft update 重新叠加到现有项目");
+    console.log(`  · 请重新运行 ftl ${commandLabel} 以使用新版本`);
+    console.log("  · 强化包随版本更新,升级后可 ftl update 重新叠加到现有项目");
     // process.exit 不会展开调用者的 finally；成功升级的旧进程退出前先结束阶段与父总计。
     finish();
     ctx.finishUpdateTiming?.();

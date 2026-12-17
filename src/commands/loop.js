@@ -1,5 +1,5 @@
 /**
- * `ft loop` 极简原生显式 DAG 任务循环 CLI 入口（纯 Node.js，零业务仓脚本）。
+ * `ftl loop` 极简原生显式 DAG 任务循环 CLI 入口（纯 Node.js，零业务仓脚本）。
  */
 import { summarizeToolAction } from "../core/channel/tool-summary.js";
 import {
@@ -17,15 +17,15 @@ function printLoopHelp(output = console) {
   output.log(`flower-trellis loop — 极简显式 DAG 任务队列与本地 commit-only 闭环
 
 用法:
-  ft loop start <t1> [t2...] [--depends-on <child:parent>...] [--max-fix-rounds <n>]
+  ftl loop start <t1> [t2...] [--depends-on <child:parent>...] [--max-fix-rounds <n>]
                              [--require-red-team] [--allow-open-questions] [--target <dir>] [--json]
-  ft loop next [--target <dir>] [--json]
-  ft loop status [--target <dir>] [--json]
-  ft loop red-team [id] [--mode <design|diff>] [--tui [--open]|--headless] [--provider <codex|claude>]
+  ftl loop next [--target <dir>] [--json]
+  ftl loop status [--target <dir>] [--json]
+  ftl loop red-team [id] [--mode <design|diff>] [--tui [--open]|--headless] [--provider <codex|claude>]
                         [--model <m>] [--context <text-or-file>] [--force] [--target <dir>] [--json]
-  ft loop commit [id] [-m <msg>] [--files <p1,p2>...] [--allow-no-red-team] [--target <dir>] [--json]
-  ft loop fail [id] [--reason <text>] [--retry] [--target <dir>] [--json]
-  ft loop stop [--reset] [--target <dir>] [--json]`);
+  ftl loop commit [id] [-m <msg>] [--files <p1,p2>...] [--allow-no-red-team] [--target <dir>] [--json]
+  ftl loop fail [id] [--reason <text>] [--retry] [--target <dir>] [--json]
+  ftl loop stop [--reset] [--target <dir>] [--json]`);
 }
 
 function requireOptionValue(argv, index, flag) {
@@ -121,7 +121,7 @@ function parseLoopArgs(argv) {
 }
 
 /**
- * 执行 `ft loop` 子命令。
+ * 执行 `ftl loop` 子命令。
  *
  * @param {string[]} argv 子命令参数列表
  * @returns {Promise<void>}
@@ -163,7 +163,7 @@ export async function loop(argv = []) {
       } else {
         const s = res.state;
         console.log(`✓ 已启动任务循环 ${s.id}（共 ${s.order.length} 项，受保护脏基线 ${Object.keys(s.protectedBaseline).length} 个路径）`);
-        console.log(`  下一步: ft loop next`);
+        console.log(`  下一步: ftl loop next`);
       }
       process.exitCode = res.exitCode;
       return;
@@ -223,7 +223,7 @@ export async function loop(argv = []) {
           ? undefined
           : (ev) => {
             if (ev.type === "tui_started") {
-              console.error(`[loop:red-team] 已在 hc 后台启动 ${ev.provider} [read-only]（${ev.terminalName}；随时执行 ft channel attach ${ev.terminalName} 实时围观，Ctrl+\\ 退围观）...`);
+              console.error(`[loop:red-team] 已在 hc 后台启动 ${ev.provider} [read-only]（${ev.terminalName}；随时执行 ftl channel attach ${ev.terminalName} 实时围观，Ctrl+\\ 退围观）...`);
             } else if (ev.type === "worker_started" || ev.type === "worker_start") {
               console.error(`[loop:red-team] 启动 ${ev.provider} [read-only]...`);
             } else if (ev.type === "transport_fallback") {

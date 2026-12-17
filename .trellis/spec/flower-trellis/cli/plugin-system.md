@@ -13,8 +13,8 @@ applies_to: [src/plugin/**, src/builtin-plugins/**, src/commands/plugin.js, src/
 ## 依赖解析、lock-first 与 `refreshBuiltins`
 
 - 外部第三方插件（GitHub / GitLab / 本地来源）严格执行 **lock-first**（`.flower/plugin-lock.json` 锁定版本、来源与 SHA-256 树摘要），未显式 `plugin update` 时摘要漂移触发 `PLUGIN_TARGET_DRIFT`。
-- `ft plugin add flower/<name>` 默认写入兼容范围 `^<version>`（除非用户显式指定 `--version`）。
-- `ft update` 内部调用 `replay({ refreshBuiltins: true })`：
+- `ftl plugin add flower/<name>` 默认写入兼容范围 `^<version>`（除非用户显式指定 `--version`）。
+- `ftl update` 内部调用 `replay({ refreshBuiltins: true })`：
   - 允许直接声明与 `lock.plugins` 中可达的 `builtin` 随包插件平滑刷新到当前 CLI 自带版本；
   - 仅对早期 CLI 写入的精确版本锁（`semver.valid()`）自动放宽，**绝不覆写用户显式指定的 SemVer 范围（如 `<=1.0.0`）**；
   - 外部插件继续严格保持 lock-first。
@@ -24,5 +24,5 @@ applies_to: [src/plugin/**, src/builtin-plugins/**, src/commands/plugin.js, src/
 
 - `system` 级能力仅接受进程内可信内置来源（`src/plugin/capabilities/builtin-trust.js`），序列化数据无法伪造；外部 `integration` 能力只允许声明式 `insert` 到 `.trellis/workflow.md` 或 `.trellis/spec/**/*.md`，且真实写入前必须经交互确认或匹配冻结批准摘要。
 - 外部仓库格式适配器（`src/plugin/formats/`）自动识别 Flower、Codex、Claude Code 与 Skill-only 仓库；对第三方仓库中的 hooks、agents、MCP 只展示兼容性诊断，**绝不执行**。
-- 独立 `ft plugin add` 只安装目标插件并落盘 `.flower/plugin-lock.json`，绝不隐式安装旧 `skill-garden` 或覆盖核心骨架。
+- 独立 `ftl plugin add` 只安装目标插件并落盘 `.flower/plugin-lock.json`，绝不隐式安装旧 `skill-garden` 或覆盖核心骨架。
 - 任何 GitLab/GitHub 凭据与错误诊断输出必须经过脱敏清理，严禁明文落盘或写入 `stdout` / 遥测。

@@ -6,12 +6,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ft hook session-start --platform codex",
+            "command": "ftl hook session-start --platform codex",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "ft hook telemetry --platform codex",
+            "command": "ftl hook telemetry --platform codex",
             "timeout": 5
           }
         ]

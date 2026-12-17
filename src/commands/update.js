@@ -16,7 +16,7 @@ function printUpdateHelp() {
   console.log(`flower-trellis update — 升级项目至 1.0（自动执行 0.5/0.6 → 1.0 五步事务迁移）
 
 用法:
-  ft update [--target <dir>] [--install-hc | --no-install-hc] [--dry-run] [--force] [--claude] [--codex] [--json]
+  ftl update [--target <dir>] [--install-hc | --no-install-hc] [--dry-run] [--force] [--claude] [--codex] [--json]
 
 常用选项:
   --dry-run               零写盘三栏透明预览（新增/更新、自动清理、保留/归档）
@@ -45,7 +45,7 @@ function hasExternalPlugins(target) {
 }
 
 /**
- * 执行 `ft update`：默认走 1.0 同步与 5 步事务迁移引擎；`--enhance-only` 仅重放外部插件。
+ * 执行 `ftl update`：默认走 1.0 同步与 5 步事务迁移引擎；`--enhance-only` 仅重放外部插件。
  *
  * @param {object} ctx `parseCliArgs()` 返回上下文
  * @returns {Promise<void>}
@@ -139,7 +139,7 @@ export async function update(ctx) {
           const detail = diagnostics.map((d) => (d?.code ? `${d.code}: ${d.message}` : d?.message)).filter(Boolean).join("; ");
           const msg = detail
             ? `Plugin 重放返回非零退出码 (${code}): ${detail}`
-            : `Plugin 重放返回非零退出码 (${code})，可稍后手动执行 ft plugin replay`;
+            : `Plugin 重放返回非零退出码 (${code})，可稍后手动执行 ftl plugin replay`;
           report.warnings.push(msg);
           if (!isJson) console.warn(`· 警告: ${msg}`);
         } else if (replayPayload) {
@@ -187,7 +187,7 @@ export async function update(ctx) {
         try {
           const specHealth = lintProjectSpecs(target);
           if (specHealth.errors > 0 || specHealth.warnings > 0) {
-            console.log(`· Spec 体检提示: 发现 ${specHealth.errors} 处错误、${specHealth.warnings} 处警告，建议运行 \`ft spec lint\` 并按 \`ft-spec\` 瘦身清理`);
+            console.log(`· Spec 体检提示: 发现 ${specHealth.errors} 处错误、${specHealth.warnings} 处警告，建议运行 \`ftl spec lint\` 并按 \`ftl-spec\` 瘦身清理`);
           }
         } catch {
           // 忽略只读体检异常，不干扰升级结果。
@@ -195,7 +195,7 @@ export async function update(ctx) {
         try {
           const unarchived = countCompletedUnarchivedTasks(target);
           if (unarchived.count > 0) {
-            console.log(`· 任务清理提示: 发现 ${unarchived.count} 个已完成未归档任务，可运行 \`ft task archive --completed\``);
+            console.log(`· 任务清理提示: 发现 ${unarchived.count} 个已完成未归档任务，可运行 \`ftl task archive --completed\``);
           }
         } catch {
           // 忽略只读统计异常。

@@ -171,9 +171,9 @@ export function checkProviderDirectoryTrust(provider, realRoot, options = {}) {
 export function formatTrustGuidance(provider, realRoot, trustInfo = {}) {
   if (provider === "codex") {
     const cfg = trustInfo?.configPath || "~/.codex/config.toml";
-    return `如需在原版 Codex TUI 实时围观，请在 ${cfg} 添加 [projects.${JSON.stringify(realRoot)}] 与 trust_level = "trusted"，或先执行一次 \`ft channel open --provider codex --read-only --target ${JSON.stringify(realRoot)}\` 完成首次信任确认`;
+    return `如需在原版 Codex TUI 实时围观，请在 ${cfg} 添加 [projects.${JSON.stringify(realRoot)}] 与 trust_level = "trusted"，或先执行一次 \`ftl channel open --provider codex --read-only --target ${JSON.stringify(realRoot)}\` 完成首次信任确认`;
   }
-  return `如需在原版 Claude TUI 实时围观，请先在该目录运行一次 \`ft channel open --provider claude --read-only --target ${JSON.stringify(realRoot)}\` 完成首次目录信任确认`;
+  return `如需在原版 Claude TUI 实时围观，请先在该目录运行一次 \`ftl channel open --provider claude --read-only --target ${JSON.stringify(realRoot)}\` 完成首次目录信任确认`;
 }
 
 /** 属于交互确认屏的阻塞类型集合（`auto` 自动切 headless 自愈，显式 `--hc` 保活等待用户确认）。 */

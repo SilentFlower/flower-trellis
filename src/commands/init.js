@@ -14,7 +14,7 @@ function printInitHelp() {
   console.log(`flower-trellis init — 初始化 1.0 独立精简工程框架（零上游、零 Python）
 
 用法:
-  ft init [--claude] [--codex] [--target <dir>] [--install-hc | --no-install-hc] [--dry-run] [-y|--yes] [--json]
+  ftl init [--claude] [--codex] [--target <dir>] [--install-hc | --no-install-hc] [--dry-run] [-y|--yes] [--json]
 
 常用选项:
   --claude                仅启用 Claude Code（默认 Claude + Codex 双平台）
@@ -29,7 +29,7 @@ function printInitHelp() {
 }
 
 /**
- * 在 `ft init` / `ft update` 完成后默认自动确保 `herdr-core (hc)` 已安装（离线/失败绝不阻断主流程）。
+ * 在 `ftl init` / `ftl update` 完成后默认自动确保 `herdr-core (hc)` 已安装（离线/失败绝不阻断主流程）。
  *
  * @param {{installExplicit?:boolean,skipExplicit?:boolean,isJson?:boolean,env?:NodeJS.ProcessEnv,probeImpl?:Function,installImpl?:Function,cooldownFile?:string|null,output?:Console}} opts 安装选项
  * @returns {Promise<object|null>} 安装报告或 null
@@ -54,14 +54,14 @@ export async function maybeInstallHcDuringInit(opts = {}) {
       output.log(`✓ herdr-core (hc ${res.version}) 已就绪: ${res.bin}`);
       if (res.hint) output.log(`  提示: ${res.hint}`);
     } else {
-      output.warn(`· 提示: herdr-core (hc) 自动安装未完成（${res.error}），红队会自动使用 headless 模式；随时可手动执行 \`ft channel setup\`。`);
+      output.warn(`· 提示: herdr-core (hc) 自动安装未完成（${res.error}），红队会自动使用 headless 模式；随时可手动执行 \`ftl channel setup\`。`);
     }
   }
   return res;
 }
 
 /**
- * 执行 `ft init`：使用 1.0 自有同步引擎初始化项目，并默认自动安装 `herdr-core (hc)`。
+ * 执行 `ftl init`：使用 1.0 自有同步引擎初始化项目，并默认自动安装 `herdr-core (hc)`。
  *
  * @param {object} ctx `parseCliArgs()` 返回上下文
  * @returns {Promise<void>}

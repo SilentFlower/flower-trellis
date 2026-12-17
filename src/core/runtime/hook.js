@@ -1,10 +1,10 @@
 /**
- * Flower Trellis 1.0 无 Python 宿主 Hook 运行时（`ft hook session-start` / `ft hook telemetry`）。
+ * Flower Trellis 1.0 无 Python 宿主 Hook 运行时（`ftl hook session-start` / `ftl hook telemetry`）。
  *
  * 为什么用纯 Node.js 取代 6 个 Python Hook：
  * 1. 合并原连跑 3 遍的 `flower_session_start.py` + `flower_update_hook.py` 为单次轻量调用（<50ms、零同步网络）；
  * 2. 彻底消除 Windows `python3 -X utf8` 兼容坑，业务仓 `.trellis/scripts/` 保持 0 KB；
- * 3. `ft hook telemetry` 直接复用既有 `queueTelemetryEvent`，全异常静默容错永不干扰宿主 AI。
+ * 3. `ftl hook telemetry` 直接复用既有 `queueTelemetryEvent`，全异常静默容错永不干扰宿主 AI。
  */
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -29,7 +29,7 @@ const VALID_TELEMETRY_PLATFORMS = new Set(["claude", "codex"]);
 const MAX_WORKFLOW_INJECT_CHARS = 6000;
 const MAX_WORKFLOW_READ_BYTES = 32 * 1024;
 const FALLBACK_PLAN_MODE_BAN_LINE =
-  "内置 Plan Mode 禁令：严禁主动调用宿主自带的内置 Plan Mode（EnterPlanMode/ExitPlanMode）替代本框架工作流（仅用户显式要求时例外）；普通改动在对话做 3~5 行意图预告，复杂技术方案与实现计划走 ft-design，有原始需求文档/整版本拆包走 ft-prd。";
+  "内置 Plan Mode 禁令：严禁主动调用宿主自带的内置 Plan Mode（EnterPlanMode/ExitPlanMode）替代本框架工作流（仅用户显式要求时例外）；普通改动在对话做 3~5 行意图预告，复杂技术方案与实现计划走 ftl-design，有原始需求文档/整版本拆包走 ftl-prd。";
 
 /**
  * 判断当前环境是否显式禁用了 Trellis / Flower Hook 注入。
@@ -327,10 +327,10 @@ function summarizeSpecHealth(projectRoot) {
       ? `（${report.skippedPackages.length} 个未检出包已跳过包内路径核验）`
       : "";
     const findHint = report.scannedFiles > 0
-      ? "涉及发版/SOP/跨模块改动前请先运行 `ft spec find \"<关键词>\"`。"
+      ? "涉及发版/SOP/跨模块改动前请先运行 `ftl spec find \"<关键词>\"`。"
       : "";
     if (report.scannedFiles === 0 && report.errors === 0 && report.warnings === 0) {
-      return "活规范：.trellis/spec/ 尚未初始化（0 份文档）— 可在对话说“初始化项目规范”，按 `ft-spec` 从真实代码反推生成。";
+      return "活规范：.trellis/spec/ 尚未初始化（0 份文档）— 可在对话说“初始化项目规范”，按 `ftl-spec` 从真实代码反推生成。";
     }
     if (report.errors === 0 && report.warnings === 0) {
       return `活规范：.trellis/spec/ 共 ${report.scannedFiles} 份文档（${indexes} 份索引）${indexHint} — 健康${skippedNote}。${findHint}`;
@@ -342,7 +342,7 @@ function summarizeSpecHealth(projectRoot) {
       .slice(0, 3)
       .map((item) => item.file.replace(/^\.trellis\/spec\//, ""));
     const sample = orderedFiles.length > 0 ? `（如 ${orderedFiles.join(", ")}）` : "";
-    return `活规范：.trellis/spec/ 共 ${report.scannedFiles} 份文档（${indexes} 份索引）${indexHint} — 待清理：${report.errors} 处错误、${report.warnings} 处警告${sample}。请运行 \`ft spec lint\` 并按 \`ft-spec\` 瘦身清理。${findHint}`;
+    return `活规范：.trellis/spec/ 共 ${report.scannedFiles} 份文档（${indexes} 份索引）${indexHint} — 待清理：${report.errors} 处错误、${report.warnings} 处警告${sample}。请运行 \`ftl spec lint\` 并按 \`ftl-spec\` 瘦身清理。${findHint}`;
   } catch {
     const fallback = countSpecFiles(projectRoot);
     return `活规范：.trellis/spec/ 共 ${fallback.total} 份文档（${fallback.indexes} 份索引）。`;
@@ -355,7 +355,7 @@ function summarizeUnarchivedCompletedTasks(projectRoot) {
     if (res.count <= 0) return null;
     const sample = res.ids.slice(0, 3).join(", ");
     const suffix = res.count > 3 ? ", ..." : "";
-    return `待归档已完成任务：${res.count} 个（${sample}${suffix}）。可运行 \`ft task archive --completed\` 归档。`;
+    return `待归档已完成任务：${res.count} 个（${sample}${suffix}）。可运行 \`ftl task archive --completed\` 归档。`;
   } catch {
     return null;
   }
@@ -377,12 +377,12 @@ function readLocalUpdateHint(projectRoot, options = {}) {
 
     const currentFlower = flowerVersion();
     const currentTrellis = trellisVersion();
-    // 1. 优先复用本地缓存的远程新版推荐（`ft self-update` 可一步完成 CLI + 项目同步），避免 prerelease 反向提示降级。
+    // 1. 优先复用本地缓存的远程新版推荐（`ftl self-update` 可一步完成 CLI + 项目同步），避免 prerelease 反向提示降级。
     const recommendation = getUpdateRecommendation(currentFlower, cache.lastRemote);
     if (recommendation?.version) {
       const promptKey = `update:${recommendation.tag}:${recommendation.version}`;
       if (!isUpdatePromptSuppressed(cache, promptKey, nowMs)) {
-        return `发现可用更新（本地缓存）：flower-trellis ${currentFlower} -> ${recommendation.version}。准备好后可运行 \`ft self-update\`。`;
+        return `发现可用更新（本地缓存）：flower-trellis ${currentFlower} -> ${recommendation.version}。准备好后可运行 \`ftl self-update\`。`;
       }
       return null;
     }
@@ -403,12 +403,12 @@ function readLocalUpdateHint(projectRoot, options = {}) {
       if (isUpdatePromptSuppressed(cache, syncPromptKey, nowMs)) return null;
 
       if (effectiveRelation === "ahead") {
-        return `当前项目版本（${displayProject}）高于本机 CLI（${currentFlower}），建议运行 \`ft self-update\` 升级本机 CLI。`;
+        return `当前项目版本（${displayProject}）高于本机 CLI（${currentFlower}），建议运行 \`ftl self-update\` 升级本机 CLI。`;
       }
       if (effectiveRelation === "cross_channel") {
-        return `当前项目版本（${displayProject}）与本机 CLI（${currentFlower}）处于不同预发布通道；如需切换通道可先运行 \`ft update --dry-run\` 预览。`;
+        return `当前项目版本（${displayProject}）与本机 CLI（${currentFlower}）处于不同预发布通道；如需切换通道可先运行 \`ftl update --dry-run\` 预览。`;
       }
-      return `当前项目版本（${displayProject}）落后于本机 CLI（${currentFlower}），可运行 \`ft update --dry-run\` 预览并执行 \`ft update\` 同步。`;
+      return `当前项目版本（${displayProject}）落后于本机 CLI（${currentFlower}），可运行 \`ftl update --dry-run\` 预览并执行 \`ftl update\` 同步。`;
     }
   } catch {
     // 缓存或版本证据不可读时静默跳过。
@@ -483,7 +483,7 @@ function readWorkflowForSessionStart(projectRoot) {
 }
 
 /**
- * 执行 `ft hook session-start`，返回宿主 JSON 载荷；无需注入时返回 null。
+ * 执行 `ftl hook session-start`，返回宿主 JSON 载荷；无需注入时返回 null。
  *
  * @param {{target?:string|null,cwd?:string,platform?:string|null,stdinData?:object,env?:NodeJS.ProcessEnv,nowMs?:number,allowBackgroundRefresh?:boolean,launchUpdateRefresh?:Function}} [options] 执行选项
  * @returns {{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:string}}|null} 宿主 JSON 载荷
@@ -514,7 +514,7 @@ export function runSessionStartHook(options = {}) {
     const status = currentTask.task?.status || "in_progress";
     lines.push(`当前任务：${currentTask.path}${title}；状态=${status}。`);
   } else if (currentTask.status === "missing") {
-    lines.push(`当前任务指针失效：${currentTask.path}。请运行 \`ft task list\`、\`ft task switch <id>\` 或 \`ft task clear\`。`);
+    lines.push(`当前任务指针失效：${currentTask.path}。请运行 \`ftl task list\`、\`ftl task switch <id>\` 或 \`ftl task clear\`。`);
   } else {
     lines.push("当前任务：无。");
   }
@@ -527,10 +527,10 @@ export function runSessionStartHook(options = {}) {
   const loopSummary = readActiveLoopSummary(projectRoot);
   if (loopSummary) {
     const driftWarning = loopSummary.currentTaskId && currentTask.status === "active" && currentTask.id !== loopSummary.currentTaskId
-      ? `（注意：当前任务指针 ${currentTask.id} 与循环任务不一致，请运行 \`ft loop next\` 对齐）`
+      ? `（注意：当前任务指针 ${currentTask.id} 与循环任务不一致，请运行 \`ftl loop next\` 对齐）`
       : "";
     lines.push(
-      `活跃任务循环：已完成 ${loopSummary.completed}/${loopSummary.total}；当前=${loopSummary.currentTaskId || "无"}；运行 \`ft loop next\` 续跑。${driftWarning}`,
+      `活跃任务循环：已完成 ${loopSummary.completed}/${loopSummary.total}；当前=${loopSummary.currentTaskId || "无"}；运行 \`ftl loop next\` 续跑。${driftWarning}`,
     );
   }
 
@@ -573,7 +573,7 @@ export function runSessionStartHook(options = {}) {
 }
 
 /**
- * 执行 `ft hook telemetry`（静默容错，严格校验合法平台后入队 v2 遥测事件）。
+ * 执行 `ftl hook telemetry`（静默容错，严格校验合法平台后入队 v2 遥测事件）。
  *
  * @param {{target?:string|null,cwd?:string,platform?:string|null,stdinData?:object,env?:NodeJS.ProcessEnv,now?:Date,launch?:Function}} [options] 执行选项
  * @returns {{status:string}} 入队状态

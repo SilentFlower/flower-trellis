@@ -1,5 +1,5 @@
 /**
- * `ft task <new|list|current|switch|clear|complete|archive>` 命令入口（纯 Node.js，零业务仓脚本）。
+ * `ftl task <new|list|current|switch|clear|complete|archive>` 命令入口（纯 Node.js，零业务仓脚本）。
  */
 import { hasHelpFlag } from "../lib/cli-args.js";
 import {
@@ -49,7 +49,7 @@ function parseTaskArgs(argv) {
 }
 
 /**
- * 执行 `ft task` 子命令。
+ * 执行 `ftl task` 子命令。
  *
  * @param {object} ctx `parseCliArgs()` 返回上下文
  * @param {{output?:{log:(msg:string)=>void,error:(msg:string)=>void}}} [options] 测试输出注入

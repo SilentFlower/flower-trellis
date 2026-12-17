@@ -16,6 +16,7 @@ import {
   updateProject,
 } from "../../src/core/sync/engine.js";
 import { computeNormalizedSha256 } from "../../src/core/sync/hash.js";
+import { V1_HOST_HOOK_COMMANDS } from "../../src/core/sync/host-config.js";
 import {
   loadLegacyBaseline,
   shouldExcludeFromBackup,
@@ -61,7 +62,7 @@ function snapshotDirectoryFingerprint(root) {
 function makeTemplatesFixture(t) {
   const tplRoot = makeTempDir(t, "flower-m1-tpl-");
   fs.cpSync(path.resolve("templates"), tplRoot, { recursive: true });
-  for (const skillName of ["ft-spec", "ft-push"]) {
+  for (const skillName of ["ftl-spec", "ftl-push"]) {
     const skillDir = path.join(tplRoot, "skills", skillName);
     fs.mkdirSync(skillDir, { recursive: true });
     fs.writeFileSync(
@@ -167,8 +168,8 @@ test("M1 全量 0.6.14 → 1.0 迁移（含 --force 强传）保魔改、清旧�
   }
   assert.equal(fs.existsSync(path.join(target, ".trellis/scripts")), false, ".trellis/scripts 必须归零");
   assert.ok(fs.existsSync(path.join(target, ".trellis/agents/red-team.md")));
-  assert.ok(fs.existsSync(path.join(target, ".claude/skills/ft-spec/SKILL.md")));
-  assert.ok(fs.existsSync(path.join(target, ".agents/skills/ft-spec/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(target, ".claude/skills/ftl-spec/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(target, ".agents/skills/ftl-spec/SKILL.md")));
 
   for (const [hostRel, snippets] of Object.entries(scenario.expectations.mustSurgicallyPreserveHostEntries)) {
     const text = fs.readFileSync(path.join(target, hostRel), "utf8");
@@ -179,13 +180,13 @@ test("M1 全量 0.6.14 → 1.0 迁移（含 --force 强传）保魔改、清旧�
   const claudeSettings = JSON.parse(fs.readFileSync(path.join(target, ".claude/settings.json"), "utf8"));
   assert.equal(claudeSettings.statusLine, undefined);
   assert.doesNotMatch(JSON.stringify(claudeSettings), /flower_session_start\.py|inject-subagent-context\.py|flower_confirmation_hook\.py/);
-  assert.match(JSON.stringify(claudeSettings.hooks.SessionStart), /ft hook session-start --platform claude/);
-  assert.match(JSON.stringify(claudeSettings.hooks.SessionStart), /ft hook telemetry --platform claude/);
+  assert.match(JSON.stringify(claudeSettings.hooks.SessionStart), /ftl hook session-start --platform claude/);
+  assert.match(JSON.stringify(claudeSettings.hooks.SessionStart), /ftl hook telemetry --platform claude/);
 
   const codexHooks = JSON.parse(fs.readFileSync(path.join(target, ".codex/hooks.json"), "utf8"));
   assert.equal(codexHooks.hooks.SubagentStart, undefined);
   assert.equal(codexHooks.hooks.Interrupt, undefined);
-  assert.match(JSON.stringify(codexHooks.hooks.SessionStart), /ft hook session-start --platform codex/);
+  assert.match(JSON.stringify(codexHooks.hooks.SessionStart), /ftl hook session-start --platform codex/);
 
   const mcpJson = JSON.parse(fs.readFileSync(path.join(target, ".mcp.json"), "utf8"));
   assert.equal(mcpJson.mcpServers.flower_confirmation_deadbeef, undefined);
@@ -208,7 +209,7 @@ test("M1 全量 0.6.14 → 1.0 迁移（含 --force 强传）保魔改、清旧�
   assert.equal(second.changed, 0);
   assert.deepEqual(snapshotDirectoryFingerprint(target), afterFirst);
 
-  // 升至 1.0 后若用户主动通过 ft mem note 创建新 .trellis/workspace/ 笔记，常规 1.0 升级绝不可归档或删除。
+  // 升至 1.0 后若用户主动通过 ftl mem note 创建新 .trellis/workspace/ 笔记，常规 1.0 升级绝不可归档或删除。
   const noteRel = ".trellis/workspace/dev/notes.md";
   const noteAbs = path.join(target, noteRel);
   fs.mkdirSync(path.dirname(noteAbs), { recursive: true });
@@ -269,7 +270,7 @@ test("M1 P0 防线：旧 .template-hashes.json 误录用户自建文件与 state
 test("M1 迁移真边界：绝不拿旧 .template-hashes.json 覆盖用户自建 red-team.md，且不覆盖外部插件目录", (t) => {
   const tplRoot = makeTemplatesFixture(t);
   const customRedTeam = "# My Team Custom Red Team Checklist\n- Always verify billing invariants.\n";
-  const extSkillContent = "# External Plugin Owned ft-spec\n";
+  const extSkillContent = "# External Plugin Owned ftl-spec\n";
 
   // 1. 无 --force：用户自建 .trellis/agents/red-team.md（即便被 0.6.14 录入 .template-hashes.json）也原样保留。
   const targetKeep = makeTempDir(t, "flower-m1-redteam-keep-");
@@ -289,7 +290,7 @@ test("M1 迁移真边界：绝不拿旧 .template-hashes.json 覆盖用户自建
   assert.ok(keepReport.preservedOrArchived.kept.includes(".trellis/agents/red-team.md"));
 
   // 2. 有 --force：用户自建 red-team.md 必须先归档至 .legacy-preserved/ 再写 1.0 新模板；
-  //    第三方外部插件 kind:directory 独占的 .claude/skills/ft-spec 即便传 --force 也绝不覆盖。
+  //    第三方外部插件 kind:directory 独占的 .claude/skills/ftl-spec 即便传 --force 也绝不覆盖。
   const targetForce = makeTempDir(t, "flower-m1-redteam-force-");
   materializeLegacy0614Fixture(targetForce);
   fs.writeFileSync(path.join(targetForce, ".trellis/agents/red-team.md"), customRedTeam, "utf8");
@@ -298,12 +299,12 @@ test("M1 迁移真边界：绝不拿旧 .template-hashes.json 覆盖用户自建
   thForce.hashes[".trellis/agents/red-team.md"] = crypto.createHash("sha256").update(customRedTeam).digest("hex");
   fs.writeFileSync(thForcePath, `${JSON.stringify(thForce, null, 2)}\n`, "utf8");
 
-  fs.mkdirSync(path.join(targetForce, ".claude/skills/ft-spec"), { recursive: true });
-  fs.writeFileSync(path.join(targetForce, ".claude/skills/ft-spec/SKILL.md"), extSkillContent, "utf8");
+  fs.mkdirSync(path.join(targetForce, ".claude/skills/ftl-spec"), { recursive: true });
+  fs.writeFileSync(path.join(targetForce, ".claude/skills/ftl-spec/SKILL.md"), extSkillContent, "utf8");
   const statePath = path.join(targetForce, ".flower/state.json");
   const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
   state.plugins.find((p) => p.id === "acme/custom-plugin").paths.push({
-    path: ".claude/skills/ft-spec",
+    path: ".claude/skills/ftl-spec",
     kind: "directory",
     ownership: "exclusive",
     hash: "sha256:4444444444444444444444444444444444444444444444444444444444444444",
@@ -318,11 +319,11 @@ test("M1 迁移真边界：绝不拿旧 .template-hashes.json 覆盖用户自建
   );
   assert.match(fs.readFileSync(path.join(targetForce, ".trellis/agents/red-team.md"), "utf8"), /# 技术红队角色/);
   assert.equal(
-    fs.readFileSync(path.join(targetForce, ".claude/skills/ft-spec/SKILL.md"), "utf8"),
+    fs.readFileSync(path.join(targetForce, ".claude/skills/ftl-spec/SKILL.md"), "utf8"),
     extSkillContent,
     "第三方外部插件独占目录绝不可被 1.0 模板覆盖",
   );
-  assert.ok(forceReport.preservedOrArchived.kept.includes(".claude/skills/ft-spec/SKILL.md"));
+  assert.ok(forceReport.preservedOrArchived.kept.includes(".claude/skills/ftl-spec/SKILL.md"));
 });
 
 test("M1 保护边界：外部插件目录所有权、引号 YAML 键、严格配置恢复、平台 worktrees 排除与 Cursor/组合 Hook", (t) => {
@@ -345,7 +346,7 @@ test("M1 保护边界：外部插件目录所有权、引号 YAML 键、严格�
   const restored = restoreConfigPreserveSnapshot(cfgTarget, snap, { keys: V1_PRESERVED_TOP_LEVEL_KEYS, strict: true });
   assert.deepEqual(restored.keys, ["packages", "red_team"]);
 
-  // 3. 外部插件目录所有权 + Cursor 扁平 Hook + 组合 ft hook 不误删
+  // 3. 外部插件目录所有权 + Cursor 扁平 Hook + 组合 ftl hook 不误删
   const target = makeTempDir(t, "flower-m1-p1-combo-");
   materializeLegacy0614Fixture(target);
 
@@ -377,7 +378,7 @@ test("M1 保护边界：外部插件目录所有权、引号 YAML 键、严格�
     "utf8",
   );
 
-  // 注入包含 ft hook 前缀但属于用户拼接的自定义 Claude Hook
+  // 注入包含 ftl hook 前缀但属于用户拼接的自定义 Claude Hook
   const claudeSettingsPath = path.join(target, ".claude/settings.json");
   const claudeSettings = JSON.parse(fs.readFileSync(claudeSettingsPath, "utf8"));
   claudeSettings.hooks.SessionStart.push({
@@ -503,8 +504,8 @@ test("M1 1.0 init → disable/enable 注错回滚 + 冲突归档 → uninstall �
   assert.equal(inspectV1Control(target).status, "disabled");
 
   // 3. 停用期间用户重建单个 Skill（drifted）→ 拒绝直接再停用、无 --force 的 enable 拒绝覆盖
-  fs.mkdirSync(path.join(target, ".claude/skills/ft-spec"), { recursive: true });
-  fs.writeFileSync(path.join(target, ".claude/skills/ft-spec/SKILL.md"), "# User Recreated Spec\n", "utf8");
+  fs.mkdirSync(path.join(target, ".claude/skills/ftl-spec"), { recursive: true });
+  fs.writeFileSync(path.join(target, ".claude/skills/ftl-spec/SKILL.md"), "# User Recreated Spec\n", "utf8");
   assert.equal(inspectV1Control(target).status, "drifted");
   assert.throws(() => disableV1Project(target, { force: true }), /drifted/);
   assert.throws(() => enableV1Project(target, { templatesRoot: tplRoot }), /已被用户修改或新建/);
@@ -523,19 +524,19 @@ test("M1 1.0 init → disable/enable 注错回滚 + 冲突归档 → uninstall �
   );
   assert.deepEqual(snapshotDirectoryFingerprint(target), beforeEnable, "enable 中途失败未原子回滚");
 
-  // 5. enable --force：归档用户新建文件至 .legacy-preserved/ 并完整恢复 ft-spec 与 ft-push
+  // 5. enable --force：归档用户新建文件至 .legacy-preserved/ 并完整恢复 ftl-spec 与 ftl-push
   const enabled = enableV1Project(target, { force: true, templatesRoot: tplRoot });
   assert.equal(enabled.status, "enabled");
-  assert.ok(fs.existsSync(path.join(target, ".trellis/.legacy-preserved/.claude/skills/ft-spec/SKILL.md")));
-  assert.ok(fs.existsSync(path.join(target, ".claude/skills/ft-spec/SKILL.md")));
-  assert.ok(fs.existsSync(path.join(target, ".claude/skills/ft-push/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(target, ".trellis/.legacy-preserved/.claude/skills/ftl-spec/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(target, ".claude/skills/ftl-spec/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(target, ".claude/skills/ftl-push/SKILL.md")));
 
   // 6. uninstall
   fs.appendFileSync(path.join(target, ".trellis/workflow.md"), "\n## Custom Note\n");
   const uninstalled = uninstallProject(target);
   assert.equal(uninstalled.status, "uninstalled");
-  assert.equal(fs.existsSync(path.join(target, ".claude/skills/ft-spec/SKILL.md")), false);
-  assert.equal(fs.existsSync(path.join(target, ".claude/skills/ft-push/SKILL.md")), false);
+  assert.equal(fs.existsSync(path.join(target, ".claude/skills/ftl-spec/SKILL.md")), false);
+  assert.equal(fs.existsSync(path.join(target, ".claude/skills/ftl-push/SKILL.md")), false);
   assert.ok(fs.existsSync(path.join(target, ".trellis/workflow.md")));
   assert.ok(fs.existsSync(path.join(target, ".trellis/spec/my-rule.md")));
 });
@@ -628,13 +629,13 @@ test("M1 真实 BUG 回归：旧版禁止 init/uninstall/启停、停用态阻�
   const v1Dir = makeTempDir(t, "flower-m1-disabled-uninstall-");
   const tplRoot = makeTemplatesFixture(t);
   initProject(v1Dir, { templatesRoot: tplRoot });
-  fs.appendFileSync(path.join(v1Dir, ".claude/skills/ft-spec/SKILL.md"), "\n# User Edited Skill\n");
+  fs.appendFileSync(path.join(v1Dir, ".claude/skills/ftl-spec/SKILL.md"), "\n# User Edited Skill\n");
   disableV1Project(v1Dir, { force: true });
   assert.throws(() => updateProject(v1Dir, { templatesRoot: tplRoot }), /disabled/);
   assert.throws(() => uninstallProject(v1Dir), /disabled/);
 
   enableV1Project(v1Dir, { templatesRoot: tplRoot });
-  assert.match(fs.readFileSync(path.join(v1Dir, ".claude/skills/ft-spec/SKILL.md"), "utf8"), /User Edited Skill/);
+  assert.match(fs.readFileSync(path.join(v1Dir, ".claude/skills/ftl-spec/SKILL.md"), "utf8"), /User Edited Skill/);
 
   // 在已删除托管文件后的 before-uninstall-host 阶段注错，验证已删除文件被完整回滚恢复。
   const beforeUninstall = snapshotDirectoryFingerprint(v1Dir);
@@ -651,10 +652,10 @@ test("M1 真实 BUG 回归：旧版禁止 init/uninstall/启停、停用态阻�
   assert.ok(deletedCount >= 2, "必须在真实删除多个文件后触发回滚");
   assert.deepEqual(snapshotDirectoryFingerprint(v1Dir), beforeUninstall, "uninstall 删盘后注错未原子回滚");
 
-  // 正常卸载：未改托管 Skill 删除，用户改过的 ft-spec 原样保留
+  // 正常卸载：未改托管 Skill 删除，用户改过的 ftl-spec 原样保留
   uninstallProject(v1Dir);
-  assert.equal(fs.existsSync(path.join(v1Dir, ".claude/skills/ft-push/SKILL.md")), false);
-  assert.match(fs.readFileSync(path.join(v1Dir, ".claude/skills/ft-spec/SKILL.md"), "utf8"), /User Edited Skill/);
+  assert.equal(fs.existsSync(path.join(v1Dir, ".claude/skills/ftl-push/SKILL.md")), false);
+  assert.match(fs.readFileSync(path.join(v1Dir, ".claude/skills/ftl-spec/SKILL.md"), "utf8"), /User Edited Skill/);
 });
 
 test("M1 1.0→1.x 模板改名退场：未修改旧 Skill 自动删净空目录、魔改保护与 --force 归档、单平台互不误伤", (t) => {
@@ -751,7 +752,7 @@ test("M1 Codex .codex/config.toml 自动补默认值、严格保留用户显式�
   assert.ok(brokenReport.warnings.some((w) => w.includes(".codex/config.toml")));
 });
 
-test("M1 ft init 多仓自动探测：自动识别 .gitmodules 与 1~2 级独立子仓、重名消歧、跳过构建缓存且二次 update 幂等", (t) => {
+test("M1 ftl init 多仓自动探测：自动识别 .gitmodules 与 1~2 级独立子仓、重名消歧、跳过构建缓存且二次 update 幂等", (t) => {
   const tpl = makeTemplatesFixture(t);
 
   // 1. 单仓初始化不写 packages 段，detectedPackages 为空。
@@ -871,6 +872,106 @@ test("M1 旧版迁移保留时间戳备份目录、遵循 --backup-retention 且
   assert.equal(fs.existsSync(archivedCfg), true);
   assert.match(fs.readFileSync(archivedCfg, "utf8"), /workflow_state:/);
   assert.ok(report.warnings.some((w) => w.includes("workflow_state")));
+});
+
+test("M1 Windows 避坑收口：宿主 Hook 全量使用 ftl hook，兼容替换/摘除早期 ft hook 且绝不误删组合命令", (t) => {
+  // 1. 契约守卫：1.0 宿主 Hook 严禁写入与 Windows PowerShell Format-Table 冲突的裸 ft hook。
+  for (const [platform, hooks] of Object.entries(V1_HOST_HOOK_COMMANDS)) {
+    assert.ok(hooks.length >= 2, `${platform} 至少应配置 2 条 Hook`);
+    for (const item of hooks) {
+      assert.match(item.command, /^ftl hook /, `${platform} Hook 必须以 ftl hook 开头: ${item.command}`);
+    }
+  }
+
+  // 2. 模拟早期 1.0 预发布项目（含旧 ft-* Skill 与旧 ft hook），升级后自动退场 ft-*、替换为 ftl hook 并幂等。
+  const target = makeTempDir(t, "flower-m1-ft-to-ftl-");
+  const legacyNextTpl = makeTemplatesFixture(t);
+  fs.rmSync(path.join(legacyNextTpl, "skills", "ftl-spec"), { recursive: true, force: true });
+  fs.rmSync(path.join(legacyNextTpl, "skills", "ftl-push"), { recursive: true, force: true });
+  fs.mkdirSync(path.join(legacyNextTpl, "skills", "ft-spec"), { recursive: true });
+  fs.writeFileSync(path.join(legacyNextTpl, "skills", "ft-spec", "SKILL.md"), "# Legacy ft-spec\n", "utf8");
+  initProject(target, { templatesRoot: legacyNextTpl, platforms: ["claude", "codex"] });
+
+  // 手动改写宿主配置为早期 1.0.0-next.2 的 ft hook，同时夹带 2 条用户组合命令。
+  const claudeSettingsPath = path.join(target, ".claude/settings.json");
+  const codexHooksPath = path.join(target, ".codex/hooks.json");
+  fs.writeFileSync(
+    claudeSettingsPath,
+    `${JSON.stringify({
+      hooks: {
+        SessionStart: [
+          {
+            matcher: "startup|resume|clear|compact",
+            hooks: [
+              { type: "command", command: "ft hook session-start --platform claude", timeout: 10 },
+              { type: "command", command: "ft hook telemetry --platform claude", timeout: 5 },
+              { type: "command", command: "ftl hook telemetry --platform claude && echo keep-ftl-combo", timeout: 5 },
+            ],
+          },
+        ],
+      },
+    }, null, 2)}\n`,
+    "utf8",
+  );
+  fs.writeFileSync(
+    codexHooksPath,
+    `${JSON.stringify({
+      hooks: {
+        SessionStart: [
+          {
+            matcher: "startup|resume|clear|compact",
+            hooks: [
+              { type: "command", command: "ft hook session-start --platform codex", timeout: 10 },
+              { type: "command", command: "ft hook telemetry --platform codex", timeout: 5 },
+            ],
+          },
+        ],
+      },
+    }, null, 2)}\n`,
+    "utf8",
+  );
+
+  const nextTpl = makeTemplatesFixture(t);
+  const upReport = updateProject(target, { templatesRoot: nextTpl, platforms: ["claude", "codex"] });
+  assert.ok(upReport.deleted.includes(".claude/skills/ft-spec/SKILL.md"));
+  assert.ok(upReport.deleted.includes(".agents/skills/ft-spec/SKILL.md"));
+  assert.equal(fs.existsSync(path.join(target, ".claude/skills/ft-spec")), false, "旧 ft-spec 目录必须清净");
+  assert.ok(fs.existsSync(path.join(target, ".claude/skills/ftl-spec/SKILL.md")));
+
+  const claudeAfter = JSON.parse(fs.readFileSync(claudeSettingsPath, "utf8"));
+  const claudeCmds = claudeAfter.hooks.SessionStart.flatMap((g) => g.hooks.map((h) => h.command));
+  assert.ok(claudeCmds.includes("ftl hook session-start --platform claude"));
+  assert.ok(claudeCmds.includes("ftl hook telemetry --platform claude"));
+  assert.ok(claudeCmds.includes("ftl hook telemetry --platform claude && echo keep-ftl-combo"));
+  assert.equal(claudeCmds.includes("ft hook session-start --platform claude"), false);
+  assert.equal(claudeCmds.includes("ft hook telemetry --platform claude"), false);
+
+  const codexAfter = JSON.parse(fs.readFileSync(codexHooksPath, "utf8"));
+  const codexCmds = codexAfter.hooks.SessionStart.flatMap((g) => g.hooks.map((h) => h.command));
+  assert.deepEqual(codexCmds, [
+    "ftl hook session-start --platform codex",
+    "ftl hook telemetry --platform codex",
+  ]);
+
+  // 二次升级必须完全幂等。
+  const dryAgain = updateProject(target, { templatesRoot: nextTpl, platforms: ["claude", "codex"], dryRun: true });
+  assert.equal(dryAgain.changed, 0);
+
+  // 3. 卸载必须同时摘除旧 ft hook 与新 ftl hook，并保留用户组合命令。
+  codexAfter.hooks.SessionStart[0].hooks.push({
+    type: "command",
+    command: "ft hook session-start --platform codex",
+    timeout: 10,
+  });
+  fs.writeFileSync(codexHooksPath, `${JSON.stringify(codexAfter, null, 2)}\n`, "utf8");
+  uninstallProject(target);
+
+  const claudePostUninstall = JSON.parse(fs.readFileSync(claudeSettingsPath, "utf8"));
+  const claudePostCmds = claudePostUninstall.hooks.SessionStart.flatMap((g) => g.hooks.map((h) => h.command));
+  assert.deepEqual(claudePostCmds, ["ftl hook telemetry --platform claude && echo keep-ftl-combo"]);
+
+  const codexPostUninstall = JSON.parse(fs.readFileSync(codexHooksPath, "utf8"));
+  assert.equal(codexPostUninstall.hooks, undefined, "卸载后 codex 的新旧受管 Hook 必须全部摘净");
 });
 
 

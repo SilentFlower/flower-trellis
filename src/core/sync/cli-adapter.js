@@ -87,7 +87,7 @@ export function printV1UpdateReport(report, output = console) {
     output.log(`· 已无缝续管内置可选垂直工具: ${report.transferredCommonSkills.join(", ")}`);
   }
   if (report.pluginHints.length > 0) {
-    output.log(`· 可选技术栈插件提示: ${report.pluginHints.map((id) => `ft plugin add ${id}`).join(" | ")}`);
+    output.log(`· 可选技术栈插件提示: ${report.pluginHints.map((id) => `ftl plugin add ${id}`).join(" | ")}`);
   }
   for (const warning of report.warnings || []) {
     output.log(`· 警告: ${warning}`);
@@ -119,7 +119,7 @@ export function runV1InitCommand(ctx, output = console) {
     }
     printSection(output, "【新增 / 更新】", report.addedOrUpdated);
     if (!dryRun) {
-      output.log("\n· 下一步: 打开 Claude Code / Codex 后可直接说「初始化项目规范」，由 `ft-spec` 从真实代码反推生成 `.trellis/spec/`");
+      output.log("\n· 下一步: 打开 Claude Code / Codex 后可直接说「初始化项目规范」，由 `ftl-spec` 从真实代码反推生成 `.trellis/spec/`");
     }
   }
   return report;

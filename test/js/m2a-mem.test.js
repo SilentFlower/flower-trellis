@@ -23,7 +23,7 @@ function makeTempDir(t, prefix) {
   return dir;
 }
 
-test("M2a ft mem search / recent / note 覆盖范围过滤、--since 日期过滤、Git 与双端本地会话项目隔离", (t) => {
+test("M2a ftl mem search / recent / note 覆盖范围过滤、--since 日期过滤、Git 与双端本地会话项目隔离", (t) => {
   const project = makeTempDir(t, "flower-m2a-mem-");
   const otherProject = makeTempDir(t, "flower-m2a-mem-other-");
   const fakeSessions = makeTempDir(t, "flower-m2a-sessions-");
@@ -134,13 +134,13 @@ test("M2a ft mem search / recent / note 覆盖范围过滤、--since 日期过�
   assert.equal(JSON.parse(cliRes.stdout).hits.length, 2);
 });
 
-test("M2a ft mem sessions / show 支持压缩长会话原文搜索、噪声过滤、超长 Codex 首行与 Git 开发者名兜底", (t) => {
+test("M2a ftl mem sessions / show 支持压缩长会话原文搜索、噪声过滤、超长 Codex 首行与 Git 开发者名兜底", (t) => {
   const project = makeTempDir(t, "flower-m2a-mem-v2-");
   const otherProject = makeTempDir(t, "flower-m2a-mem-v2-other-");
   const fakeSessions = makeTempDir(t, "flower-m2a-sessions-v2-");
   fs.mkdirSync(path.join(project, ".trellis"), { recursive: true });
 
-  // 1. 无 `.trellis/.developer` 时，`ft mem note` 自动回退 git config user.name。
+  // 1. 无 `.trellis/.developer` 时，`ftl mem note` 自动回退 git config user.name。
   spawnSync("git", ["init"], { cwd: project, stdio: "ignore" });
   spawnSync("git", ["config", "user.email", "bob@example.com"], { cwd: project, stdio: "ignore" });
   spawnSync("git", ["config", "user.name", "Bob Chen"], { cwd: project, stdio: "ignore" });
@@ -242,7 +242,7 @@ test("M2a ft mem sessions / show 支持压缩长会话原文搜索、噪声过�
   assert.throws(() => readProjectSession(project, "../escape", { env }), /非法会话引用/);
   assert.throws(() => readProjectSession(project, "other-proj-9999", { env }), /未在当前项目找到/);
 
-  // 6. CLI `ft mem sessions` 与 `ft mem show` 端到端验证。
+  // 6. CLI `ftl mem sessions` 与 `ftl mem show` 端到端验证。
   const cliSessions = spawnSync(
     process.execPath,
     [CLI, "mem", "sessions", "--target", project, "--json"],
@@ -260,7 +260,7 @@ test("M2a ft mem sessions / show 支持压缩长会话原文搜索、噪声过�
   assert.equal(JSON.parse(cliShow.stdout).entries[0].line, 3);
 });
 
-test("M2a ft mem 跨项目隔离：消除 Claude 目录名碰撞（app-one vs app_one）与 Linux 大小写目录串扰（Codex #3）", (t) => {
+test("M2a ftl mem 跨项目隔离：消除 Claude 目录名碰撞（app-one vs app_one）与 Linux 大小写目录串扰（Codex #3）", (t) => {
   const root = makeTempDir(t, "flower-m2a-mem-iso-");
   const appDash = path.join(root, "app-one");
   const appUnder = path.join(root, "app_one");

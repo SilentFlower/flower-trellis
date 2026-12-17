@@ -1,8 +1,8 @@
 /**
- * 异步可观测红队作业编排器（`ft red-team start | status | wait | send | recover | stop`）。
+ * 异步可观测红队作业编排器（`ftl red-team start | status | wait | send | recover | stop`）。
  *
  * 为什么在原有同步 `runRedTeam` 之上提供极简异步原语：
- * 1. 前台同步 `Bash(ft red-team ...)` 在宿主 UI 中会被折叠成静止灰框，用户体感“像卡死”，
+ * 1. 前台同步 `Bash(ftl red-team ...)` 在宿主 UI 中会被折叠成静止灰框，用户体感“像卡死”，
  *    主 Agent 也在整个 2~10 分钟里失去观测与中途纠偏能力；
  * 2. 本模块零常驻守护进程，直接复用 `runRedTeam`、`hc` 与 `.trellis/.runtime/red-team/jobs/<jobId>/`
  *    原子状态快照，支持分段 `wait` 实时回报工具进度与红队思考、卡住/快超时自动唤醒主 Agent、
@@ -53,7 +53,7 @@ export function resolveRedTeamJobPaths(realRoot, jobRef) {
     const lastAbs = resolveSafeProjectPath(realRoot, LAST_JOB_REL, { expectKind: "file" });
     const last = readJsonSafe(lastAbs);
     if (!last?.jobId) {
-      throw new Error("当前项目暂无最近一次异步红队作业（请先执行 ft red-team start）");
+      throw new Error("当前项目暂无最近一次异步红队作业（请先执行 ftl red-team start）");
     }
     jobId = String(last.jobId);
   }
@@ -149,8 +149,8 @@ export function computeJobAttention(job, options = {}) {
 
   if (job.status === "waiting_intervention") {
     const kind = job.intervention?.kind || "trust_prompt";
-    const attachCmd = job.terminalName ? `ft channel attach ${job.terminalName}` : null;
-    const recoverCmd = `ft red-team recover ${job.jobId} --headless --target ${JSON.stringify(job.projectRoot)}`;
+    const attachCmd = job.terminalName ? `ftl channel attach ${job.terminalName}` : null;
+    const recoverCmd = `ftl red-team recover ${job.jobId} --headless --target ${JSON.stringify(job.projectRoot)}`;
     return {
       key: `intervention:${kind}:${job.terminalName || ""}`,
       kind,
@@ -174,7 +174,7 @@ export function computeJobAttention(job, options = {}) {
   const idleSec = Math.max(0, Math.floor((nowMs - lastActMs) / 1000));
   const hardTimeoutSec = Number(job.hardTimeoutSec) || 600;
   const remainingSec = Math.max(0, hardTimeoutSec - elapsedSec);
-  const convergeCmd = `ft red-team send ${job.jobId} "时间即将耗尽，请立即停止调用新工具，直接基于已有源码证据输出最终结论与 VERDICT" --target ${JSON.stringify(job.projectRoot)}`;
+  const convergeCmd = `ftl red-team send ${job.jobId} "时间即将耗尽，请立即停止调用新工具，直接基于已有源码证据输出最终结论与 VERDICT" --target ${JSON.stringify(job.projectRoot)}`;
 
   // 1. 临近硬超时预警（已消耗 >= 60% 预算且剩余 <= min(90s, 25% hardTimeout)），留足窗口给主 Agent 发收口指令。
   const warnWindowSec = Math.min(90, Math.max(20, Math.floor(hardTimeoutSec * 0.25)));
@@ -191,13 +191,13 @@ export function computeJobAttention(job, options = {}) {
 
   // 2. 持续静默预警（比底层 stall_timeout 更早唤醒主 Agent 介入查屏或纠偏）。
   if (idleSec >= attentionIdleSec) {
-    const statusCmd = `ft red-team status ${job.jobId} --target ${JSON.stringify(job.projectRoot)}`;
+    const statusCmd = `ftl red-team status ${job.jobId} --target ${JSON.stringify(job.projectRoot)}`;
     return {
       key: `stalled:${Math.floor(idleSec / attentionIdleSec)}`,
       kind: "stalled",
       severity: "medium",
       message: `红队已连续 ${idleSec}s 无新工具动作或思考进展（当前工具:${job.currentTool || "none"}）`,
-      suggestedAction: "建议主 Agent 检查实时状态/屏幕输出；若疑似卡死或跑偏，可用 `ft red-team send` 干预或 `ft red-team recover` 切换模式",
+      suggestedAction: "建议主 Agent 检查实时状态/屏幕输出；若疑似卡死或跑偏，可用 `ftl red-team send` 干预或 `ftl red-team recover` 切换模式",
       suggestedCommand: statusCmd,
     };
   }
@@ -518,7 +518,7 @@ export function getRedTeamJobStatus(projectRoot, jobRef = "last", options = {}) 
     attention,
     ...(screenTail !== null ? { screenTail } : {}),
     attachCommand: job.terminalName && terminalAlive
-      ? `ft channel attach ${job.terminalName} --observe`
+      ? `ftl channel attach ${job.terminalName} --observe`
       : null,
   };
 }
@@ -677,7 +677,7 @@ export async function sendRedTeamJobMessage(projectRoot, jobRef, message, option
   const sessionId = job.sessionId || job.result?.sessionId || null;
   if (!sessionId) {
     throw new Error(
-      `作业 ${job.jobId} 当前没有可写入的活 TUI 终端，也尚未产出可续接的 sessionId（状态=${job.status}）；请稍等几秒或使用 \`ft red-team recover ${job.jobId} --headless\` 重启`,
+      `作业 ${job.jobId} 当前没有可写入的活 TUI 终端，也尚未产出可续接的 sessionId（状态=${job.status}）；请稍等几秒或使用 \`ftl red-team recover ${job.jobId} --headless\` 重启`,
     );
   }
 

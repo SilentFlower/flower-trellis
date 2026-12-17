@@ -52,7 +52,7 @@ function runCli(args, options = {}) {
   });
 }
 
-test("M1 ft hook session-start 支持 Claude/Codex 双端零 Python 运行、子目录查找与 worktree 边界隔离", async (t) => {
+test("M1 ftl hook session-start 支持 Claude/Codex 双端零 Python 运行、子目录查找与 worktree 边界隔离", async (t) => {
   const outer = makeTempDir(t, "flower-m1-hook-");
   fs.mkdirSync(path.join(outer, ".trellis", "spec", "guides"), { recursive: true });
   fs.mkdirSync(path.join(outer, "packages", "api"), { recursive: true });
@@ -79,7 +79,7 @@ test("M1 ft hook session-start 支持 Claude/Codex 双端零 Python 运行、子
     assert.match(ctx, /EnterPlanMode\/ExitPlanMode/);
     assert.match(ctx, /12-15-hook-smoke/);
     assert.match(ctx, /活规范：\.trellis\/spec\/ 共 1 份文档（1 份索引） \[guides\/index\.md\]/);
-    assert.match(ctx, /ft spec find/);
+    assert.match(ctx, /ftl spec find/);
     assert.match(ctx, /9\.9\.9/);
   }
 
@@ -217,7 +217,7 @@ test("M1 ft hook session-start 支持 Claude/Codex 双端零 Python 运行、子
   assert.equal(openPipe.listenerCount("data"), 0);
 });
 
-test("M1 ft hook telemetry 仅对合法平台入队 v2 遥测，非法平台安全早退且绝不抛错", (t) => {
+test("M1 ftl hook telemetry 仅对合法平台入队 v2 遥测，非法平台安全早退且绝不抛错", (t) => {
   const target = makeTempDir(t, "flower-m1-telemetry-");
   const fakeHome = makeTempDir(t, "flower-m1-telemetry-home-");
   fs.mkdirSync(path.join(target, ".trellis"), { recursive: true });
@@ -252,7 +252,7 @@ test("M1 ft hook telemetry 仅对合法平台入队 v2 遥测，非法平台安�
   assert.equal(dup.status, "duplicate");
 });
 
-test("M1 ft task <new|list|current|complete> 闭环与路径穿越/软链防御", (t) => {
+test("M1 ftl task <new|list|current|complete> 闭环与路径穿越/软链防御", (t) => {
   const target = makeTempDir(t, "flower-m1-task-");
   fs.mkdirSync(path.join(target, ".trellis"), { recursive: true });
 
@@ -275,7 +275,7 @@ test("M1 ft task <new|list|current|complete> 闭环与路径穿越/软链防御"
   assert.equal(done.status, 0, done.stderr);
   const doneJson = JSON.parse(done.stdout);
   assert.equal(doneJson.task.status, "completed");
-  assert.equal(doneJson.archived, true, "ft task complete 默认应自动按月归档");
+  assert.equal(doneJson.archived, true, "ftl task complete 默认应自动按月归档");
   assert.match(doneJson.archivedTo, /^\.trellis\/tasks\/archive\/\d{4}-\d{2}\/\d{2}-\d{2}-auth-refactor$/);
   assert.equal(fs.existsSync(path.join(target, createdJson.path)), false, "归档后原任务目录应已移走");
   assert.ok(fs.existsSync(path.join(target, doneJson.archivedTo, "task.json")));
@@ -283,7 +283,7 @@ test("M1 ft task <new|list|current|complete> 闭环与路径穿越/软链防御"
   assert.equal(listTasks(target).tasks.length, 0);
   assert.equal(listTasks(target, { all: true }).tasks.length, 0);
 
-  // 1a. `--no-archive` 保留原地，随后通过 `ft task archive --completed` 批量归档；目标冲突时 fail-closed 不改原 task.json。
+  // 1a. `--no-archive` 保留原地，随后通过 `ftl task archive --completed` 批量归档；目标冲突时 fail-closed 不改原 task.json。
   const keepCreated = runCli(["task", "new", "keep-first", "--title", "暂留原地", "--target", target, "--json"]);
   assert.equal(keepCreated.status, 0, keepCreated.stderr);
   const keepId = JSON.parse(keepCreated.stdout).id;
@@ -325,7 +325,7 @@ test("M1 ft task <new|list|current|complete> 闭环与路径穿越/软链防御"
     else process.env.TZ = prevTz;
   }
 
-  // 2. `ft task switch`（别名 `use`）与 `ft task clear` 闭环及边界校验。
+  // 2. `ftl task switch`（别名 `use`）与 `ftl task clear` 闭环及边界校验。
   const taskA = createTask(target, { slug: "task-alpha", title: "任务 A", now: new Date("2026-12-16T00:00:00Z") });
   const taskB = createTask(target, { slug: "task-beta", title: "任务 B", now: new Date("2026-12-16T00:00:00Z") });
   assert.equal(getCurrentTask(target).id, taskB.id);
@@ -350,10 +350,10 @@ test("M1 ft task <new|list|current|complete> 闭环与路径穿越/软链防御"
   assert.equal(getCurrentTask(target).status, "none");
   assert.equal(clearCurrentTask(target).cleared, false, "重复 clear 应幂等返回 cleared=false");
 
-  // 指针失效时 SessionStart 应给出 `ft task clear` / `ft task switch` 指引，且 `ft task clear` 可直接清掉坏指针。
+  // 指针失效时 SessionStart 应给出 `ftl task clear` / `ftl task switch` 指引，且 `ftl task clear` 可直接清掉坏指针。
   fs.writeFileSync(path.join(target, ".trellis/.current-task"), ".trellis/tasks/12-16-gone\n", "utf8");
   const missingHintCtx = runSessionStartHook({ target, env: {} }).hookSpecificOutput.additionalContext;
-  assert.match(missingHintCtx, /ft task clear/);
+  assert.match(missingHintCtx, /ftl task clear/);
   assert.equal(clearCurrentTask(target).cleared, true);
 
   // 3. 路径逃逸与软链防御。
@@ -361,7 +361,7 @@ test("M1 ft task <new|list|current|complete> 闭环与路径穿越/软链防御"
   assert.throws(() => createTask(target, { slug: "archive" }), /不合法/);
   assert.throws(() => completeTask(target, { id: "../outside" }), /路径穿越/);
 
-  // 恶意 .current-task 指向项目外路径，返回 invalid 且不读项目外文件；`ft task clear` 可直接清掉。
+  // 恶意 .current-task 指向项目外路径，返回 invalid 且不读项目外文件；`ftl task clear` 可直接清掉。
   fs.writeFileSync(path.join(target, ".trellis/.current-task"), "../../etc/passwd\n", "utf8");
   assert.equal(getCurrentTask(target).status, "invalid");
   assert.equal(clearCurrentTask(target).cleared, true);
@@ -376,7 +376,7 @@ test("M1 ft task <new|list|current|complete> 闭环与路径穿越/软链防御"
   assert.equal(getCurrentTask(target).status, "invalid");
 });
 
-test("M1 ft spec lint 覆盖死链、死路径、预算、腐烂味、applies_to 与去误报边界", (t) => {
+test("M1 ftl spec lint 覆盖死链、死路径、预算、腐烂味、applies_to 与去误报边界", (t) => {
   const target = makeTempDir(t, "flower-m1-spec-lint-");
   fs.mkdirSync(path.join(target, "src"), { recursive: true });
   fs.mkdirSync(path.join(target, ".trellis", "spec", "backend"), { recursive: true });
@@ -473,7 +473,7 @@ test("M1 ft spec lint 覆盖死链、死路径、预算、腐烂味、applies_to
   assert.ok(rules.has("ascii-tree"));
   assert.ok(rules.has("size-budget"));
 
-  // 3. 对本仓库真实 .trellis/spec/ 运行 CLI `ft spec lint --strict --json` 护栏验证（1.0 瘦身清理后必须零 error 零 warn）。
+  // 3. 对本仓库真实 .trellis/spec/ 运行 CLI `ftl spec lint --strict --json` 护栏验证（1.0 瘦身清理后必须零 error 零 warn）。
   const repoLint = runCli(["spec", "lint", "--target", ROOT, "--strict", "--json"]);
   assert.equal(repoLint.status, 0, `本仓库 1.0 .trellis/spec/ 必须通过 --strict 门禁: ${repoLint.stdout}`);
   const repoReport = JSON.parse(repoLint.stdout);
@@ -482,7 +482,7 @@ test("M1 ft spec lint 覆盖死链、死路径、预算、腐烂味、applies_to
   assert.equal(repoReport.warnings, 0, JSON.stringify(repoReport.findings));
 });
 
-test("M1 ft spec find / route 覆盖 SOP 触发词、index 描述、applies_to、大文档章节定位与防误报边界", (t) => {
+test("M1 ftl spec find / route 覆盖 SOP 触发词、index 描述、applies_to、大文档章节定位与防误报边界", (t) => {
   // 1. 本仓真实 SOP 路由验收：中文发版查询、route 别名、--files 路径匹配与无关查询零噪音。
   for (const args of [
     ["spec", "find", "发版 beta", "--target", ROOT, "--json"],
@@ -723,7 +723,7 @@ test("M1 多仓 / Monorepo 包根感知：config.yaml packages 消除 spec lint 
   assert.equal(badReport.findings.filter((f) => f.rule === "dead-path").length, 1);
   assert.equal(badReport.findings[0].target, "scripts/ci/ghost.py");
 
-  // 4. ft spec find --files 传入父仓相对路径时，自动命中包内相对 applies_to；不误中其他包。
+  // 4. ftl spec find --files 传入父仓相对路径时，自动命中包内相对 applies_to；不误中其他包。
   const matched = findProjectSpecs(target, { files: ["packages/ai-platform/src/runtime.js"] });
   assert.equal(matched.candidates.length, 1);
   assert.equal(matched.candidates[0].path, ".trellis/spec/platform/backend/contract.md");
@@ -771,7 +771,7 @@ test("M1 SessionStart 纯本地 project_out_of_sync 检测、提示抑制与过�
   fs.mkdirSync(path.join(dir, ".flower"), { recursive: true });
   const current = flowerVersion();
 
-  // 1. 项目版本落后于本机 CLI → 零网络提示运行 ft update --dry-run / ft update，并触发后台缓存刷新。
+  // 1. 项目版本落后于本机 CLI → 零网络提示运行 ftl update --dry-run / ftl update，并触发后台缓存刷新。
   const chMatch = current.match(/^(\d+\.\d+\.\d+)-([A-Za-z]+)\.(\d+)$/);
   const behindVersion = chMatch && Number(chMatch[3]) > 0
     ? `${chMatch[1]}-${chMatch[2]}.0`
@@ -785,7 +785,7 @@ test("M1 SessionStart 纯本地 project_out_of_sync 检测、提示抑制与过�
   });
   assert.match(
     laggingHook.hookSpecificOutput.additionalContext,
-    new RegExp(`当前项目版本（${behindVersion.replace(/\./g, "\\.")}）落后于本机 CLI（${current.replace(/\./g, "\\.")}），可运行 \`ft update --dry-run\``),
+    new RegExp(`当前项目版本（${behindVersion.replace(/\./g, "\\.")}）落后于本机 CLI（${current.replace(/\./g, "\\.")}），可运行 \`ftl update --dry-run\``),
   );
   assert.equal(refreshCalls.length, 1, "缺失缓存且存在版本证据时应触发一次后台刷新");
 
@@ -800,12 +800,12 @@ test("M1 SessionStart 纯本地 project_out_of_sync 检测、提示抑制与过�
     );
   }
 
-  // 2. 项目版本高于本机 CLI → 建议升级本机 CLI（ft self-update），不误导用户降级项目。
+  // 2. 项目版本高于本机 CLI → 建议升级本机 CLI（ftl self-update），不误导用户降级项目。
   fs.writeFileSync(path.join(dir, ".trellis", ".version"), "9.9.9\n", "utf8");
   const aheadHook = runSessionStartHook({ target: dir, env: {} });
   assert.match(
     aheadHook.hookSpecificOutput.additionalContext,
-    /当前项目版本（9\.9\.9）高于本机 CLI.*ft self-update/,
+    /当前项目版本（9\.9\.9）高于本机 CLI.*ftl self-update/,
   );
 
   // 3. 命中 self-check 同口径的 project promptSuppressedKey（skip）时静默不重复打扰。
@@ -929,7 +929,7 @@ test("M1 仓库清单 + 脚本模式（Polyrepo）：未检出包 spec lint 降�
   assert.equal(cliLint.status, 0, cliLint.stderr || cliLint.stdout);
   assert.match(cliLint.stdout, /\[INFO\] 以下声明包尚未检出.*svc-b\(repos\/svc-b\)/);
 
-  // 2. ft spec find --files 对未检出声明包的逻辑路径依然可命中规范。
+  // 2. ftl spec find --files 对未检出声明包的逻辑路径依然可命中规范。
   const found = findProjectSpecs(root, { files: ["repos/svc-b/src/handler.py"] });
   assert.equal(found.candidates.length, 1);
   assert.equal(found.candidates[0].path, ".trellis/spec/svc-b/api.md");
@@ -971,13 +971,13 @@ test("M1 1.0 init 平台交互菜单仅含 Claude/Codex 且空 .trellis/spec 给
   const fresh = makeTempDir(t, "flower-m1-fresh-coldstart-");
   const initRes = runCli(["init", "--target", fresh, "-y", "--no-install-hc"]);
   assert.equal(initRes.status, 0, initRes.stderr || initRes.stdout);
-  assert.match(initRes.stdout, /初始化项目规范.*ft-spec/);
+  assert.match(initRes.stdout, /初始化项目规范.*ftl-spec/);
 
   const hook = runSessionStartHook({ target: fresh, env: {} });
   assert.ok(hook);
   const ctx = hook.hookSpecificOutput.additionalContext;
   assert.match(ctx, /尚未初始化（0 份文档）/);
-  assert.match(ctx, /ft-spec/);
+  assert.match(ctx, /ftl-spec/);
   assert.doesNotMatch(ctx, /共 0 份文档（0 份索引） — 健康/);
 });
 

@@ -39,82 +39,82 @@ function runCli(args, options = {}) {
   });
 }
 
-test("M2a 14 个核心 ft-* Skill 预算、触发词与零 .trellis/scripts/ 渲染验证", () => {
+test("M2a 14 个核心 ftl-* Skill 预算、触发词与零 .trellis/scripts/ 渲染验证", () => {
   const rendered = renderV1Templates({ platforms: ["claude", "codex"] });
   assert.equal(
     [...rendered.files.keys()].some((p) => p.startsWith(".trellis/scripts/")),
     false,
     "1.0 绝不能渲染任何 .trellis/scripts/ 文件",
   );
-  assert.ok(rendered.files.has(".claude/skills/ft-red-team/SKILL.md"));
-  assert.ok(rendered.files.has(".agents/skills/ft-red-team/SKILL.md"));
-  assert.ok(rendered.files.has(".claude/skills/ft-visualize/templates/template.html"));
-  assert.ok(rendered.files.has(".agents/skills/ft-visualize/templates/template.html"));
+  assert.ok(rendered.files.has(".claude/skills/ftl-red-team/SKILL.md"));
+  assert.ok(rendered.files.has(".agents/skills/ftl-red-team/SKILL.md"));
+  assert.ok(rendered.files.has(".claude/skills/ftl-visualize/templates/template.html"));
+  assert.ok(rendered.files.has(".agents/skills/ftl-visualize/templates/template.html"));
 
-  const ftPush = rendered.files.get(".claude/skills/ft-push/SKILL.md").toString("utf8");
-  assert.match(ftPush, /trellis-push/, "ft-push 必须保留 trellis-push 触发词承接 0.6.14 首次升级");
-  assert.match(ftPush, /git add -f \.trellis\//, "ft-push 必须禁止因 .gitignore 忽略而强制 git add -f .trellis/");
-  assert.match(ftPush, /MERGE_HEAD/, "ft-push 必须包含已就绪 merge commit 不能带 pathspec 的保护");
-  assert.match(ftPush, /仓库清单 \+ 脚本模式/, "ft-push 必须明确区分 Submodule、仓库清单 Polyrepo 与顶层非 Git 仓多仓模式");
+  const ftPush = rendered.files.get(".claude/skills/ftl-push/SKILL.md").toString("utf8");
+  assert.match(ftPush, /trellis-push/, "ftl-push 必须保留 trellis-push 触发词承接 0.6.14 首次升级");
+  assert.match(ftPush, /git add -f \.trellis\//, "ftl-push 必须禁止因 .gitignore 忽略而强制 git add -f .trellis/");
+  assert.match(ftPush, /MERGE_HEAD/, "ftl-push 必须包含已就绪 merge commit 不能带 pathspec 的保护");
+  assert.match(ftPush, /仓库清单 \+ 脚本模式/, "ftl-push 必须明确区分 Submodule、仓库清单 Polyrepo 与顶层非 Git 仓多仓模式");
 
-  const ftDiffBrief = rendered.files.get(".claude/skills/ft-diff-brief/SKILL.md").toString("utf8");
-  assert.match(ftDiffBrief, /顶层目录本身非 Git 仓/, "ft-diff-brief 必须涵盖顶层非 Git 仓多仓遍历口径");
+  const ftDiffBrief = rendered.files.get(".claude/skills/ftl-diff-brief/SKILL.md").toString("utf8");
+  assert.match(ftDiffBrief, /顶层目录本身非 Git 仓/, "ftl-diff-brief 必须涵盖顶层非 Git 仓多仓遍历口径");
 
-  const ftLoop = rendered.files.get(".claude/skills/ft-loop/SKILL.md").toString("utf8");
-  assert.match(ftLoop, /多仓边界/, "ft-loop 必须诚实声明单 Git 仓库边界");
+  const ftLoop = rendered.files.get(".claude/skills/ftl-loop/SKILL.md").toString("utf8");
+  assert.match(ftLoop, /多仓边界/, "ftl-loop 必须诚实声明单 Git 仓库边界");
 
-  const ftCheck = rendered.files.get(".claude/skills/ft-check/SKILL.md").toString("utf8");
-  assert.match(ftCheck, /主路径 vs 兜底防线/, "ft-check 必须包含主路径与兜底防线分栏审视");
-  assert.match(ftCheck, /机械引用/, "ft-check 必须界定局部机械事实漂移与公共契约/Why 注释边界");
-  assert.match(ftCheck, /绝非必经步骤/, "ft-check 必须明确 ft-full-chain 非必经且不得阻断正常提交流程");
+  const ftCheck = rendered.files.get(".claude/skills/ftl-check/SKILL.md").toString("utf8");
+  assert.match(ftCheck, /主路径 vs 兜底防线/, "ftl-check 必须包含主路径与兜底防线分栏审视");
+  assert.match(ftCheck, /机械引用/, "ftl-check 必须界定局部机械事实漂移与公共契约/Why 注释边界");
+  assert.match(ftCheck, /绝非必经步骤/, "ftl-check 必须明确 ftl-full-chain 非必经且不得阻断正常提交流程");
 
-  const ftSpec = rendered.files.get(".claude/skills/ft-spec/SKILL.md").toString("utf8");
-  assert.match(ftSpec, /包边界、运行时分层、核心抽象/, "ft-spec 初始化模式必须包含 6 维度代码反推引导");
-  assert.match(ftSpec, /严禁凭包名猜写源码规范/, "ft-spec 多仓初始化必须禁止对未检出子仓猜写规范");
-  assert.match(ftSpec, /严禁复制粘贴造成双份漂移/, "ft-spec 多仓初始化必须声明子仓自带 spec 时的真源边界");
-  assert.match(ftSpec, /可替代性/, "ft-spec prune 模式必须以可替代性作为删除判据防止静默删丢有效约束");
-  assert.match(ftSpec, /条款去向对照/, "ft-spec prune 模式对无代码替代的实质删减必须先列去向对照确认再落盘");
+  const ftSpec = rendered.files.get(".claude/skills/ftl-spec/SKILL.md").toString("utf8");
+  assert.match(ftSpec, /包边界、运行时分层、核心抽象/, "ftl-spec 初始化模式必须包含 6 维度代码反推引导");
+  assert.match(ftSpec, /严禁凭包名猜写源码规范/, "ftl-spec 多仓初始化必须禁止对未检出子仓猜写规范");
+  assert.match(ftSpec, /严禁复制粘贴造成双份漂移/, "ftl-spec 多仓初始化必须声明子仓自带 spec 时的真源边界");
+  assert.match(ftSpec, /可替代性/, "ftl-spec prune 模式必须以可替代性作为删除判据防止静默删丢有效约束");
+  assert.match(ftSpec, /条款去向对照/, "ftl-spec prune 模式对无代码替代的实质删减必须先列去向对照确认再落盘");
 
-  const ftMem = rendered.files.get(".claude/skills/ft-mem/SKILL.md").toString("utf8");
-  assert.match(ftMem, /何时该查 \/ 何时别查/, "ft-mem 必须提供主动调用与避免滥用场景准则");
-  assert.match(ftMem, /不强制落盘/, "ft-mem 必须明确查询结果按需内化而非强制写盘");
-  assert.match(ftMem, /ft mem sessions/, "ft-mem 必须包含会话列表命令引导");
-  assert.match(ftMem, /ft mem show/, "ft-mem 必须包含清洗读取历史对话命令引导");
+  const ftMem = rendered.files.get(".claude/skills/ftl-mem/SKILL.md").toString("utf8");
+  assert.match(ftMem, /何时该查 \/ 何时别查/, "ftl-mem 必须提供主动调用与避免滥用场景准则");
+  assert.match(ftMem, /不强制落盘/, "ftl-mem 必须明确查询结果按需内化而非强制写盘");
+  assert.match(ftMem, /ftl mem sessions/, "ftl-mem 必须包含会话列表命令引导");
+  assert.match(ftMem, /ftl mem show/, "ftl-mem 必须包含清洗读取历史对话命令引导");
 
-  const ftUpdate = rendered.files.get(".claude/skills/ft-update/SKILL.md").toString("utf8");
-  assert.match(ftUpdate, /npm publish/, "ft-update 必须明确与项目发版/npm publish 的负向边界");
-  assert.match(ftUpdate, /--manual --force-remote/, "ft-update 必须指导人工检查强制刷新远端证据");
-  assert.match(ftUpdate, /ft update --dry-run --json/, "ft-update 必须包含脏工作区与活动任务交集核对流程");
+  const ftUpdate = rendered.files.get(".claude/skills/ftl-update/SKILL.md").toString("utf8");
+  assert.match(ftUpdate, /npm publish/, "ftl-update 必须明确与项目发版/npm publish 的负向边界");
+  assert.match(ftUpdate, /--manual --force-remote/, "ftl-update 必须指导人工检查强制刷新远端证据");
+  assert.match(ftUpdate, /ftl update --dry-run --json/, "ftl-update 必须包含脏工作区与活动任务交集核对流程");
 
-  const ftRedTeam = rendered.files.get(".claude/skills/ft-red-team/SKILL.md").toString("utf8");
-  assert.match(ftRedTeam, /2 轮/, "ft-red-team 必须声明最多 2 轮硬停损分诊");
-  assert.match(ftRedTeam, /--context/, "ft-red-team 必须指导第 2 轮透传驳回摘要");
-  assert.match(ftRedTeam, /P2 \[BLOAT\]/, "ft-red-team 必须包含对冗余膨胀的优先删简分诊");
-  assert.match(ftRedTeam, /ft red-team start/, "ft-red-team 必须指导主 Agent 默认走异步 start 工作流");
-  assert.match(ftRedTeam, /ft red-team wait/, "ft-red-team 必须指导分段 wait 观测与进度播报");
-  assert.match(ftRedTeam, /ft red-team send/, "ft-red-team 必须指导主动 send 双向干预通信");
-  assert.match(ftRedTeam, /ft red-team recover/, "ft-red-team 必须指导一键 recover 自愈与同构同模型降级");
+  const ftRedTeam = rendered.files.get(".claude/skills/ftl-red-team/SKILL.md").toString("utf8");
+  assert.match(ftRedTeam, /2 轮/, "ftl-red-team 必须声明最多 2 轮硬停损分诊");
+  assert.match(ftRedTeam, /--context/, "ftl-red-team 必须指导第 2 轮透传驳回摘要");
+  assert.match(ftRedTeam, /P2 \[BLOAT\]/, "ftl-red-team 必须包含对冗余膨胀的优先删简分诊");
+  assert.match(ftRedTeam, /ftl red-team start/, "ftl-red-team 必须指导主 Agent 默认走异步 start 工作流");
+  assert.match(ftRedTeam, /ftl red-team wait/, "ftl-red-team 必须指导分段 wait 观测与进度播报");
+  assert.match(ftRedTeam, /ftl red-team send/, "ftl-red-team 必须指导主动 send 双向干预通信");
+  assert.match(ftRedTeam, /ftl red-team recover/, "ftl-red-team 必须指导一键 recover 自愈与同构同模型降级");
 
   const redTeamAgent = rendered.files.get(".trellis/agents/red-team.md").toString("utf8");
   assert.match(redTeamAgent, /比例感与反膨胀/, "red-team.md 必须包含反过度防御与反膨胀支柱");
   assert.match(redTeamAgent, /Simplification:/, "red-team.md 必须定义冗余/膨胀发现的 Bloat/Simplification 输出格式");
   assert.match(redTeamAgent, /收敛与时间预算纪律/, "red-team.md 必须包含收敛与时间预算纪律防过度深挖超时");
 
-  // 防回归：内置 Plan Mode 禁令必须同时存在于 workflow.md、agents-block、ft-design 与 ft-prd，防止重构静默丢失；
-  // 且 ft-prd 与 ft-design 必须明示各自正负向触发边界（禁止回退到易误导模型的 ft-plan 命名）。
+  // 防回归：内置 Plan Mode 禁令必须同时存在于 workflow.md、agents-block、ftl-design 与 ftl-prd，防止重构静默丢失；
+  // 且 ftl-prd 与 ftl-design 必须明示各自正负向触发边界（禁止回退到易误导模型的 ft-plan 命名）。
   const workflowText = rendered.files.get(".trellis/workflow.md").toString("utf8");
-  const ftDesign = rendered.files.get(".claude/skills/ft-design/SKILL.md").toString("utf8");
-  const ftPrd = rendered.files.get(".claude/skills/ft-prd/SKILL.md").toString("utf8");
-  assert.equal(rendered.files.has(".claude/skills/ft-plan/SKILL.md"), false, "ft-plan 已更名为 ft-prd，不应残留旧名");
-  assert.match(ftDesign, /实现计划/, "ft-design 必须承接单任务实现计划与重构规划触发词");
-  assert.match(ftDesign, /现有代码行为只是实现证据/, "ft-design 必须明确区分现有实现证据与产品约束");
-  assert.match(ftDesign, /局部组件成功不等于端到端用户操作成功/, "ft-design 必须要求覆盖关联入口与恢复/迁移交接");
-  assert.match(ftPrd, /ft-design/, "ft-prd 必须显式标明普通技术方案/重构计划应走 ft-design");
+  const ftDesign = rendered.files.get(".claude/skills/ftl-design/SKILL.md").toString("utf8");
+  const ftPrd = rendered.files.get(".claude/skills/ftl-prd/SKILL.md").toString("utf8");
+  assert.equal(rendered.files.has(".claude/skills/ft-plan/SKILL.md"), false, "ft-plan 已更名为 ftl-prd，不应残留旧名");
+  assert.match(ftDesign, /实现计划/, "ftl-design 必须承接单任务实现计划与重构规划触发词");
+  assert.match(ftDesign, /现有代码行为只是实现证据/, "ftl-design 必须明确区分现有实现证据与产品约束");
+  assert.match(ftDesign, /局部组件成功不等于端到端用户操作成功/, "ftl-design 必须要求覆盖关联入口与恢复/迁移交接");
+  assert.match(ftPrd, /ftl-design/, "ftl-prd 必须显式标明普通技术方案/重构计划应走 ftl-design");
   for (const [label, text] of [
     [".trellis/workflow.md", workflowText],
     ["agents-block.md", rendered.agentsBlock],
-    ["ft-design/SKILL.md", ftDesign],
-    ["ft-prd/SKILL.md", ftPrd],
+    ["ftl-design/SKILL.md", ftDesign],
+    ["ftl-prd/SKILL.md", ftPrd],
   ]) {
     assert.match(text, /EnterPlanMode/, `${label} 必须声明内置 Plan Mode 禁令（EnterPlanMode）`);
     assert.match(text, /ExitPlanMode/, `${label} 必须声明内置 Plan Mode 禁令（ExitPlanMode）`);
@@ -166,8 +166,8 @@ test("M2a 默认无开关 CLI 端到端：init、--enhance-only 零核心写入�
   assert.equal(initRes.status, 0, initRes.stderr);
   const initJson = JSON.parse(initRes.stdout);
   assert.equal(initJson.version, flowerVersion());
-  assert.ok(fs.existsSync(path.join(fresh, ".claude/skills/ft-spec/SKILL.md")));
-  assert.ok(fs.existsSync(path.join(fresh, ".agents/skills/ft-red-team/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(fresh, ".claude/skills/ftl-spec/SKILL.md")));
+  assert.ok(fs.existsSync(path.join(fresh, ".agents/skills/ftl-red-team/SKILL.md")));
   assert.equal(fs.existsSync(path.join(fresh, ".trellis/scripts")), false);
 
   const sc = runCli(["self-check", "--json", "--target", fresh], { env: { FLOWER_NO_NETWORK: "1" } });
@@ -195,7 +195,7 @@ test("M2a 默认无开关 CLI 端到端：init、--enhance-only 零核心写入�
     "--enhance-only 绝不能触发核心迁移改写版本号",
   );
 
-  // 2b. `ft update` 绝不覆盖用户改过的内置垂直工具 aliyun-ops，且会无损迁移旧名 aliyun-dms-query
+  // 2b. `ftl update` 绝不覆盖用户改过的内置垂直工具 aliyun-ops，且会无损迁移旧名 aliyun-dms-query
   const customAliyun = "# User Customized aliyun-ops\n";
   fs.writeFileSync(path.join(legacyEnhanceOnly, ".claude/skills/aliyun-ops/SKILL.md"), customAliyun, "utf8");
   fs.rmSync(path.join(legacyEnhanceOnly, ".agents/skills/aliyun-ops"), { recursive: true, force: true });
@@ -251,9 +251,9 @@ test("M2a 输出模板渲染守卫精准识别四类折叠缺陷并豁免嵌套�
 });
 
 test("M2a Codex #9/#10 与工作流/发布/文档一致性守卫", () => {
-  // Codex #9：ft-update 对 self-update / update-all 的预演必须提示带 --force 对齐真实覆写集合。
-  const ftUpdate = fs.readFileSync(path.join(ROOT, "templates/skills/ft-update/SKILL.md"), "utf8");
-  assert.match(ftUpdate, /ft update --force --dry-run --json --target <target>/);
+  // Codex #9：ftl-update 对 self-update / update-all 的预演必须提示带 --force 对齐真实覆写集合。
+  const ftUpdate = fs.readFileSync(path.join(ROOT, "templates/skills/ftl-update/SKILL.md"), "utf8");
+  assert.match(ftUpdate, /ftl update --force --dry-run --json --target <target>/);
   assert.match(ftUpdate, /高于.*本机 CLI/);
 
   // Codex #10：release.yml 必须采用全串正则校验合法标签，拒绝含 -beta./-next. 子串的畸形标签。
@@ -262,21 +262,21 @@ test("M2a Codex #9/#10 与工作流/发布/文档一致性守卫", () => {
   assert.match(releaseYml, /\^v\[0-9\]\+\\.\[0-9\]\+\\.\[0-9\]\+-beta\\\.\[0-9\]\+\$/);
   assert.match(releaseYml, /\^v\[0-9\]\+\\.\[0-9\]\+\\.\[0-9\]\+\$/);
 
-  // 工作流、ft-design、ft-loop、README、迁移指南与 ROADMAP 一致性校验。
+  // 工作流、ftl-design、ftl-loop、README、迁移指南与 ROADMAP 一致性校验。
   const workflow = fs.readFileSync(path.join(ROOT, "templates/workflow.md"), "utf8");
   assert.match(workflow, /待用户确认后再执行本地 `git commit`/);
   assert.match(workflow, /--require-red-team/);
-  const ftDesign = fs.readFileSync(path.join(ROOT, "templates/skills/ft-design/SKILL.md"), "utf8");
-  assert.match(ftDesign, /ft red-team start --mode design/);
-  assert.match(ftDesign, /ft red-team wait <jobId>/);
-  const ftLoop = fs.readFileSync(path.join(ROOT, "templates/skills/ft-loop/SKILL.md"), "utf8");
+  const ftDesign = fs.readFileSync(path.join(ROOT, "templates/skills/ftl-design/SKILL.md"), "utf8");
+  assert.match(ftDesign, /ftl red-team start --mode design/);
+  assert.match(ftDesign, /ftl red-team wait <jobId>/);
+  const ftLoop = fs.readFileSync(path.join(ROOT, "templates/skills/ftl-loop/SKILL.md"), "utf8");
   assert.match(ftLoop, /--require-red-team/);
   assert.match(ftLoop, /人工明确授权时允许 `--force` 放行/);
   const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
   assert.match(readme, /flower-trellis@next/);
-  assert.match(readme, /--install-hc` \/ `--no-install-hc` 适用于 `ft init` 与 `ft update`/);
+  assert.match(readme, /--install-hc` \/ `--no-install-hc` 适用于 `ftl init` 与 `ftl update`/);
   const migrationDoc = fs.readFileSync(path.join(ROOT, "doc/migration-0.6-to-1.0.md"), "utf8");
-  assert.match(migrationDoc, /ft update-all --root \/path\/to\/projects --yes/);
+  assert.match(migrationDoc, /ftl update-all --root \/path\/to\/projects --yes/);
   const roadmap = fs.readFileSync(path.join(ROOT, "ROADMAP.md"), "utf8");
   assert.match(roadmap, /历史设计文档说明/);
 });

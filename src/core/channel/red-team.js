@@ -1,9 +1,9 @@
 /**
- * 一等公民物理只读红队审查编排器（`ft red-team`）。
+ * 一等公民物理只读红队审查编排器（`ftl red-team`）。
  *
  * 极简双轨架构：
  * 1. **轨 1（首选）· `herdr-core (hc)` 后台原版只读 TUI**：零弹窗运行原版 Claude/Codex，
- *    运行中随时 `ft channel attach --last` 实时围观（自动适配窗口尺寸，按 `Ctrl+\` 退围观绝不杀后台）；
+ *    运行中随时 `ftl channel attach --last` 实时围观（自动适配窗口尺寸，按 `Ctrl+\` 退围观绝不杀后台）；
  * 2. **轨 2（零依赖兜底）· Headless 流式管道**：未安装 `hc`、传 `--headless`、超 argv 上限或
  *    Windows `.cmd` 多行/环境隔离边界时，直连 `claude -p --output-format stream-json` / `codex exec --json`（stdin）。
  *
@@ -287,12 +287,12 @@ export function buildRecoveryHint(ctx) {
   const targetFlag = `--target ${shellQuoteArg(realRoot)}`;
   const inheritedHostModel = detectInheritedHostModel(host, { env });
   const modelFlag = inheritedHostModel ? ` --model ${shellQuoteArg(inheritedHostModel)}` : "";
-  const homogenousCommand = `ft red-team start --mode ${mode} --provider ${host}${modelFlag} ${targetFlag} "<原审查指令>"`;
+  const homogenousCommand = `ftl red-team start --mode ${mode} --provider ${host}${modelFlag} ${targetFlag} "<原审查指令>"`;
 
   if (INTERACTIVE_BLOCKER_KINDS.has(errorKind)) {
     const trustHint = provider ? formatTrustGuidance(provider, realRoot) : null;
-    const attachCommand = terminalName ? `ft channel attach ${terminalName}` : null;
-    const headlessCmd = `ft red-team start --headless --mode ${mode}${provider ? ` --provider ${provider}` : ""} ${targetFlag} "<原审查指令>"`;
+    const attachCommand = terminalName ? `ftl channel attach ${terminalName}` : null;
+    const headlessCmd = `ftl red-team start --headless --mode ${mode}${provider ? ` --provider ${provider}` : ""} ${targetFlag} "<原审查指令>"`;
     const actionLabel = {
       hooks_review: "完成 Hooks 审查确认（保留 hc 围观）或改用 headless 自动自愈",
       mcp_review: "完成项目 .mcp.json 确认（保留 hc 围观）或改用 headless 自动自愈",
@@ -314,10 +314,10 @@ export function buildRecoveryHint(ctx) {
   }
 
   if ((exitCode === 124 || exitCode === 125) && sessionId) {
-    const resumeCommand = `ft red-team --headless --mode ${mode}${provider ? ` --provider ${provider}` : ""} --resume ${sessionId} --hard-timeout 180 ${targetFlag} "停止调用新工具，立即基于已查证证据输出最终审查结论与 VERDICT"`;
+    const resumeCommand = `ftl red-team --headless --mode ${mode}${provider ? ` --provider ${provider}` : ""} --resume ${sessionId} --hard-timeout 180 ${targetFlag} "停止调用新工具，立即基于已查证证据输出最终审查结论与 VERDICT"`;
     return {
       action: "resume_and_converge",
-      summary: `已保留会话 ${sessionId}，可直接续接要求红队停止调工具并立即收口输出 VERDICT（建议后续使用 \`ft red-team start\` + \`wait\` + \`send\` 提前介入）`,
+      summary: `已保留会话 ${sessionId}，可直接续接要求红队停止调工具并立即收口输出 VERDICT（建议后续使用 \`ftl red-team start\` + \`wait\` + \`send\` 提前介入）`,
       suggestedCommand: resumeCommand,
       resumeCommand,
     };
@@ -347,12 +347,12 @@ export function buildRecoveryHint(ctx) {
       };
     }
     const installNote = errorKind === "provider_not_installed"
-      ? "请先安装 codex 或 claude CLI 并确保其在 PATH 中，再运行 `ft channel doctor` 检查环境"
-      : "请运行 `ft channel doctor` 检查登录态、模型名与网络";
+      ? "请先安装 codex 或 claude CLI 并确保其在 PATH 中，再运行 `ftl channel doctor` 检查环境"
+      : "请运行 `ftl channel doctor` 检查登录态、模型名与网络";
     return {
       action: "check_provider_health",
       summary: `${reasonText}（本机无可用同构后备或双端均不可用）；${installNote}，严禁静默跳过红队门禁`,
-      suggestedCommand: "ft channel doctor",
+      suggestedCommand: "ftl channel doctor",
     };
   }
 
@@ -897,7 +897,7 @@ export async function runRedTeam(projectRoot, options = {}) {
   if (options.resumeSessionId === "last") {
     const last = loadLastRedTeamSession(realRoot);
     if (!last?.sessionId) {
-      throw new Error("暂无可续接的最近一次红队会话（请先运行一次 ft red-team，或显式传入 --resume <session-id>）");
+      throw new Error("暂无可续接的最近一次红队会话（请先运行一次 ftl red-team，或显式传入 --resume <session-id>）");
     }
     effectiveOptions = {
       ...options,
@@ -1003,7 +1003,7 @@ export async function runRedTeam(projectRoot, options = {}) {
   let hcProbe = isStubBinary ? { available: false, bin: null } : probeHc(env, { platform });
   const wantsHc = requestedTransport === "auto" || requestedTransport === "hc";
 
-  // 首次执行 `ft red-team` 时若本机未装 `hc`，默认自动懒安装一次（带 24h 离线失败冷却，绝不阻断 headless 兜底）。
+  // 首次执行 `ftl red-team` 时若本机未装 `hc`，默认自动懒安装一次（带 24h 离线失败冷却，绝不阻断 headless 兜底）。
   let hcAutoInstallError = null;
   if (wantsHc && !isStubBinary && !effectiveOptions.hcLauncher && !hcProbe.available) {
     const ensureImpl = effectiveOptions.hcEnsureImpl || ensureHerdrCoreInstalled;
@@ -1059,7 +1059,7 @@ export async function runRedTeam(projectRoot, options = {}) {
         type: "transport_fallback",
         from: "hc",
         to: "headless",
-        reason: `未检测到 herdr-core (hc)${detail}，自动使用 headless 流式模式（随时可执行 \`ft channel setup\` 手动安装）`,
+        reason: `未检测到 herdr-core (hc)${detail}，自动使用 headless 流式模式（随时可执行 \`ftl channel setup\` 手动安装）`,
       });
     }
 

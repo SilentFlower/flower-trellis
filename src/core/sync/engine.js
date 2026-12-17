@@ -917,7 +917,7 @@ export function updateProject(projectRoot, options = {}) {
   }
 
   // 旧版（0.5.x / 0.6.x）历史 .trellis/workspace/ 日记在升 1.0 时统一归档至 .trellis/.legacy-preserved/；
-  // 1.0 常规升级与卸载仍通过 SACRED_USER_PREFIXES 保护用户主动 `ft mem note` 创建的新笔记。
+  // 1.0 常规升级与卸载仍通过 SACRED_USER_PREFIXES 保护用户主动 `ftl mem note` 创建的新笔记。
   const legacyWorkspacePlan = migration.isLegacy
     ? planLegacyWorkspaceArchive(realRoot)
     : { files: [], includeWorkspaceScope: false, removeEmptyDir: false, warning: null };
@@ -957,7 +957,7 @@ export function updateProject(projectRoot, options = {}) {
     }
   }
 
-  // 宿主配置文件外科手术清理 + 1.0 极简 ft hook 写入计划。
+  // 宿主配置文件外科手术清理 + 1.0 极简 ftl hook 写入计划。
   const hostPlan = planHostConfigSync(realRoot, {
     platforms: rendered.platforms,
     agentsBlock: rendered.agentsBlock,
@@ -1107,7 +1107,7 @@ export function updateProject(projectRoot, options = {}) {
     addedOrUpdated.push(".trellis/.version");
   }
   if (!migration.isLegacy && versionRelation === "ahead") {
-    warnings.push(`当前项目版本（${previousVersion}）高于本机 CLI（${nextVersion}），继续写入将把项目版本改为 ${nextVersion}，建议先运行 \`ft self-update\` 升级本机 CLI`);
+    warnings.push(`当前项目版本（${previousVersion}）高于本机 CLI（${nextVersion}），继续写入将把项目版本改为 ${nextVersion}，建议先运行 \`ftl self-update\` 升级本机 CLI`);
   } else if (!migration.isLegacy && versionRelation === "cross_channel") {
     warnings.push(`当前项目版本（${previousVersion}）与本机 CLI（${nextVersion}）处于不同预发布通道`);
   }
@@ -1282,7 +1282,7 @@ export function updateProject(projectRoot, options = {}) {
 }
 
 /**
- * 干净卸载 1.0 托管资产（按 `.trellis/.template-hashes.json` 删未改文件、保留用户修改与 spec/tasks/workspace、摘除 ft hook）。
+ * 干净卸载 1.0 托管资产（按 `.trellis/.template-hashes.json` 删未改文件、保留用户修改与 spec/tasks/workspace、摘除 ftl hook）。
  *
  * @param {string} projectRoot 目标项目根目录
  * @param {{dryRun?:boolean}} [options] 卸载选项

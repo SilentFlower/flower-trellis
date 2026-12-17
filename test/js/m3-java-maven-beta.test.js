@@ -1,7 +1,7 @@
 /**
  * M3（1.0.0-beta.1）自动化回归测试：
  * 1. `flower/java-maven` 迁移提示精准去误报（非 Java 0.6 仓与空探测目录不提示；根/子目录 `pom.xml` 或魔改旧脚本才提示；已安装不再重复提示）；
- * 2. `ft plugin add flower/java-maven` 端到端投影与跨版本升级重放（旧 1.0.0 精确锁 + 旧内容摘要可经 `ft update` 无损升级至 1.0.1 并刷新技能路径）；
+ * 2. `ftl plugin add flower/java-maven` 端到端投影与跨版本升级重放（旧 1.0.0 精确锁 + 旧内容摘要可经 `ftl update` 无损升级至 1.0.1 并刷新技能路径）；
  * 3. 默认零插件 1.0 项目可持久化 `lastRemote` 缓存，且 `hook.js` 不引入 `@inquirer/prompts` 静态依赖（保证 Node 18.17+ 兼容）；
  * 4. `maven_verify.py` 忽略 `.flower/` 与 `.codex/` 变动，且测试以 `-B` 运行绝不污染源码目录 `__pycache__`。
  */
@@ -89,7 +89,7 @@ test("M3 迁移提示去误报：非 Java 0.6.14 仓与历史 maven-verification
   assert.deepEqual(customizedPreview.pluginHints, ["flower/java-maven"]);
 });
 
-test("M3 flower/java-maven 端到端与跨版本重放：旧 1.0.0 精确锁 + 旧内容经 ft update 无损升至 1.0.1 并刷新脚本路径", (t) => {
+test("M3 flower/java-maven 端到端与跨版本重放：旧 1.0.0 精确锁 + 旧内容经 ftl update 无损升至 1.0.1 并刷新脚本路径", (t) => {
   const target = makeTempDir(t, "flower-m3-java-e2e-");
   fs.writeFileSync(path.join(target, "pom.xml"), "<project><modelVersion>4.0.0</modelVersion></project>\n", "utf8");
 
@@ -161,7 +161,7 @@ test("M3 flower/java-maven 端到端与跨版本重放：旧 1.0.0 精确锁 + �
   }
   fs.writeFileSync(statePath, `${JSON.stringify(stateJson, null, 2)}\n`, "utf8");
 
-  // 执行真实 ft update --json：必须刷新内置插件至 1.0.1、放宽精确锁、零告警、更新 SKILL.md 且不重复提示。
+  // 执行真实 ftl update --json：必须刷新内置插件至 1.0.1、放宽精确锁、零告警、更新 SKILL.md 且不重复提示。
   const afterUpgrade = runCli(["update", "--target", target, "--no-update-check", "--json"]);
   assert.equal(afterUpgrade.status, 0, `${afterUpgrade.stdout}\n${afterUpgrade.stderr}`);
   const afterJson = JSON.parse(afterUpgrade.stdout);
@@ -175,7 +175,7 @@ test("M3 flower/java-maven 端到端与跨版本重放：旧 1.0.0 精确锁 + �
   const refreshedSkill = fs.readFileSync(claudeSkillPath, "utf8");
   assert.ok(refreshedSkill.includes(scriptRel), "跨版本重放后必须把旧 SKILL.md 刷新为 1.0 脚本路径");
   assert.equal(refreshedSkill.includes(".trellis/scripts/maven_verify.py"), false);
-  assert.ok(fs.existsSync(scriptAbs), "ft update 重放后必须保持插件脚本完整");
+  assert.ok(fs.existsSync(scriptAbs), "ftl update 重放后必须保持插件脚本完整");
   assert.ok(afterJson.changed > 0, "重放实际修改了插件文件时 changed 计数应体现变更");
 
   // 补充边界 1：用户显式指定的版本范围上限（如 <=1.0.0）绝不可被 refreshBuiltins 静默改写为 ^1.0.1。
@@ -260,7 +260,7 @@ test("M3 1.0 零插件项目可落盘 lastRemote 缓存且 hook.js 保持轻量�
   assert.equal(hookSource.includes("update-check.js"), false, "hook.js 不得静态导入 update-check.js");
   assert.equal(hookSource.includes("@inquirer/prompts"), false, "hook.js 不得导入交互依赖");
 
-  // 2. 全新 1.0 零插件项目运行 `ft update --dry-run`（不传 --no-update-check）严格零写盘，不得创建 .flower/。
+  // 2. 全新 1.0 零插件项目运行 `ftl update --dry-run`（不传 --no-update-check）严格零写盘，不得创建 .flower/。
   const fresh = makeTempDir(t, "flower-m3-cache-");
   const initRes = runCli(["init", "--target", fresh, "-y", "--json"]);
   assert.equal(initRes.status, 0, `${initRes.stdout}\n${initRes.stderr}`);

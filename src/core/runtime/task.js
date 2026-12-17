@@ -1,5 +1,5 @@
 /**
- * Flower Trellis 1.0 极简任务管理运行时（`ft task <new|list|current|switch|clear|complete|archive>`）。
+ * Flower Trellis 1.0 极简任务管理运行时（`ftl task <new|list|current|switch|clear|complete|archive>`）。
  *
  * 为什么取代业务仓 `.trellis/scripts/task.py` + 98 KB `task_lifecycle.py`：
  * 1.0 彻底移除重型多状态机和业务仓 Python 脚本，只在跨天大需求时按需维护轻量的
@@ -208,7 +208,7 @@ export function switchTask(projectRoot, options = {}) {
     const runningLoop = readRunningLoopStateSafe(realRoot);
     if (runningLoop?.currentTaskId) {
       throw new Error(
-        `当前存在运行中的 ft loop（当前任务 ${runningLoop.currentTaskId}），禁止手工切换任务指针（请通过 ft loop next / stop 管理）`,
+        `当前存在运行中的 ftl loop（当前任务 ${runningLoop.currentTaskId}），禁止手工切换任务指针（请通过 ftl loop next / stop 管理）`,
       );
     }
   }
@@ -244,7 +244,7 @@ export function clearCurrentTask(projectRoot, options = {}) {
     const runningLoop = readRunningLoopStateSafe(realRoot);
     if (runningLoop?.currentTaskId) {
       throw new Error(
-        `当前存在运行中的 ft loop（当前任务 ${runningLoop.currentTaskId}），禁止手工清空任务指针（请通过 ft loop stop 停止循环）`,
+        `当前存在运行中的 ftl loop（当前任务 ${runningLoop.currentTaskId}），禁止手工清空任务指针（请通过 ftl loop stop 停止循环）`,
       );
     }
   }
@@ -368,7 +368,7 @@ export function archiveTask(projectRoot, options = {}) {
     const runningLoop = readRunningLoopStateSafe(realRoot);
     if (runningLoop && Object.prototype.hasOwnProperty.call(runningLoop.tasks || {}, info.id)) {
       throw new Error(
-        `任务 ${info.id} 正由运行中的 ft loop 托管，请待循环结束或执行 ft loop stop 后再归档`,
+        `任务 ${info.id} 正由运行中的 ftl loop 托管，请待循环结束或执行 ftl loop stop 后再归档`,
       );
     }
   }
@@ -441,7 +441,7 @@ export function completeTask(projectRoot, options = {}) {
     const runningLoop = readRunningLoopStateSafe(realRoot);
     if (runningLoop && Object.prototype.hasOwnProperty.call(runningLoop.tasks || {}, info.id)) {
       throw new Error(
-        `任务 ${info.id} 正由运行中的 ft loop 托管，禁止绕过循环直接完结（请使用 ft loop commit / fail / stop）`,
+        `任务 ${info.id} 正由运行中的 ftl loop 托管，禁止绕过循环直接完结（请使用 ftl loop commit / fail / stop）`,
       );
     }
   }

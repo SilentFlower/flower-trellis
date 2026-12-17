@@ -1,10 +1,10 @@
 /**
- * 1.0 宿主配置文件外科手术式清理与极简 `ft hook` 写入器。
+ * 1.0 宿主配置文件外科手术式清理与极简 `ftl hook` 写入器。
  *
  * 设计要点：
  * 1. 所有规划函数均为纯只读（零写盘），返回精确 `nextContent` 与变更清单，供 `--dry-run` 与事务快照使用；
  * 2. 清理旧 Hook / MCP / Marketplace / TOML 时校验实用归属特征，保留用户自配 Hook、MCP、环境变量与 AGENTS 块外正文；
- * 3. `.claude/settings.json` 与 `.codex/hooks.json` 仅挂 2 条极简 `ft hook` 命令，零 Python 依赖。
+ * 3. `.claude/settings.json` 与 `.codex/hooks.json` 仅挂 2 条极简 `ftl hook` 命令，零 Python 依赖，并避开 Windows PowerShell 内置 `ft` = `Format-Table` 别名冲突。
  */
 import fs from "node:fs";
 import { parse as parseToml } from "smol-toml";
@@ -28,22 +28,31 @@ const DEFAULT_CODEX_CONFIG_TOML = [
   "",
 ].join("\n");
 
-/** 1.0 宿主 Hook 命令定义。 */
+/** 1.0 宿主 Hook 命令定义（统一使用 `ftl` 避开 Windows PowerShell 内置 `ft` = `Format-Table` 别名冲突）。 */
 export const V1_HOST_HOOK_COMMANDS = Object.freeze({
   claude: Object.freeze([
-    Object.freeze({ type: "command", command: "ft hook session-start --platform claude", timeout: 10 }),
-    Object.freeze({ type: "command", command: "ft hook telemetry --platform claude", timeout: 5 }),
+    Object.freeze({ type: "command", command: "ftl hook session-start --platform claude", timeout: 10 }),
+    Object.freeze({ type: "command", command: "ftl hook telemetry --platform claude", timeout: 5 }),
   ]),
   codex: Object.freeze([
-    Object.freeze({ type: "command", command: "ft hook session-start --platform codex", timeout: 10 }),
-    Object.freeze({ type: "command", command: "ft hook telemetry --platform codex", timeout: 5 }),
+    Object.freeze({ type: "command", command: "ftl hook session-start --platform codex", timeout: 10 }),
+    Object.freeze({ type: "command", command: "ftl hook telemetry --platform codex", timeout: 5 }),
   ]),
 });
 
-/** 1.0 宿主 Hook 精确整命令白名单（避免误删用户拼接命令如 `ft hook ... && custom`）。 */
-const V1_EXACT_HOOK_COMMANDS = new Set(
-  Object.values(V1_HOST_HOOK_COMMANDS).flatMap((list) => list.map((item) => item.command)),
-);
+/** 早期 1.0 预发布版曾写入的 `ft hook` 精确整命令（升级与卸载时自动兼容替换/摘除）。 */
+const LEGACY_V1_FT_HOOK_COMMANDS = Object.freeze([
+  "ft hook session-start --platform claude",
+  "ft hook telemetry --platform claude",
+  "ft hook session-start --platform codex",
+  "ft hook telemetry --platform codex",
+]);
+
+/** 1.0 宿主 Hook 精确整命令白名单（避免误删用户拼接命令如 `ftl hook ... && custom` 或 `ft hook ... && custom`）。 */
+const V1_EXACT_HOOK_COMMANDS = new Set([
+  ...Object.values(V1_HOST_HOOK_COMMANDS).flatMap((list) => list.map((item) => item.command)),
+  ...LEGACY_V1_FT_HOOK_COMMANDS,
+]);
 
 const EXTRA_LEGACY_HOST_FILES = [
   ".cursor/hooks.json",
@@ -491,7 +500,7 @@ export function planHostConfigSync(realRoot, options) {
     }
   }
 
-  // 2. `.claude/settings.json` 与 `.codex/hooks.json`（清理旧项 + 写入 1.0 极简 ft hook）
+  // 2. `.claude/settings.json` 与 `.codex/hooks.json`（清理旧项 + 写入 1.0 极简 ftl hook）
   for (const [platform, rel] of [["claude", ".claude/settings.json"], ["codex", ".codex/hooks.json"]]) {
     const raw = readText(rel);
     if (!platforms.includes(platform) && !(cleanLegacy && raw !== null)) continue;
@@ -619,7 +628,7 @@ export function planHostConfigSync(realRoot, options) {
 }
 
 /**
- * 为 `uninstall` 与 1.0 `disable` 规划摘除 1.0 自有 `ft hook` 与 `AGENTS.md` 受管块的只读计划。
+ * 为 `uninstall` 与 1.0 `disable` 规划摘除 1.0 自有 `ftl hook`（含早期 `ft hook`）与 `AGENTS.md` 受管块的只读计划。
  *
  * @param {string} realRoot 项目根规范路径
  * @returns {{writes:Array<{path:string,content:string,removed:string[]}>,warnings:string[]}} 摘除计划
@@ -637,7 +646,7 @@ export function planHostConfigStrip(realRoot) {
     if (raw === null) continue;
     const parsed = parseJsonObject(raw);
     if (!parsed) {
-      warnings.push(`${rel} JSON 损坏，跳过摘除 ft hook`);
+      warnings.push(`${rel} JSON 损坏，跳过摘除 ftl hook`);
       continue;
     }
     const removed = [];

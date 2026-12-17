@@ -1,5 +1,5 @@
 /**
- * Flower Trellis 1.0 确定性 Spec 健康体检器（`ft spec lint`）。
+ * Flower Trellis 1.0 确定性 Spec 健康体检器（`ftl spec lint`）。
  *
  * 只做 100% 确定性跨语言体检（不做脆弱启发式）：
  * 1. `dead-link`（error）：Markdown 相对链接指向不存在文件或越界项目根；

@@ -92,7 +92,7 @@ test("M2b DAG 拓扑与 Open Questions 门禁、脏基线隔离（含预暂存�
   git(["add", extCompleted.path]);
   git(["commit", "-m", "chore: finish external dep"]);
 
-  // 连续用 ft task new 创建队列内未跟踪任务 A -> B -> C 与独立任务 D（验证不与 protectedBaseline 冲突）
+  // 连续用 ftl task new 创建队列内未跟踪任务 A -> B -> C 与独立任务 D（验证不与 protectedBaseline 冲突）
   const taskA = createTask(repo, { slug: "task-a", title: "Task A" });
   const taskB = createTask(repo, { slug: "task-b", title: "Task B" });
   const taskC = createTask(repo, { slug: "task-c", title: "Task C" });
@@ -288,7 +288,7 @@ test("M2b 红队门禁绑定（mode + diff 指纹 + 2 轮硬停损）与真实 C
   const committedTaskJson = JSON.parse(git(["show", `HEAD:${task1.path}/task.json`]));
   assert.equal(committedTaskJson.status, "completed", "必须真实提交进 Git HEAD，而非仅工作区更新");
 
-  // 6. 真实 CLI 子进程验证 `ft loop status --json` 与 `ft loop stop --reset`
+  // 6. 真实 CLI 子进程验证 `ftl loop status --json` 与 `ftl loop stop --reset`
   const stCli = spawnSync(process.execPath, [CLI, "loop", "status", "--target", repo, "--json"], {
     encoding: "utf8",
     env: { ...process.env, FLOWER_NO_TELEMETRY: "1" },
@@ -474,7 +474,7 @@ test("M2b Round 1 红队 10 项 P1 回归：--files 目录拦截、部分提交�
     "提交拦截后绝不能覆盖用户损坏的原 task.json",
   );
 
-  // 9. runLoopRedTeam 正确透传 open 选项（供 `ft loop red-team --open` 启动即弹窗实时观测）
+  // 9. runLoopRedTeam 正确透传 open 选项（供 `ftl loop red-team --open` 启动即弹窗实时观测）
   let receivedOpen = null;
   await runLoopRedTeam(webRoot, {
     mode: "design",
@@ -537,10 +537,10 @@ test("M2b Codex #5/#6 回归：--files 严禁脱离自有审查集合、活跃�
   );
 
   // Codex #6a：循环运行期间手工 switch / clear / complete / archive 受管任务全部被 CLI/runtime 阻断。
-  assert.throws(() => completeTask(repo, { id: t1.id }), /运行中的 ft loop/);
-  assert.throws(() => switchTask(repo, t2.id), /运行中的 ft loop/);
-  assert.throws(() => clearCurrentTask(repo), /运行中的 ft loop/);
-  assert.throws(() => archiveTask(repo, { id: t1.id }), /运行中的 ft loop/);
+  assert.throws(() => completeTask(repo, { id: t1.id }), /运行中的 ftl loop/);
+  assert.throws(() => switchTask(repo, t2.id), /运行中的 ftl loop/);
+  assert.throws(() => clearCurrentTask(repo), /运行中的 ftl loop/);
+  assert.throws(() => archiveTask(repo, { id: t1.id }), /运行中的 ftl loop/);
 
   // Codex #6b：外部手工篡改 task.json 为 completed 并做一笔无关 git commit，绝不能触发自愈推进并放行下游 t2。
   const t1JsonPath = path.join(repo, t1.path, "task.json");

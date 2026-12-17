@@ -2,8 +2,8 @@
  * 零依赖多仓 / Submodule / Polyrepo（仓库清单 + 脚本）工作区拓扑发现与状态检查工具。
  *
  * 为什么独立封装共享模块：
- * `ft init` 自动探测、`ft hook session-start` 拓扑注入、`ft spec lint` 未检出包降误报、
- * 以及 `ft red-team` 物理只读指纹（含顶层非 Git 聚合工作区）都需要一致的多仓边界判断；
+ * `ftl init` 自动探测、`ftl hook session-start` 拓扑注入、`ftl spec lint` 未检出包降误报、
+ * 以及 `ftl red-team` 物理只读指纹（含顶层非 Git 聚合工作区）都需要一致的多仓边界判断；
  * 统一以 `.trellis/config.yaml` 的 `packages` 为权威声明，并在未声明时通过 `.gitmodules`
  * 与 1~2 级嵌套 `.git` 目录兜底探测，无需耦合各团队私有仓库清单/同步脚本格式。
  */

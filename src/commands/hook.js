@@ -1,5 +1,5 @@
 /**
- * `ft hook <session-start|telemetry>` 命令入口（纯 Node.js，零 Python）。
+ * `ftl hook <session-start|telemetry>` 命令入口（纯 Node.js，零 Python）。
  */
 import { hasHelpFlag } from "../lib/cli-args.js";
 import {
@@ -35,7 +35,7 @@ function parseHookArgs(argv) {
 }
 
 /**
- * 执行 `ft hook` 子命令。
+ * 执行 `ftl hook` 子命令。
  *
  * @param {object} ctx `parseCliArgs()` 返回上下文
  * @param {{output?:{log:(msg:string)=>void,error:(msg:string)=>void},stdin?:NodeJS.ReadableStream}} [options] 测试注入项

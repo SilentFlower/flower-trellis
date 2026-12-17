@@ -6,7 +6,7 @@ applies_to: [src/core/channel/**, src/commands/channel.js, src/commands/red-team
 
 ## 极简双轨架构
 
-- **轨 1（首选）· `herdr-core (hc)` 持久终端**：由 `src/core/channel/hc-backend.js` 封装 `TerminalBackend` 接口（预留未来自研 Rust `ft-pty` 替换接缝）；后台零弹窗运行原版只读 Claude/Codex TUI，随时可用 `ft channel attach --last` 实时围观（`Ctrl+\` 退围观绝不杀后台；`--observe` 纯只读不改尺寸）。
+- **轨 1（首选）· `herdr-core (hc)` 持久终端**：由 `src/core/channel/hc-backend.js` 封装 `TerminalBackend` 接口（预留未来自研 Rust `ft-pty` 替换接缝）；后台零弹窗运行原版只读 Claude/Codex TUI，随时可用 `ftl channel attach --last` 实时围观（`Ctrl+\` 退围观绝不杀后台；`--observe` 纯只读不改尺寸）。
 - **轨 2（零依赖兜底）· Headless 流式管道**：由 `src/core/channel/headless-runner.js` 直连 `claude -p --output-format stream-json --verbose` 或 `codex exec --json`，Prompt 100% 走 UTF-8 LF `stdin`。
 
 ## 安全与跨平台硬红线
@@ -23,4 +23,4 @@ applies_to: [src/core/channel/**, src/commands/channel.js, src/commands/red-team
 - **结构化回合终态与 TUI 阻塞屏极速自愈**：`src/core/channel/tui-session-watcher.js` 只认 Codex `task_complete`/`turn_aborted`（按本轮随机 marker 绑定 `turn_id`）与 Claude `turn_duration`/静默 `end_turn`，Claude 只读调用默认附带 `--strict-mcp-config --permission-mode dontAsk` 跳过项目 `.mcp.json` 审批并阻断权限弹窗与外部可写 MCP；联合 `src/core/channel/trust-check.js` 在启动前只读预检目录信任与首次引导态（不越过 `.git` 边界，绝不篡改用户全局配置）及运行期 3~5 秒巡检 `hc read` 阻塞屏（目录信任 / `Hooks need review` / `.mcp.json` 确认 / Onboarding / API Key / 权限弹窗 / daemon 冲突 / 鉴权 / 模型不可用 / 额度耗尽）：`auto` 模式零干等无缝切 `headless` 并附信任指引；显式 `--hc` 异步模式保活终端并立刻触发 `waiting_intervention`，支持用户 `attach` 确认后自动续跑或主 Agent `recover --headless` 自愈；缺失 `VERDICT` 统一走只读 `headless` `stdin` `--resume` 追问 1 次并共享 `overallDeadlineMs`。
 - **异步观测、双向通信与异构缺失/故障降级**：`src/core/channel/red-team-jobs.js` 与 `src/core/channel/red-team-worker.js` 在 `.trellis/.runtime/red-team/jobs/` 提供零常驻进程、零 `hc` 强依赖异步原语（`start` / `status` / `wait` / `send` / `recover` / `stop`），`wait` 支持分段心跳并在阻塞屏/持续静默/临近硬超时/工具调用过密时主动提醒主 Agent 介入；`wait --json` / `start --json` 对无 `result` 的终态作业（如 `stopped` / `superseded`）与文本模式一致返回非零退出码（`11`）；`send` 在 `hc` 活终端走 `hc send`、在无头/超时会话走同 `sessionId` 无缝 `--resume`；异构主选未安装（`provider_not_installed`）或遇 `auth_failed`/`model_unavailable`/`quota_exceeded`/`rate_limit`/`network_error`/早期崩溃均立刻播报 `provider_fallback` 并自动降级同构同模型，所有非零退出均输出结构化 `recoveryHint`（`start` 遇即时失败直接返回非零退出码并展示引导）。
 - **默认自动安装 `hc`**：`src/core/channel/hc-installer.js` 在 `init` / `update` 与首次 `channel` / `red-team` 自动尝试安装；失败写入 24h 冷却文件并平滑降级 `headless`，绝不阻断主流程；测试入口 `scripts/run-js-tests.mjs` 统一注入 `FLOWER_NO_AUTO_INSTALL_HC=1`。
-- **防误杀保护**：`ft channel` 的破坏性子命令（`kill` / `rm` / `interrupt` / `wait`）必须显式传 `<target>` 或 `--last`；`hasHelpFlag` 仅检查 `--` 之前参数，避免截胡被托管命令自身的 `--help`。
+- **防误杀保护**：`ftl channel` 的破坏性子命令（`kill` / `rm` / `interrupt` / `wait`）必须显式传 `<target>` 或 `--last`；`hasHelpFlag` 仅检查 `--` 之前参数，避免截胡被托管命令自身的 `--help`。

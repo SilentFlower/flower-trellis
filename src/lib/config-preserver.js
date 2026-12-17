@@ -163,7 +163,7 @@ function parseYamlScalarValue(raw) {
  * 读取项目 `.trellis/config.yaml` 中声明的 `packages` 列表（零外部 YAML 依赖）。
  *
  * 为什么独立解析而非引入完整 YAML 依赖：
- * 1.0 运行时（`ft spec lint` / `ft spec find` / `ft red-team` 指纹）保持纯 Node.js 零外包依赖，
+ * 1.0 运行时（`ftl spec lint` / `ftl spec find` / `ftl red-team` 指纹）保持纯 Node.js 零外包依赖，
  * 只需稳定提取 `packages.<name>.path / type / git` 即可支持多仓与 Git Submodule 边界解析。
  *
  * @param {string} target 目标项目根目录

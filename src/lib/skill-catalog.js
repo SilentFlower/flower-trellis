@@ -426,7 +426,7 @@ function listCommonSkills(target) {
 }
 
 /**
- * 读取 1.0 核心 `ft-*` 工作流 skill 元数据（随 `init` / `update` 自动维护，菜单中只读展示）。
+ * 读取 1.0 核心 `ftl-*` 工作流 skill 元数据（随 `init` / `update` 自动维护，菜单中只读展示）。
  *
  * @param {string} target 目标项目根目录
  * @returns {{name: string, description: string, installed: boolean}[]} 核心 skill 清单

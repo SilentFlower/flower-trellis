@@ -1,5 +1,5 @@
 /**
- * 工具动作单行摘要格式化器（供 `ft red-team` 与 `ft loop red-team` 进度流共用，零额外依赖）。
+ * 工具动作单行摘要格式化器（供 `ftl red-team` 与 `ftl loop red-team` 进度流共用，零额外依赖）。
  */
 import path from "node:path";
 

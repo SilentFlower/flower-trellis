@@ -826,7 +826,7 @@ export async function plugin(ctx, options = {}) {
     ) {
       const controlState = inspectV1Control(ctx.target);
       if (controlState.status === "disabled" || controlState.status === "drifted") {
-        throw new Error(`项目当前处于 ${controlState.status} 状态，请先执行 ft enable 恢复后再变更 Plugin`);
+        throw new Error(`项目当前处于 ${controlState.status} 状态，请先执行 ftl enable 恢复后再变更 Plugin`);
       }
       const snapshot = createUpdateSnapshot(ctx.target);
       try {

@@ -54,27 +54,27 @@ function printVersion(cwd) {
 }
 
 function printHelp() {
-  console.log(`flower-trellis (ft) — 轻量高杠杆、100% MIT 净室 AI 工程协作框架
+  console.log(`flower-trellis (ftl) — 轻量高杠杆、100% MIT 净室 AI 工程协作框架
 
 用法:
-  ft [init] [--claude] [--codex] [--target <dir>]       初始化 1.0 精简工程框架
-  ft update [--dry-run] [--force] [--target <dir>]      升级项目（自动执行 0.6→1.0 事务迁移）
-  ft uninstall [--dry-run] [--target <dir>]             干净卸载受管资产
-  ft status | enable | disable [--target <dir>]         项目级极简开关
-  ft hook <session-start|telemetry>                     无 Python 宿主 Hook 运行时
-  ft task <new|list|current|switch|clear|complete|archive> 极简任务目录与自动归档管理
-  ft spec <find|lint> [args]                            Spec 活规范发现（SOP 路由）与确定性体检
-  ft channel <setup|doctor|run|ls|attach|read|send|open> herdr-core (hc) 持久终端与协作通道
-  ft red-team [--mode design|diff]                      物理只读跨端技术红队审查
-  ft loop <start|next|status|red-team|commit|fail|stop> 极简显式 DAG 任务循环与本地提交
-  ft mem <search|sessions|show|recent|note>             跨会话记忆检索与决策记录
-  ft plugin [add|update|remove|list|verify|...]         可选内置与外部 Plugin 管理
-  ft skill [--target <dir>]                             交互管理内置可选垂直工具技能
-  ft self-check --json [--manual] [--target <dir>]      输出启动更新检查 JSON
-  ft self-update --target <dir> --yes                   自更新 CLI + 同步项目
-  ft update-all --root <dir> --target <dir>             批量发现并更新多个项目
-  ft update-check <get|set|disable|enable|...>          管理启动更新策略
-  ft telemetry <status|enable|disable>                  管理匿名安装遥测
+  ftl [init] [--claude] [--codex] [--target <dir>]       初始化 1.0 精简工程框架
+  ftl update [--dry-run] [--force] [--target <dir>]      升级项目（自动执行 0.6→1.0 事务迁移）
+  ftl uninstall [--dry-run] [--target <dir>]             干净卸载受管资产
+  ftl status | enable | disable [--target <dir>]         项目级极简开关
+  ftl hook <session-start|telemetry>                     无 Python 宿主 Hook 运行时
+  ftl task <new|list|current|switch|clear|complete|archive> 极简任务目录与自动归档管理
+  ftl spec <find|lint> [args]                            Spec 活规范发现（SOP 路由）与确定性体检
+  ftl channel <setup|doctor|run|ls|attach|read|send|open> herdr-core (hc) 持久终端与协作通道
+  ftl red-team [--mode design|diff]                      物理只读跨端技术红队审查
+  ftl loop <start|next|status|red-team|commit|fail|stop> 极简显式 DAG 任务循环与本地提交
+  ftl mem <search|sessions|show|recent|note>             跨会话记忆检索与决策记录
+  ftl plugin [add|update|remove|list|verify|...]         可选内置与外部 Plugin 管理
+  ftl skill [--target <dir>]                             交互管理内置可选垂直工具技能
+  ftl self-check --json [--manual] [--target <dir>]      输出启动更新检查 JSON
+  ftl self-update --target <dir> --yes                   自更新 CLI + 同步项目
+  ftl update-all --root <dir> --target <dir>             批量发现并更新多个项目
+  ftl update-check <get|set|disable|enable|...>          管理启动更新策略
+  ftl telemetry <status|enable|disable>                  管理匿名安装遥测
 
 通用选项:
   --target <dir>              指定目标项目目录（默认当前目录）
@@ -182,7 +182,7 @@ async function main() {
       console.error("flower-trellis worktree 已下线：请直接使用原生 git worktree 或 Claude/Codex 宿主内置 worktree。");
       process.exitCode = 1;
     } else {
-      console.error(`❌ 未知命令:${cmd}（运行 ft --help 查看可用命令）`);
+      console.error(`❌ 未知命令:${cmd}（运行 ftl --help 查看可用命令）`);
       process.exitCode = 1;
     }
   } catch (err) {

@@ -635,7 +635,7 @@ test("五态版本关系统一：项目领先拒绝 --project-only 降级、跨�
     "拒绝降级后 .trellis/.version 必须保持原样",
   );
 
-  // 3. 跨通道（或仅版本差异）在 ft update --dry-run --json 中必须显式计入 .trellis/.version 变更与告警。
+  // 3. 跨通道（或仅版本差异）在 ftl update --dry-run --json 中必须显式计入 .trellis/.version 变更与告警。
   const crossTarget = fs.mkdtempSync(path.join(os.tmpdir(), "flower-cross-channel-"));
   t.after(() => fs.rmSync(crossTarget, { recursive: true, force: true }));
   runFlowerCli(["init", "-y", "--claude", "--no-install-hc", "--no-update-check", "--target", crossTarget]);

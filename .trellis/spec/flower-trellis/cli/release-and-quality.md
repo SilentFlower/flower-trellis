@@ -17,9 +17,9 @@ triggers: [发版, 发布, 发个版本, 新版本, release, publish, npm publis
 - 全量入口 `npm test` 依次执行：
   1. `scripts/run-js-tests.mjs`（自动注入 `FLOWER_NO_TELEMETRY=1`、`FLOWER_NO_AUTO_INSTALL_HC=1`，零外网依赖）；
   2. `scripts/check-v1-licenses.mjs`（MIT 与零上游/零 `node-pty` 门禁）；
-  3. `scripts/check-v1-budget.mjs`（`workflow.md` ≤ 6 KB、14 个 `ft-*` Skill ≤ 140 KB、4 类 Markdown 模板渲染守卫、业务仓框架脚本目录 = 0 B）。
+  3. `scripts/check-v1-budget.mjs`（`workflow.md` ≤ 6 KB、14 个 `ftl-*` Skill ≤ 140 KB、4 类 Markdown 模板渲染守卫、模板零裸 `ft` 命令/旧 `ft-*` 名称防回退守卫、业务仓框架脚本目录 = 0 B）。
 - 断言必须验证真实行为、退出码与磁盘状态，拒绝只验证 mock 被调用的自嗨测试；Windows 专属用例（`test/js/telemetry-windows.test.js`）不可引用已删除的 0.6 Python 资产。
-- 本仓 `.trellis/spec/` 本身受 `test/js/m1-runtime.test.js` 的 `ft spec lint --strict` 校验，任何改动不得引入死链、死路径或超预算膨胀。
+- 本仓 `.trellis/spec/` 本身受 `test/js/m1-runtime.test.js` 的 `ftl spec lint --strict` 校验，任何改动不得引入死链、死路径或超预算膨胀。
 
 ## 发版 SOP（本地把关 + CI OIDC 发布）
 

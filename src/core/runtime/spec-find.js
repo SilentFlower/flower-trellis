@@ -1,5 +1,5 @@
 /**
- * Flower Trellis 1.0 纯 Node.js 轻量 Spec / SOP 发现器（`ft spec find` / `ft spec route`）。
+ * Flower Trellis 1.0 纯 Node.js 轻量 Spec / SOP 发现器（`ftl spec find` / `ftl spec route`）。
  *
  * 为什么取代旧版 `.trellis/scripts/spec_router.py` 并留在 CLI 内：
  * 1. 业务仓 `.trellis/scripts/` 保持 0 B、零 Python 依赖、跨平台开箱即用；

@@ -1,7 +1,7 @@
 /**
  * 原版交互式 Codex / Claude TUI 官方本地落盘 JSONL 监听器。
  *
- * 用于 `ft red-team` 默认 `tui` 传输模式：在右侧分屏弹出原版只读 TUI 供人类实时旁观与接管，
+ * 用于 `ftl red-team` 默认 `tui` 传输模式：在右侧分屏弹出原版只读 TUI 供人类实时旁观与接管，
  * 同时主进程通过监听官方落盘文件自动收回完整回复、`sessionId` 与 `VERDICT`，实现闭环。
  */
 import fs from "node:fs";

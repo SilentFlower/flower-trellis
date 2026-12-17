@@ -2,7 +2,7 @@
  * 轻量零依赖版本解析、比较与更新通道推荐工具。
  *
  * 为什么单独从 `update-check.js` 拆出：
- * `ft hook session-start` / `ft hook telemetry` 每次宿主会话启动都会被高频触发，
+ * `ftl hook session-start` / `ftl hook telemetry` 每次宿主会话启动都会被高频触发，
  * 必须保持极速冷启动且严格遵守 `engines.node >= 18.17.0`；若静态导入 `update-check.js`，
  * 会连带拉入 `@inquirer/prompts`（依赖 Node 20.12+ 才提供的 `util.styleText`），导致低版本 Node 直接加载崩溃。
  */

@@ -59,7 +59,7 @@ test("npm tarball 资产边界正确且解包副本可在无 keyring 时运行",
     "src/plugin/authoring/templates/rd-guide/verify-integration-review.mjs",
     "templates/workflow.md",
     "templates/agents/red-team.md",
-    "templates/skills/ft-red-team/SKILL.md",
+    "templates/skills/ftl-red-team/SKILL.md",
   ]) assert.equal(files.has(required), true, `tarball 缺少 ${required}`);
   for (const file of files) {
     assert.equal(path.isAbsolute(file), false, `tarball 出现绝对路径:${file}`);

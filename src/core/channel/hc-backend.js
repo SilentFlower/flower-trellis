@@ -60,7 +60,7 @@ function findInPath(names, env, platform) {
  *
  * 为什么除 `PATH` 外还要探测默认安装目录：
  * `install.sh` 默认装入 `~/.local/bin/hc` 但不改 shell 启动文件，Windows `install.ps1` 装入
- * `%LOCALAPPDATA%\Programs\herdr-core\hc.exe`；显式兜底扫描可让 `ft init` / `ft channel setup`
+ * `%LOCALAPPDATA%\Programs\herdr-core\hc.exe`；显式兜底扫描可让 `ftl init` / `ftl channel setup`
  * 刚装完立刻可用，无需用户重开终端。
  *
  * @param {NodeJS.ProcessEnv} [env] 环境变量
@@ -135,7 +135,7 @@ function execHcJson(args, options = {}) {
   const spawnSyncImpl = options.spawnSyncImpl || spawnSync;
   const resolved = options.bin ? { bin: options.bin } : resolveHcBinary(env, platform);
   if (!resolved) {
-    throw new Error("未检测到 herdr-core (hc)，请先执行 `ft channel setup` 一键安装");
+    throw new Error("未检测到 herdr-core (hc)，请先执行 `ftl channel setup` 一键安装");
   }
 
   const res = spawnSyncImpl(resolved.bin, args, {
@@ -316,7 +316,7 @@ export function hcAttach(target, options = {}) {
   const spawnSyncImpl = options.spawnSyncImpl || spawnSync;
   const resolved = options.bin ? { bin: options.bin } : resolveHcBinary(env, platform);
   if (!resolved) {
-    throw new Error("未检测到 herdr-core (hc)，请先执行 `ft channel setup` 一键安装");
+    throw new Error("未检测到 herdr-core (hc)，请先执行 `ftl channel setup` 一键安装");
   }
   const args = ["attach"];
   if (options.observe) args.push("--observe");
@@ -456,7 +456,7 @@ export function hcRm(target, options = {}) {
 }
 
 /**
- * 查找当前项目正在运行的最新红队 `hc` 终端（供 `ft channel open --last` / `attach --last` 优先实时挂载）。
+ * 查找当前项目正在运行的最新红队 `hc` 终端（供 `ftl channel open --last` / `attach --last` 优先实时挂载）。
  *
  * @param {string} projectTag 项目短标签（由 `computeProjectTag` 生成）
  * @param {{env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function}} [options] 选项

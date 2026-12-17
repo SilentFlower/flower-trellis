@@ -1,8 +1,8 @@
 /**
- * 纯 Node.js 零交互依赖的后台远程版本缓存刷新器（供 `ft hook session-start` 异步 detached 唤起）。
+ * 纯 Node.js 零交互依赖的后台远程版本缓存刷新器（供 `ftl hook session-start` 异步 detached 唤起）。
  *
  * 为什么独立于 `update-check.js` / `self-check.js`：
- * 1. `update-check.js` 静态导入 `@inquirer/prompts`（依赖 Node 20.12+），而 `ft hook` 必须遵守 `engines.node >= 18.17.0`；
+ * 1. `update-check.js` 静态导入 `@inquirer/prompts`（依赖 Node 20.12+），而 `ftl hook` 必须遵守 `engines.node >= 18.17.0`；
  * 2. 后台刷新只负责拉取轻量 `dist-tags` 并写回 `.flower/update-check.tmp`，绝不写入 `lastPromptedAt` 误触发 24 小时提示冷却。
  */
 import fs from "node:fs";

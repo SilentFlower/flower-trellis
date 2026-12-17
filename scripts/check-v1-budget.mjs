@@ -3,10 +3,11 @@
  *
  * 硬性红线：
  * 1. `templates/workflow.md` ≤ 6 KB；
- * 2. `templates/skills/` 精准包含 14 个 `ft-*` 核心 Skill，且总字节数 ≤ 140 KB；
- * 3. `ft-push/SKILL.md` frontmatter `description` 保留 `trellis-push` 触发词；
+ * 2. `templates/skills/` 精准包含 14 个 `ftl-*` 核心 Skill，且总字节数 ≤ 140 KB；
+ * 3. `ftl-push/SKILL.md` frontmatter `description` 保留 `trellis-push` 触发词；
  * 4. `renderV1Templates` 产出零 `.trellis/scripts/` 文件；
- * 5. Skill 中的 `` ```markdown `` 对话输出模板无终端/GFM 折叠缺陷（连续裸段落、`•` 伪列表、未包 YAML、列表承载编号条目）。
+ * 5. Skill 中的 `` ```markdown `` 对话输出模板无终端/GFM 折叠缺陷（连续裸段落、`•` 伪列表、未包 YAML、列表承载编号条目）；
+ * 6. 1.0 渲染模板（workflow / agents-block / config / 14 个 Skill）零残留裸 `ft <cmd>` 与旧 `ft-*` 名称（防 Windows PowerShell `Format-Table` 别名碰撞）。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -18,21 +19,24 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MAX_WORKFLOW_BYTES = 6 * 1024;
 const MAX_SKILLS_TOTAL_BYTES = 140 * 1024;
 const EXPECTED_SKILLS = [
-  "ft-break-loop",
-  "ft-channel",
-  "ft-check",
-  "ft-design",
-  "ft-diff-brief",
-  "ft-full-chain",
-  "ft-loop",
-  "ft-mem",
-  "ft-prd",
-  "ft-push",
-  "ft-red-team",
-  "ft-spec",
-  "ft-update",
-  "ft-visualize",
+  "ftl-break-loop",
+  "ftl-channel",
+  "ftl-check",
+  "ftl-design",
+  "ftl-diff-brief",
+  "ftl-full-chain",
+  "ftl-loop",
+  "ftl-mem",
+  "ftl-prd",
+  "ftl-push",
+  "ftl-red-team",
+  "ftl-spec",
+  "ftl-update",
+  "ftl-visualize",
 ];
+
+// 防止模板中手滑写回与 Windows PowerShell `Format-Table` 冲突的裸 `ft` 命令或已更名的旧 `ft-*` Skill 名称。
+const FORBIDDEN_TEMPLATE_FT_RE = /(?<![A-Za-z0-9_])ft(?: (?:init|update|uninstall|status|enable|disable|self-check|self-update|update-all|plugin|telemetry|channel|red-team|loop|mem|hook|task|spec|update-check|skill|-v|--version|-h|--help|<)|-(?:break-loop|channel|check|design|diff-brief|full-chain|loop|mem|prd|push|red-team|spec|update|visualize|\*))/g;
 
 const OUTPUT_TEMPLATE_HINTS = {
   "bare-paragraph": "连续裸段落行会在终端/GFM 中折叠成一整段，请改用 `- **字段**：值` 列表项",
@@ -190,8 +194,8 @@ export function runV1BudgetCheck() {
     const meta = parseSkillFrontmatter(content);
     if (meta.name !== name) errors.push(`SKILL.md frontmatter name 不匹配: ${name} -> ${meta.name}`);
     if (!meta.description) errors.push(`SKILL.md frontmatter description 为空: ${name}`);
-    if (name === "ft-push" && !String(meta.description || "").includes("trellis-push")) {
-      errors.push("ft-push description 必须保留 trellis-push 触发词以承接 0.6.14 首次升级提示");
+    if (name === "ftl-push" && !String(meta.description || "").includes("trellis-push")) {
+      errors.push("ftl-push description 必须保留 trellis-push 触发词以承接 0.6.14 首次升级提示");
     }
     const findings = scanOutputTemplateMarkdown(content, `templates/skills/${name}/SKILL.md`);
     for (const item of findings) {
@@ -203,9 +207,22 @@ export function runV1BudgetCheck() {
   }
 
   const rendered = renderV1Templates({ platforms: ["claude", "codex"] });
-  for (const rel of rendered.files.keys()) {
+  const textArtifacts = [
+    ["templates/agents-block.md", rendered.agentsBlock],
+    ["templates/config.yaml", rendered.defaultConfigYaml],
+  ];
+  for (const [rel, buf] of rendered.files) {
     if (rel === ".trellis/scripts" || rel.startsWith(".trellis/scripts/")) {
       errors.push(`1.0 渲染产出禁止写入 .trellis/scripts/: ${rel}`);
+    }
+    if (!rel.endsWith(".html") && !rel.startsWith(".agents/skills/")) {
+      textArtifacts.push([rel, buf.toString("utf8")]);
+    }
+  }
+  for (const [label, text] of textArtifacts) {
+    const matches = [...text.matchAll(FORBIDDEN_TEMPLATE_FT_RE)].map((m) => m[0]);
+    if (matches.length > 0) {
+      errors.push(`模板含与 Windows PowerShell 冲突的裸 ft 命令或旧 ft-* 名称 (${label}): ${matches.slice(0, 5).join(", ")}`);
     }
   }
 
@@ -221,6 +238,6 @@ if (entry === fileURLToPath(import.meta.url)) {
     process.exit(1);
   }
   console.log(
-    `✓ 1.0 预算门禁通过: workflow.md=${result.wfBytes} B (≤6 KB), 14 ft-* skills=${(result.totalSkillBytes / 1024).toFixed(1)} KB (≤140 KB), output-templates=0 缺陷, .trellis/scripts/=0 B`,
+    `✓ 1.0 预算门禁通过: workflow.md=${result.wfBytes} B (≤6 KB), 14 ftl-* skills=${(result.totalSkillBytes / 1024).toFixed(1)} KB (≤140 KB), output-templates=0 缺陷, .trellis/scripts/=0 B`,
   );
 }

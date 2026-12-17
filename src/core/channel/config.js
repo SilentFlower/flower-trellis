@@ -159,7 +159,7 @@ function getLastRedTeamPath(realRoot) {
 }
 
 /**
- * 持久化最近一次红队审查的会话记录（供 `ft red-team --resume last` 与 `ft channel open --last` 使用）。
+ * 持久化最近一次红队审查的会话记录（供 `ftl red-team --resume last` 与 `ftl channel open --last` 使用）。
  *
  * @param {string} projectRoot 项目根目录
  * @param {{provider:string,model?:string|null,sessionId?:string|null,mode?:string,verdict?:string|null,terminalName?:string|null}} record 会话记录

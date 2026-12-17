@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { queueTelemetryEvent, flushTelemetryQueue, telemetryQueueStatus } from "../../src/lib/telemetry-queue.js";
 
-test("Windows 原生队列、后台进程断流与无 Python `ft hook telemetry` 入口", { skip: process.platform !== "win32" }, async () => {
+test("Windows 原生队列、后台进程断流与无 Python `ftl hook telemetry` 入口", { skip: process.platform !== "win32" }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "flower-native-telemetry-"));
   try {
     const env = { ...process.env, XDG_CONFIG_HOME: path.join(root, "config"), FLOWER_NO_TELEMETRY: "" };
@@ -33,7 +33,7 @@ test("Windows 原生队列、后台进程断流与无 Python `ft hook telemetry`
     assert.match(result.stdout, /parent-ended/);
     assert.ok(Date.now() - started < 5000);
 
-    // 验证 1.0 纯 Node.js `ft hook telemetry` 在 Windows 含中文与空格路径下零 Python 静默入队。
+    // 验证 1.0 纯 Node.js `ftl hook telemetry` 在 Windows 含中文与空格路径下零 Python 静默入队。
     const target = path.join(root, "项目 with spaces");
     fs.mkdirSync(path.join(target, ".trellis"), { recursive: true });
     fs.writeFileSync(path.join(target, ".trellis", ".version"), "1.0.0\n", "utf8");

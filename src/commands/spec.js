@@ -1,5 +1,5 @@
 /**
- * `ft spec` 命令入口（`lint` 健康体检 + `find`/`route` 活规范与 SOP 发现，纯 Node.js 零外部依赖）。
+ * `ftl spec` 命令入口（`lint` 健康体检 + `find`/`route` 活规范与 SOP 发现，纯 Node.js 零外部依赖）。
  */
 import { hasHelpFlag } from "../lib/cli-args.js";
 import {
@@ -91,7 +91,7 @@ function parseFindArgs(argv) {
 }
 
 /**
- * 执行 `ft spec` 子命令。
+ * 执行 `ftl spec` 子命令。
  *
  * @param {object} ctx `parseCliArgs()` 返回上下文
  * @param {{output?:{log:(msg:string)=>void,error:(msg:string)=>void}}} [options] 测试输出注入

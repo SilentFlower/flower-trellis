@@ -1,5 +1,5 @@
 /**
- * `ft mem` 跨会话记忆检索与决策记录命令入口。
+ * `ftl mem` 跨会话记忆检索与决策记录命令入口。
  */
 import { hasHelpFlag } from "../lib/cli-args.js";
 import {
@@ -14,14 +14,14 @@ function printMemHelp(output = console) {
   output.log(`flower-trellis mem — 轻量跨会话记忆检索（零外部依赖）
 
 用法:
-  ft mem search <query> [--scope all|workspace|tasks|spec] [--since YYYY-MM-DD]
+  ftl mem search <query> [--scope all|workspace|tasks|spec] [--since YYYY-MM-DD]
                         [--limit <n>] [--include-git] [--include-sessions]
                         [--max-sessions <n>] [--include-summaries] [--target <dir>] [--json]
-  ft mem sessions [--provider all|claude|codex] [--since YYYY-MM-DD] [--limit <n>] [--target <dir>] [--json]
-  ft mem show <session> [--around <line>] [--context <n>] [--tail <n>] [--limit <n>]
+  ftl mem sessions [--provider all|claude|codex] [--since YYYY-MM-DD] [--limit <n>] [--target <dir>] [--json]
+  ftl mem show <session> [--around <line>] [--context <n>] [--tail <n>] [--limit <n>]
                         [--include-summaries] [--target <dir>] [--json]
-  ft mem recent [--limit <n>] [--target <dir>] [--json]
-  ft mem note <text> [--title <title>] [--developer <name>] [--target <dir>] [--json]`);
+  ftl mem recent [--limit <n>] [--target <dir>] [--json]
+  ftl mem note <text> [--title <title>] [--developer <name>] [--target <dir>] [--json]`);
 }
 
 function parseIntArg(flag, raw) {
@@ -78,7 +78,7 @@ function parseMemArgs(argv) {
 }
 
 /**
- * 执行 `ft mem` 命令。
+ * 执行 `ftl mem` 命令。
  *
  * @param {string[]} argv 原始子命令参数
  * @returns {Promise<void>}
@@ -139,7 +139,7 @@ export async function mem(argv = []) {
       } else if (res.sessions.length === 0) {
         console.log("当前项目未发现本地 Claude/Codex 会话记录");
       } else {
-        console.log(`当前项目近期本地会话（共 ${res.sessions.length} 条，可用 \`ft mem show <会话引用>\` 查看清洗后对话）：`);
+        console.log(`当前项目近期本地会话（共 ${res.sessions.length} 条，可用 \`ftl mem show <会话引用>\` 查看清洗后对话）：`);
         for (const s of res.sessions) {
           const kb = (s.sizeBytes / 1024).toFixed(0);
           const preview = s.firstUserPrompt ? `  ${s.firstUserPrompt}` : "";
@@ -152,7 +152,7 @@ export async function mem(argv = []) {
     if (opts.subcommand === "show") {
       const sessionRef = opts.positionals[0];
       if (!sessionRef) {
-        throw new Error("缺少会话引用:用法 ft mem show <session> [--around <line>] [--context <n>] [--tail <n>]");
+        throw new Error("缺少会话引用:用法 ftl mem show <session> [--around <line>] [--context <n>] [--tail <n>]");
       }
       const res = readProjectSession(opts.target, sessionRef, {
         around: opts.around,

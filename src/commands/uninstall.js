@@ -5,7 +5,7 @@ function printUninstallHelp() {
   console.log(`flower-trellis uninstall — 干净卸载 1.0 受管资产（保留用户修改与 spec/tasks/workspace）
 
 用法:
-  ft uninstall [--target <dir>] [--dry-run] [--json]
+  ftl uninstall [--target <dir>] [--dry-run] [--json]
 
 选项:
   --dry-run       零写盘预览清理计划
@@ -14,7 +14,7 @@ function printUninstallHelp() {
 }
 
 /**
- * 执行 `ft uninstall`：按 1.0 三方哈希干净卸载并摘除宿主 `ft hook`。
+ * 执行 `ftl uninstall`：按 1.0 三方哈希干净卸载并摘除宿主 `ftl hook`。
  *
  * @param {object} ctx `parseCliArgs()` 返回上下文
  * @returns {Promise<void>}

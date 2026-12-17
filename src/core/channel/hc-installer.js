@@ -1,11 +1,11 @@
 /**
- * `herdr-core` (`hc`) 跨平台一键安装器（供 `ft channel setup` 与 `ft init` 交互式随装调用）。
+ * `herdr-core` (`hc`) 跨平台一键安装器（供 `ftl channel setup` 与 `ftl init` 交互式随装调用）。
  *
  * 设计考量：
  * 1. 严禁放进 `package.json` `postinstall`（守住 1.0 零 `postinstall` 门禁，且避免离线/CI 下 `npm install` 失败）；
  * 2. 通过 Node 内置 `fetch` 下载官方安装脚本到私有临时目录后执行，完整复用官方 SHA-256 校验、
  *    macOS 签名校验、Windows `conpty.dll` 释放与 `HKCU\Environment\Path` 注册逻辑；
- * 3. 安装失败只返回结构化诊断结果，绝不阻断 `ft init` 与 `headless` 兜底路径。
+ * 3. 安装失败只返回结构化诊断结果，绝不阻断 `ftl init` 与 `headless` 兜底路径。
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -130,7 +130,7 @@ export async function installHerdrCore(options = {}) {
       installDir: null,
       pathInEnv: false,
       scriptUrl: null,
-      hint: "当前平台暂无 herdr-core 预编译包，ft red-team 会自动使用零依赖 headless 流式模式。",
+      hint: "当前平台暂无 herdr-core 预编译包，ftl red-team 会自动使用零依赖 headless 流式模式。",
       error: `不支持的平台架构: ${platform}/${arch}`,
     };
   }
@@ -212,7 +212,7 @@ export async function installHerdrCore(options = {}) {
       installDir,
       pathInEnv: false,
       scriptUrl,
-      hint: "网络不可达时无需担心，ft red-team 会自动降级使用零依赖 headless 流式模式。",
+      hint: "网络不可达时无需担心，ftl red-team 会自动降级使用零依赖 headless 流式模式。",
       error: `下载 herdr-core 安装脚本失败: ${err?.message || String(err)}`,
     };
   }
@@ -253,7 +253,7 @@ export async function installHerdrCore(options = {}) {
         installDir,
         pathInEnv: false,
         scriptUrl,
-        hint: "可手动重跑 `ft channel setup`；未安装 hc 时 ft red-team 仍可正常以 headless 模式运行。",
+        hint: "可手动重跑 `ftl channel setup`；未安装 hc 时 ftl red-team 仍可正常以 headless 模式运行。",
         error: `安装 herdr-core 失败: ${detail}`,
       };
     }
@@ -313,7 +313,7 @@ export async function installHerdrCore(options = {}) {
       installDir,
       pathInEnv: false,
       scriptUrl,
-      hint: "未安装 hc 时 ft red-team 会自动使用 headless 模式，随时可重跑 `ft channel setup`。",
+      hint: "未安装 hc 时 ftl red-team 会自动使用 headless 模式，随时可重跑 `ftl channel setup`。",
       error: `写入或执行安装脚本失败: ${err?.message || String(err)}`,
     };
   } finally {
@@ -328,11 +328,11 @@ export async function installHerdrCore(options = {}) {
 }
 
 /**
- * 统一的 `herdr-core (hc)` 默认自动安装入口（供 `ft init`、`ft update`、`ft channel` 与 `ft red-team` 共用）。
+ * 统一的 `herdr-core (hc)` 默认自动安装入口（供 `ftl init`、`ftl update`、`ftl channel` 与 `ftl red-team` 共用）。
  *
  * 为什么自带 24 小时失败冷却而非每次联网硬等：
  * 在离线或受限内网环境中，首次自动安装失败后记录冷却时间戳，后续命令 0ms 跳过外联并直接走
- * `headless` 兜底；用户显式执行 `ft channel setup` 或传 `--install-hc` 时则忽略冷却立即重试。
+ * `headless` 兜底；用户显式执行 `ftl channel setup` 或传 `--install-hc` 时则忽略冷却立即重试。
  *
  * @param {{explicit?:boolean,skip?:boolean,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,arch?:string,cooldownFile?:string|null,cooldownMs?:number,probeImpl?:Function,installImpl?:Function,fetchImpl?:Function,spawnSyncImpl?:Function,onStart?:()=>void}} [options] 自动安装选项
  * @returns {Promise<{available:boolean,installed:boolean,alreadyInstalled:boolean,skipped:boolean,cooledDown:boolean,bin:string|null,version:string|null,hint:string|null,error:string|null}>} 安装结果（永不抛错）
@@ -401,7 +401,7 @@ export async function ensureHerdrCoreInstalled(options = {}) {
         cooledDown: true,
         bin: null,
         version: null,
-        hint: "上次自动安装未成功（冷却期内跳过外联，随时可手动执行 `ft channel setup` 重试）。",
+        hint: "上次自动安装未成功（冷却期内跳过外联，随时可手动执行 `ftl channel setup` 重试）。",
         error: activeCooldown.error || null,
       };
     }
@@ -454,7 +454,7 @@ export async function ensureHerdrCoreInstalled(options = {}) {
       cooledDown: false,
       bin: null,
       version: null,
-      hint: "未安装 hc 时 ft red-team 会自动使用 headless 模式，随时可手动执行 `ft channel setup`。",
+      hint: "未安装 hc 时 ftl red-team 会自动使用 headless 模式，随时可手动执行 `ftl channel setup`。",
       error: msg,
     };
   }

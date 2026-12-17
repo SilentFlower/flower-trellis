@@ -246,7 +246,7 @@ test("M2a hc-backend：二进制定位（PATH/默认目录/禁用开关）、环
   assert.ok(attachCall.args.includes("--observe") && attachCall.args.includes("--history"));
 });
 
-test("M2a hc-installer 与 ft init 一键随装引导：跨平台映射、dry-run、离线温和降级与成功校验", async (t) => {
+test("M2a hc-installer 与 ftl init 一键随装引导：跨平台映射、dry-run、离线温和降级与成功校验", async (t) => {
   const tmp = makeTempDir(t, "ft-hc-install-");
   assert.equal(detectHcInstallTarget("linux", "x64").target, "linux-x86_64");
   assert.equal(detectHcInstallTarget("darwin", "arm64").target, "macos-aarch64");
@@ -789,7 +789,7 @@ test("M2a runRedTeam 双轨全契约：hc 后台原版 TUI + headless 兜底 + �
   assert.ok(lastUnsetIdx < firstSetIdx, "POSIX env 要求所有 -u 选项必须位于 KEY=VAL 之前");
 });
 
-test("M2a CLI 端到端：`ft channel doctor/setup --dry-run` 与 `ft red-team --headless --json`", (t) => {
+test("M2a CLI 端到端：`ftl channel doctor/setup --dry-run` 与 `ftl red-team --headless --json`", (t) => {
   const stubDir = makeTempDir(t, "ft-cli-stubs-");
   const repo = makeTempDir(t, "ft-cli-repo-");
   initGitRepo(repo);
@@ -862,11 +862,11 @@ test("M2a 红队 Round 1 全部 P1/P2 与实战 UX 回归：追问指纹/禁误�
   assert.equal(rmDisabled.status, 1, "hc 禁用时 rm 绝不能返回 0");
   const killMissingTarget = spawnSync(process.execPath, [CLI, "channel", "kill"], { env: baseEnv, encoding: "utf8" });
   assert.equal(killMissingTarget.status, 1);
-  assert.match(killMissingTarget.stderr, /用法: ft channel kill <target>/);
+  assert.match(killMissingTarget.stderr, /用法: ftl channel kill <target>/);
   const interruptMissingTarget = spawnSync(process.execPath, [CLI, "channel", "interrupt"], { env: baseEnv, encoding: "utf8" });
   assert.equal(interruptMissingTarget.status, 1);
 
-  // 2. P1-15：`ft channel run -- node --help` 不被频道帮助截胡
+  // 2. P1-15：`ftl channel run -- node --help` 不被频道帮助截胡
   const runHelpPassthrough = spawnSync(process.execPath, [CLI, "channel", "run", "--", "node", "--help"], { env: baseEnv, encoding: "utf8" });
   assert.equal(runHelpPassthrough.status, 1, "hc 禁用时应透传执行并报 hc 未安装，而非打印频道帮助返回 0");
   assert.match(runHelpPassthrough.stderr, /herdr-core/);
@@ -1333,7 +1333,7 @@ process.stdout.write(JSON.stringify({ type: "result", result: "Audited with " + 
   assert.match(missingLocked.recoveryHint?.summary || "", /未检测到 codex CLI/);
   assert.match(missingLocked.recoveryHint?.homogenousCommand || "", /--provider claude --model claude-opus-4-6/);
 
-  // 7c. 双端均未安装时不得误推荐同构命令，直接引导安装并运行 ft channel doctor。
+  // 7c. 双端均未安装时不得误推荐同构命令，直接引导安装并运行 ftl channel doctor。
   const noneInstalled = await runRedTeam(repo, {
     host: "claude",
     transport: "headless",
@@ -1349,7 +1349,7 @@ process.stdout.write(JSON.stringify({ type: "result", result: "Audited with " + 
   assert.equal(noneInstalled.recoveryHint?.action, "check_provider_health");
   assert.match(noneInstalled.recoveryHint?.summary || "", /安装 codex 或 claude CLI/);
 
-  // 7d. 异步 CLI `ft red-team start --provider codex` 遇未安装时即时返回 exit 10 与恢复引导，不误导继续 wait。
+  // 7d. 异步 CLI `ftl red-team start --provider codex` 遇未安装时即时返回 exit 10 与恢复引导，不误导继续 wait。
   const startMissingCli = spawnSync(
     process.execPath,
     [CLI, "red-team", "start", "--host", "claude", "--provider", "codex", "--headless", "--target", repo, "Audit missing"],
@@ -1370,7 +1370,7 @@ process.stdout.write(JSON.stringify({ type: "result", result: "Audited with " + 
   assert.equal(startMissingCli.status, 10, startMissingCli.stderr || startMissingCli.stdout);
   assert.match(startMissingCli.stderr, /未检测到可用红队 Provider/);
   assert.match(startMissingCli.stderr, /--provider claude --model claude-opus-4-6/);
-  assert.doesNotMatch(startMissingCli.stdout, /下一步观测: ft red-team wait/);
+  assert.doesNotMatch(startMissingCli.stdout, /下一步观测: ftl red-team wait/);
 });
 
 test("M2a 异步红队观测、attention 主动介入、双向 send 通信与一键 recover 自愈闭环", async (t) => {
@@ -1531,13 +1531,13 @@ test("M2a 异步红队观测、attention 主动介入、双向 send 通信与一
     fallbackUsed: false,
   })?.action, "resume_and_converge");
 
-  // 2f. CLI `ft red-team start --help` / `wait --help` 零写盘退出 0。
+  // 2f. CLI `ftl red-team start --help` / `wait --help` 零写盘退出 0。
   for (const sub of ["start", "status", "wait", "send", "recover", "stop"]) {
     const h = spawnSync(process.execPath, [CLI, "red-team", sub, "--help"], { encoding: "utf8" });
-    assert.equal(h.status, 0, `ft red-team ${sub} --help 应返回 0`);
+    assert.equal(h.status, 0, `ftl red-team ${sub} --help 应返回 0`);
   }
 
-  // 2g. Codex #7：`ft red-team wait <stoppedJobId> --json` 对无 result 终态作业必须返回非零退出码（11），与文本模式一致。
+  // 2g. Codex #7：`ftl red-team wait <stoppedJobId> --json` 对无 result 终态作业必须返回非零退出码（11），与文本模式一致。
   const waitStoppedJson = spawnSync(
     process.execPath,
     [CLI, "red-team", "wait", recovered.snapshot.jobId, "--json", "--timeout", "1", "--target", repo],

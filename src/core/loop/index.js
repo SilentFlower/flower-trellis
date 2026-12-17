@@ -1,5 +1,5 @@
 /**
- * Flower Trellis 1.0 极简原生自动任务循环核心引擎（`ft loop`）。
+ * Flower Trellis 1.0 极简原生自动任务循环核心引擎（`ftl loop`）。
  *
  * 架构定位：
  * 严禁复刻原 4,485 行 `auto_loop.py`；以极简确定性状态机（状态落盘于 `.trellis/.runtime/loop/state.json`）
@@ -35,7 +35,7 @@ function runGit(cwd, args) {
 function resolveGitRoot(realRoot) {
   const res = runGit(realRoot, ["rev-parse", "--show-toplevel"]);
   if (res.status !== 0 || !res.stdout.trim()) {
-    throw new Error(`ft loop 必须在 Git 仓库中运行:${realRoot}`);
+    throw new Error(`ftl loop 必须在 Git 仓库中运行:${realRoot}`);
   }
   return canonicalRealpath(res.stdout.trim());
 }
@@ -219,7 +219,7 @@ export function loadLoopState(projectRoot) {
 }
 
 /**
- * 供 `ft hook session-start` 读取的轻量只读摘要（异常静默返回 null，绝不干扰宿主启动）。
+ * 供 `ftl hook session-start` 读取的轻量只读摘要（异常静默返回 null，绝不干扰宿主启动）。
  *
  * @param {string} projectRoot 项目根目录
  * @returns {{status:string,total:number,completed:number,blocked:number,failed:number,currentTaskId:string|null}|null} 活跃循环摘要
@@ -411,12 +411,12 @@ export function startLoop(projectRoot, options) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
   const existing = loadLoopState(realRoot);
   if (existing && existing.status === "running") {
-    throw new Error(`已有运行中的任务循环（${existing.id}），请先执行 ft loop status / ft loop stop --reset`);
+    throw new Error(`已有运行中的任务循环（${existing.id}），请先执行 ftl loop status / ftl loop stop --reset`);
   }
 
   const rawTasks = Array.isArray(options?.tasks) ? options.tasks : [];
   if (rawTasks.length === 0) {
-    throw new Error("请至少指定一个任务 ID:ft loop start <task1> [task2...]");
+    throw new Error("请至少指定一个任务 ID:ftl loop start <task1> [task2...]");
   }
 
   const order = [];
@@ -556,7 +556,7 @@ function isDependencySatisfied(state, depId) {
 export function nextLoopTask(projectRoot) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
   const state = loadLoopState(realRoot);
-  if (!state) throw new Error("当前没有已启动的任务循环（请先运行 ft loop start）");
+  if (!state) throw new Error("当前没有已启动的任务循环（请先运行 ftl loop start）");
   if (state.status !== "running") {
     return {
       status: state.status,
@@ -738,7 +738,7 @@ export function getLoopStatus(projectRoot) {
 
 function resolveActiveLoopTask(state, explicitId) {
   const id = explicitId ? normalizeTaskId(explicitId) : state.currentTaskId;
-  if (!id) throw new Error("当前无活跃任务（请先运行 ft loop next 或显式传入任务 ID）");
+  if (!id) throw new Error("当前无活跃任务（请先运行 ftl loop next 或显式传入任务 ID）");
   const task = state.tasks[id];
   if (!task) throw new Error(`任务不在当前循环队列中:${id}`);
   if (task.status !== "in_progress") {
@@ -1012,7 +1012,7 @@ export function commitLoopTask(projectRoot, options = {}) {
       throw new Error(`任务 ${task.id} 最近一次 diff 红队结果为 ${task.lastDiffRedTeam?.verdict || "未通过"}，请修复复核后再提交（或显式传 --allow-no-red-team）`);
     }
     if (rtStatus === "stale") {
-      throw new Error(`任务 ${task.id} 在 diff 红队 PASS 后代码又发生变动，请重跑 ft loop red-team --mode diff（或显式传 --allow-no-red-team）`);
+      throw new Error(`任务 ${task.id} 在 diff 红队 PASS 后代码又发生变动，请重跑 ftl loop red-team --mode diff（或显式传 --allow-no-red-team）`);
     }
     if (state.requireRedTeam && rtStatus !== "passed") {
       throw new Error(`当前循环已启用 --require-red-team，任务 ${task.id} 尚缺有效的 diff 红队 PASS（当前:${rtStatus}）`);
