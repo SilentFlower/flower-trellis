@@ -4,6 +4,23 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.9](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.8...v1.0.0-next.9) (2026-12-18)
+
+
+### 🐛 修复 Bug Fixes
+
+* **migration:** 补齐 0.6 早期退役脚本基线、规整旧 channel.worker_guard 并自动焕新纯默认 .codex/config.toml ([fec906a](https://github.com/SilentFlower/flower-trellis/commit/fec906a8eab4cbc61067e17847ad55b57b915f77))
+
+
+### ♻️ 重构 Refactor
+
+* **spec,templates:** 明晰 guides/ 跨仓与排障定位、收口 spec find 默认分类并清理本仓旧思考指南 ([53583d7](https://github.com/SilentFlower/flower-trellis/commit/53583d7ddd05fad509039d858122c6f15cf91e3a))
+
+
+### 🧰 维护 Maintenance
+
+* **trellis:** 同步本仓框架版本至 1.0.0-next.8 ([2ff000c](https://github.com/SilentFlower/flower-trellis/commit/2ff000c9744cf7b737b7f84af9e05c94543de6e8))
+
 ## [1.0.0-next.8](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.7...v1.0.0-next.8) (2026-12-18)
 
 
