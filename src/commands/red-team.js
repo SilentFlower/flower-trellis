@@ -152,7 +152,13 @@ function readPromptWithStdinFallback(positionals) {
   return "";
 }
 
-function printRecoveryHint(hint) {
+/**
+ * 输出红队结构化恢复引导信息至 stderr（供 `ftl red-team` 与 `ftl loop red-team` 复用）。
+ *
+ * @param {{summary?:string,attachCommand?:string,suggestedCommand?:string,trustHint?:string}|null|undefined} hint 恢复引导对象
+ * @returns {void}
+ */
+export function printRecoveryHint(hint) {
   if (!hint) return;
   console.error(`[red-team] 恢复引导: ${hint.summary}`);
   if (hint.attachCommand) console.error(`[red-team] 保留围观: ${hint.attachCommand}`);
@@ -160,14 +166,22 @@ function printRecoveryHint(hint) {
   if (hint.trustHint) console.error(`[red-team] 信任说明: ${hint.trustHint}`);
 }
 
-function printJobSnapshot(snap, options = {}) {
+/**
+ * 格式化输出异步红队作业实时快照（供 `ftl red-team` 与 `ftl loop red-team` 复用）。
+ *
+ * @param {object} snap 作业状态快照
+ * @param {{includeScreen?:boolean,prefix?:string}} [options] 显示选项
+ * @returns {void}
+ */
+export function printJobSnapshot(snap, options = {}) {
+  const prefix = options.prefix || "[red-team]";
   const stateLabel = snap.done
     ? snap.status.toUpperCase()
     : (snap.attention ? "ATTENTION_NEEDED" : snap.status.toUpperCase());
   const modelTag = snap.model ? ` (${snap.model})` : "";
   const fallbackTag = snap.fallbackUsed ? " [已降级同构]" : "";
   console.log(
-    `[red-team] STATE=${stateLabel} job=${snap.jobId} provider=${snap.provider || "-"}${modelTag}${fallbackTag} transport=${snap.transport || "-"} elapsed=${snap.elapsedSec}s/${snap.hardTimeoutSec}s tools=${snap.toolCount || 0}`,
+    `${prefix} STATE=${stateLabel} job=${snap.jobId} provider=${snap.provider || "-"}${modelTag}${fallbackTag} transport=${snap.transport || "-"} elapsed=${snap.elapsedSec}s/${snap.hardTimeoutSec}s tools=${snap.toolCount || 0}`,
   );
   if (snap.attachCommand) {
     console.log(`  · 实时围观: ${snap.attachCommand}（Ctrl+\\ 退围观绝不杀后台）`);

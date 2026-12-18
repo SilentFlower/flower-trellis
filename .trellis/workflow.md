@@ -23,10 +23,10 @@
 3. **写后 Diff 闸口（`ftl red-team --mode diff` + 真实行为验证，可独立触发）**：
    即使方案明确未走 `ftl-design`，只要触及跨层协议/迁移兼容、并发/防重，或大面积批量改写易出现单视角盲区，写完均须执行物理只读跨端红队（优先 Claude ↔ Codex 异构互审，对端不可用时自动降级同厂商独立只读上下文，**默认最多 2 轮停损**——2 轮后仍为 `REVISE` 则停止循环交由用户人工裁决），核验全路径对齐、跨层契约、并发/超时/回滚、测试真实性与反膨胀（仅在用户显式要求 UI + API + DB 真机联调/验收时按需调用 `ftl-full-chain`，绝非必经步骤）。
 
-## 尺度三：整版本需求拆包与自动批跑闭环（有需求文档时显式触发，零日常侵入）
+## 尺度三：整版本需求拆包与自动推进闭环（显式触发，零日常侵入）
 
 1. **`ftl-prd`**：面对整版本或大型原始需求文档时，执行需求拆包（Wave / 工作包 / 覆盖矩阵）、逐字保真提取 `prd.md` 与双向原文核对批量修正。
-2. **`ftl loop`**：显式 DAG 任务队列推进，内置脏基线隔离、`Open Questions` 启动门禁、上下文压缩断点续跑，以及严格的本地 `commit-only` 自动终态（严禁自动 push 或发布）。批跑红队门禁为显式可选项：加 `--require-red-team` 后由 CLI 在 `ftl loop commit` 硬阻断未通过 `diff PASS` 的任务（默认 2 轮停损，仅人工裁决显式 `--force` 可越界放行）。
+2. **`ftl loop`**：显式触发的**单任务挂机与多任务 DAG 批跑**闭环，内置脏基线隔离、`Open Questions` 启动门禁、上下文压缩断点续跑、异步观测红队（`ftl loop red-team start/wait/send/recover`）以及严格的本地 `commit-only` 自动终态（严禁自动 push 或发布）。批跑红队门禁为显式可选项：未加 `--require-red-team` 时由主 Agent 自主分诊放行；加 `--require-red-team` 后由 CLI 在 `ftl loop commit` 硬阻断未通过 `diff PASS` 的任务（默认 2 轮停损，仅人工裁决显式 `--force` 可越界放行）。
 
 ## 活规范与防腐烂纪律（`ftl-spec` + `ftl spec lint`）
 

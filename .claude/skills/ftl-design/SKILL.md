@@ -58,7 +58,7 @@ description: "复杂或高风险单任务的写前技术方案与实现计划设
 ```
 
 ### Step 3：写前只读红队闸口（最多 1 轮）
-对于高风险设计，把方案落盘到任务 `design.md`（或通过 `--context` 传入），按 `ftl-red-team` 异步协议发起写前只读红队并短窗等待（若处于 `ftl loop` 中可用 `ftl loop red-team --mode design` 绑定循环状态）：
+对于高风险设计，把方案落盘到任务 `design.md`（或通过 `--context` 传入），按 `ftl-red-team` 异步协议发起写前只读红队并短窗等待（若处于 `ftl loop` 中改用 `ftl loop red-team start --mode design` + `ftl loop red-team wait` 绑定循环状态）：
 ```bash
 ftl red-team start --mode design --file .trellis/tasks/<task>/design.md --json "审查设计是否存在过度设计、多余抽象/新表、与现有代码契约不符或回滚/并发缺口"
 # 按设计复杂度自主设置 --timeout（如 60~120s；提前终结或遇异常会立即返回）
@@ -70,7 +70,7 @@ ftl red-team wait <jobId> --timeout <sec> --json
 - 若 Step 1 无待决产品歧义，直接等红队收敛修订完 `design.md` 后再进入 Step 4 一次性请用户拍板（避免红队前后反复刷屏同一方案）。
 
 ### Step 4：输出一屏「开工 Brief」请用户拍板
-先用 1 句话交代详设文件路径与红队核心收紧点（如有），再在对话中展示合并定稿后的一屏精炼「开工 Brief」，待用户确认后再写第一行代码：
+先用 1 句话交代详设文件路径与红队核心收紧点（如有），再在对话中展示合并定稿后的一屏精炼「开工 Brief」，待用户确认后再写第一行代码（**`ftl loop` 例外**：处于活跃 `ftl loop` 中、Step 1 无未决产品歧义且详设与写前红队已收敛时，输出「开工 Brief」透明报备后直接进入实现，不停下干等拍板；仅出现新产品取舍或超任务范围的破坏性变更时才暂停或执行 `ftl loop fail`）：
 ```markdown
 ### 开工 Brief：<任务名>
 

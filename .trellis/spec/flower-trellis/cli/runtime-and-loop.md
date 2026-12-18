@@ -26,7 +26,7 @@ applies_to: [src/core/runtime/**, src/core/loop/**, src/core/mem/**, src/lib/ver
 - `src/core/loop/index.js` 状态仅存 `.trellis/.runtime/loop/state.json`，绝不向业务仓写入任何框架脚本目录。
 - **脏基线隔离与 `--files` 审查子集约束**：启动前快照工作区既有未提交/预暂存改动为受保护基线；单项提交强制使用 `--literal-pathspecs` + `git commit --only` 仅提交本任务文件，传入 `--files` 必须落在本项目前缀与当前任务自有改动集合内（禁止夹带未审查文件或队列中其他任务目录），若基线漂移则 fail-closed 拒绝；失败任务改动自动晋升保护。
 - **前置门禁、活跃循环任务锁与崩溃自愈校验**：启动前校验所有任务 `prd.md` 的 `Open Questions` 段落（存在未决项返 `exit 2`）；显式 DAG 合并与检环，单项失败只阻塞传递下游。循环运行期间 `src/core/runtime/task.js` 阻断对受管任务的手动 `switch` / `clear` / `complete` / `archive`；`commitLoopTask` 在写盘提交前持久化 `pendingCommit` 证据，`nextLoopTask` 仅在 `pendingCommit` 与真实 `HEAD` 提交文件集、commit subject 及红队状态全部吻合时才允许崩溃自愈推进，杜绝外部手工改态绕过依赖或红队。
-- **红队绑定与自动终态**：每次提交核对红队 `mode` 与工作区指纹绑定（`--require-red-team` 为显式 CLI 硬门禁，默认最多 2 轮停损，人工裁决显式 `--force` 方可越界放行）；自动循环终态严格止步于本地 `commit-only`，严禁自动 `git push` 或发布。
+- **红队异步观测绑定、门禁二分与自动终态**：`ftl loop red-team` 提供 `start / wait / status / send / recover / stop` 异步观测流（委托 `src/core/channel/red-team-jobs.js`，同时兼容旧同步直跑），并将返回快照中的 `attention` / `recoveryHint` 建议命令改写为 `ftl loop red-team ...` 防止挂机自愈脱离循环状态；仅对活跃或未产出合法结论的故障作业放行 `send` / `recover`（严禁对 `PASS`/`REVISE`/`stopped`/`superseded` 绕过 2 轮停损，`diff` 模式下代码漂移拒绝 `send`），启动竞态、`fail` 与 `stop`（含 `--reset`）均自动回收关联后台作业；`status` / `stop` 成功恒返 `0`。未开 `--require-red-team` 时红队供主 Agent 自主分诊放行（`REVISE`/`stale` 仅输出提示）；显式开启 `--require-red-team` 后由 CLI 硬阻断未通过 `diff PASS` 的任务，仅人工裁决传 `--force`（兼容 `--allow-no-red-team`）方可越界放行；自动循环终态严格止步于本地 `commit-only`，严禁自动 `git push` 或发布。
 
 ## `ftl mem`（轻量跨会话记忆）
 

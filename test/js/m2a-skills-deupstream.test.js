@@ -279,6 +279,17 @@ test("M2a Codex #9/#10 与工作流/发布/文档一致性守卫", () => {
   const ftLoop = fs.readFileSync(path.join(ROOT, "templates/skills/ftl-loop/SKILL.md"), "utf8");
   assert.match(ftLoop, /--require-red-team/);
   assert.match(ftLoop, /人工明确授权时允许 `--force` 放行/);
+  assert.match(ftLoop, /单任务显式挂机/);
+  assert.match(ftLoop, /ftl loop red-team start --mode diff/);
+  assert.match(ftLoop, /ftl loop red-team wait/);
+  assert.match(ftLoop, /ftl-check.*ftl-spec/);
+  assert.match(workflow, /单任务挂机与多任务 DAG 批跑/);
+  assert.match(workflow, /ftl loop red-team start\/wait\/send\/recover/);
+  assert.match(ftDesign, /ftl loop red-team start --mode design/);
+  assert.match(ftDesign, /\*\*`ftl loop` 例外\*\*：处于活跃 `ftl loop` 中/);
+  const ftCheck = fs.readFileSync(path.join(ROOT, "templates/skills/ftl-check/SKILL.md"), "utf8");
+  assert.match(ftCheck, /\*\*`ftl loop` 例外\*\*：处于活跃 `ftl loop` 中/);
+  assert.match(ftCheck, /改由 `ftl loop commit` 完成精确本地 `commit-only`/);
   const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
   assert.match(readme, /flower-trellis@next/);
   assert.match(readme, /--install-hc` \/ `--no-install-hc` 适用于 `ftl init` 与 `ftl update`/);

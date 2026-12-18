@@ -1,29 +1,51 @@
 /**
  * `ftl loop` 极简原生显式 DAG 任务循环 CLI 入口（纯 Node.js，零业务仓脚本）。
  */
+import fs from "node:fs";
 import { summarizeToolAction } from "../core/channel/tool-summary.js";
 import {
   commitLoopTask,
   failLoopTask,
+  getLoopRedTeamJobStatus,
   getLoopStatus,
+  loadLoopState,
   nextLoopTask,
+  recoverLoopRedTeamJob,
   runLoopRedTeam,
+  sendLoopRedTeamJobMessage,
   startLoop,
+  startLoopRedTeamJob,
   stopLoop,
+  stopLoopRedTeamJob,
+  waitLoopRedTeamJob,
 } from "../core/loop/index.js";
+import { normalizeTaskId } from "../core/runtime/task.js";
 import { hasHelpFlag } from "../lib/cli-args.js";
+import { printJobSnapshot, printRecoveryHint } from "./red-team.js";
+
+const ASYNC_RT_SUBCOMMANDS = new Set(["start", "wait", "status", "send", "recover", "stop"]);
 
 function printLoopHelp(output = console) {
-  output.log(`flower-trellis loop — 极简显式 DAG 任务队列与本地 commit-only 闭环
+  output.log(`flower-trellis loop — 极简显式 DAG 任务队列与本地 commit-only 闭环（支持单任务挂机与多任务批跑）
 
 用法:
   ftl loop start <t1> [t2...] [--depends-on <child:parent>...] [--max-fix-rounds <n>]
                              [--require-red-team] [--allow-open-questions] [--target <dir>] [--json]
   ftl loop next [--target <dir>] [--json]
   ftl loop status [--target <dir>] [--json]
-  ftl loop red-team [id] [--mode <design|diff>] [--tui [--open]|--headless] [--provider <codex|claude>]
-                        [--model <m>] [--context <text-or-file>] [--force] [--target <dir>] [--json]
-  ftl loop commit [id] [-m <msg>] [--files <p1,p2>...] [--allow-no-red-team] [--target <dir>] [--json]
+  ftl loop red-team start [id] [--task <id>] [--mode <design|diff>] [--hc|--tui [--open]|--headless]
+                          [--provider <codex|claude>] [--model <m>] [--host <claude|codex>]
+                          [--resume <sid|last>] [--role <file>] [--context <text-or-file>]
+                          [--file <path>...] [--jsonl <path>...]
+                          [--stall-timeout <sec>] [--hard-timeout <sec>] [--force] [--target <dir>] [--json] [<prompt>]
+  ftl loop red-team wait [id] [--task <id>] [--timeout <sec>] [--attention-idle <sec>] [--attention-tools <n>] [--target <dir>] [--json]
+  ftl loop red-team status [id] [--task <id>] [--screen] [--lines <n>] [--attention-idle <sec>] [--attention-tools <n>] [--target <dir>] [--json]
+  ftl loop red-team send [id] [--task <id>] "<消息>" [--hard-timeout <sec>] [--target <dir>] [--json]
+  ftl loop red-team recover [id] [--task <id>] [--headless|--homogenous] [--model <m>] [--hard-timeout <sec>] [--force] [--target <dir>] [--json]
+  ftl loop red-team stop [id] [--task <id>] [--reason <text>] [--target <dir>] [--json]
+  ftl loop red-team [id] [--task <id>] [--mode <design|diff>] [--hc|--tui [--open]|--headless] [--provider <codex|claude>]
+                        [--model <m>] [--context <text-or-file>] [--force] [--target <dir>] [--json] [<prompt>]
+  ftl loop commit [id] [-m <msg>] [--files <p1,p2>...] [--force] [--allow-no-red-team] [--target <dir>] [--json]
   ftl loop fail [id] [--reason <text>] [--retry] [--target <dir>] [--json]
   ftl loop stop [--reset] [--target <dir>] [--json]`);
 }
@@ -36,11 +58,187 @@ function requireOptionValue(argv, index, flag) {
   return val;
 }
 
+function parsePositiveNumber(raw, flag) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`${flag} 必须为正数:${raw}`);
+  }
+  return n;
+}
+
+function readTextWithStdinFallback(text) {
+  if (text) return text;
+  if (!process.stdin.isTTY) {
+    try {
+      return fs.readFileSync(0, "utf8").trim();
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+/**
+ * 对 `start` / `send` / 同步 `red-team` 的位置参数做任务 ID 与正文消歧：
+ * 显式 `--task` 优先；否则仅当首个位置参数命中当前循环队列任务 ID 时消费为 `taskId`，
+ * 避免 `ftl loop red-team start "审查当前改动"` 将 prompt 误判为非法任务 ID。
+ *
+ * @param {string} target 目标项目路径
+ * @param {string[]} positionals 位置参数列表
+ * @param {string|null} explicitTaskId 显式 `--task` 值
+ * @returns {{taskId:string|null,text:string}} 解析后的任务 ID 与文本
+ */
+function resolveTaskIdAndText(target, positionals, explicitTaskId) {
+  if (explicitTaskId) {
+    return { taskId: explicitTaskId, text: positionals.join(" ").trim() };
+  }
+  if (!positionals || positionals.length === 0) {
+    return { taskId: null, text: "" };
+  }
+  let state = null;
+  try {
+    state = loadLoopState(target);
+  } catch {
+    state = null;
+  }
+  const first = positionals[0];
+  if (state?.tasks && typeof state.tasks === "object") {
+    let matched = Object.prototype.hasOwnProperty.call(state.tasks, first);
+    if (!matched) {
+      try {
+        const normalized = normalizeTaskId(first);
+        matched = Object.prototype.hasOwnProperty.call(state.tasks, normalized);
+      } catch {
+        matched = false;
+      }
+    }
+    if (matched) {
+      return { taskId: first, text: positionals.slice(1).join(" ").trim() };
+    }
+  }
+  return { taskId: null, text: positionals.join(" ").trim() };
+}
+
+function parseLoopRedTeamAsyncArgs(action, argv) {
+  const opts = {
+    action,
+    target: process.cwd(),
+    task: null,
+    mode: "diff",
+    transport: null,
+    open: false,
+    host: null,
+    provider: null,
+    model: null,
+    resumeSessionId: null,
+    roleFile: null,
+    context: null,
+    files: [],
+    jsonlFiles: [],
+    stallTimeoutSec: undefined,
+    hardTimeoutSec: undefined,
+    timeoutSec: undefined,
+    attentionIdleSec: undefined,
+    attentionToolThreshold: undefined,
+    screen: false,
+    lines: 25,
+    strategy: "auto",
+    reason: null,
+    force: false,
+    json: false,
+    positionals: [],
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--target") {
+      opts.target = requireOptionValue(argv, i, arg);
+      i += 1;
+    } else if (arg === "--task") {
+      opts.task = requireOptionValue(argv, i, arg);
+      i += 1;
+    } else if (arg === "--json") {
+      opts.json = true;
+    } else if (action === "start" && arg === "--mode") {
+      opts.mode = requireOptionValue(argv, i, arg);
+      i += 1;
+      if (opts.mode !== "design" && opts.mode !== "diff") {
+        throw new Error(`--mode 仅支持 design 或 diff:${opts.mode}`);
+      }
+    } else if (action === "start" && (arg === "--hc" || arg === "--tui")) {
+      opts.transport = "hc";
+    } else if (action === "start" && arg === "--open") {
+      opts.open = true;
+    } else if (action === "start" && arg === "--headless") {
+      opts.transport = "headless";
+    } else if (action === "start" && arg === "--host") {
+      opts.host = requireOptionValue(argv, i, arg);
+      i += 1;
+    } else if (action === "start" && arg === "--provider") {
+      opts.provider = requireOptionValue(argv, i, arg);
+      i += 1;
+    } else if ((action === "start" || action === "recover") && arg === "--model") {
+      opts.model = requireOptionValue(argv, i, arg);
+      i += 1;
+    } else if (action === "start" && arg === "--resume") {
+      opts.resumeSessionId = requireOptionValue(argv, i, arg);
+      i += 1;
+    } else if (action === "start" && arg === "--role") {
+      opts.roleFile = requireOptionValue(argv, i, arg);
+      i += 1;
+    } else if (action === "start" && arg === "--context") {
+      opts.context = requireOptionValue(argv, i, arg);
+      i += 1;
+    } else if (action === "start" && arg === "--file") {
+      opts.files.push(requireOptionValue(argv, i, arg));
+      i += 1;
+    } else if (action === "start" && arg === "--jsonl") {
+      opts.jsonlFiles.push(requireOptionValue(argv, i, arg));
+      i += 1;
+    } else if (action === "start" && arg === "--stall-timeout") {
+      opts.stallTimeoutSec = parsePositiveNumber(requireOptionValue(argv, i, arg), arg);
+      i += 1;
+    } else if ((action === "start" || action === "send" || action === "recover") && arg === "--hard-timeout") {
+      opts.hardTimeoutSec = parsePositiveNumber(requireOptionValue(argv, i, arg), arg);
+      i += 1;
+    } else if (action === "wait" && arg === "--timeout") {
+      opts.timeoutSec = parsePositiveNumber(requireOptionValue(argv, i, arg), arg);
+      i += 1;
+    } else if ((action === "wait" || action === "status") && arg === "--attention-idle") {
+      opts.attentionIdleSec = parsePositiveNumber(requireOptionValue(argv, i, arg), arg);
+      i += 1;
+    } else if ((action === "wait" || action === "status") && arg === "--attention-tools") {
+      opts.attentionToolThreshold = Math.floor(parsePositiveNumber(requireOptionValue(argv, i, arg), arg));
+      i += 1;
+    } else if (action === "status" && arg === "--screen") {
+      opts.screen = true;
+    } else if (action === "status" && arg === "--lines") {
+      opts.lines = Math.floor(parsePositiveNumber(requireOptionValue(argv, i, arg), arg));
+      i += 1;
+    } else if (action === "recover" && arg === "--headless") {
+      opts.strategy = "headless";
+    } else if (action === "recover" && (arg === "--homogenous" || arg === "--same-provider")) {
+      opts.strategy = "homogenous";
+    } else if ((action === "start" || action === "recover") && arg === "--force") {
+      opts.force = true;
+    } else if (action === "stop" && arg === "--reason") {
+      opts.reason = requireOptionValue(argv, i, arg);
+      i += 1;
+    } else if (arg.startsWith("-")) {
+      throw new Error(`未知 loop red-team ${action} 参数:${arg}`);
+    } else {
+      opts.positionals.push(arg);
+    }
+  }
+  return opts;
+}
+
 function parseLoopArgs(argv) {
   const opts = {
     subcommand: null,
     positionals: [],
     target: process.cwd(),
+    task: null,
     dependsOn: [],
     maxFixRounds: undefined,
     requireRedTeam: false,
@@ -71,6 +269,9 @@ function parseLoopArgs(argv) {
     if (arg === "--target") {
       opts.target = requireOptionValue(argv, i, arg);
       i += 1;
+    } else if (arg === "--task") {
+      opts.task = requireOptionValue(argv, i, arg);
+      i += 1;
     } else if (arg === "--depends-on") {
       opts.dependsOn.push(requireOptionValue(argv, i, arg));
       i += 1;
@@ -84,7 +285,7 @@ function parseLoopArgs(argv) {
     else if (arg === "--mode") {
       opts.mode = requireOptionValue(argv, i, arg);
       i += 1;
-    } else if (arg === "--tui") opts.transport = "tui";
+    } else if (arg === "--hc" || arg === "--tui") opts.transport = "hc";
     else if (arg === "--open") opts.open = true;
     else if (arg === "--headless") opts.transport = "headless";
     else if (arg === "--provider") {
@@ -120,6 +321,197 @@ function parseLoopArgs(argv) {
   return opts;
 }
 
+function resolveTerminalJobExitCode(snap) {
+  return snap?.result?.exitCode ?? (snap?.status === "completed" ? 0 : 11);
+}
+
+function handleStaleStateResult(res, jsonMode, actionLabel) {
+  if (!res?.staleStateIgnored) return false;
+  if (jsonMode) {
+    console.log(JSON.stringify({ ok: false, ...res }, null, 2));
+  } else {
+    console.error(
+      `[loop:red-team] 循环状态在 ${actionLabel} 执行窗口内已变更，本次作业已自动回收取消（task=${res.taskId}，staleStateIgnored=true）`,
+    );
+  }
+  process.exitCode = 1;
+  return true;
+}
+
+async function handleLoopRedTeamAsync(action, rest) {
+  const opts = parseLoopRedTeamAsyncArgs(action, rest);
+  if (action === "start") {
+    const { taskId, text } = resolveTaskIdAndText(opts.target, opts.positionals, opts.task);
+    const rt = await startLoopRedTeamJob(opts.target, {
+      id: taskId,
+      mode: opts.mode,
+      transport: opts.transport,
+      open: opts.open,
+      host: opts.host,
+      provider: opts.provider,
+      model: opts.model,
+      resumeSessionId: opts.resumeSessionId,
+      roleFile: opts.roleFile,
+      context: opts.context,
+      files: opts.files,
+      jsonlFiles: opts.jsonlFiles,
+      stallTimeoutSec: opts.stallTimeoutSec,
+      hardTimeoutSec: opts.hardTimeoutSec,
+      prompt: text || undefined,
+      force: opts.force,
+    });
+    if (handleStaleStateResult(rt, opts.json, "start")) return;
+    const snap = rt.snapshot;
+    if (opts.json) {
+      console.log(JSON.stringify(rt, null, 2));
+      if (snap.done) process.exitCode = resolveTerminalJobExitCode(snap);
+      return;
+    }
+    printJobSnapshot(snap, { prefix: "[loop:red-team]" });
+    if (snap.done) {
+      if (snap.result?.output) console.log(snap.result.output);
+      if (snap.result?.error) console.error(`[loop:red-team] 失败: ${snap.result.error}`);
+      printRecoveryHint(snap.result?.recoveryHint || snap.recoveryHint);
+      process.exitCode = resolveTerminalJobExitCode(snap);
+      return;
+    }
+    console.log(
+      `  · 下一步观测: ftl loop red-team wait ${rt.taskId} --target ${JSON.stringify(snap.projectRoot)}`,
+    );
+    console.log(
+      "  · 窗口提示: 默认 45s，可按任务复杂度追加 --timeout <秒>（如 30~120s；提前终结或遇异常会立刻返回）",
+    );
+    return;
+  }
+
+  if (action === "wait") {
+    const taskId = opts.task || opts.positionals[0] || null;
+    const waited = await waitLoopRedTeamJob(opts.target, {
+      id: taskId,
+      timeoutSec: opts.timeoutSec,
+      attentionIdleSec: opts.attentionIdleSec,
+      attentionToolThreshold: opts.attentionToolThreshold,
+    });
+    const snap = waited.snapshot;
+    if (opts.json) {
+      console.log(JSON.stringify(waited, null, 2));
+      if (waited.done) process.exitCode = resolveTerminalJobExitCode(snap);
+      return;
+    }
+    if (!waited.done) {
+      printJobSnapshot(snap, { prefix: "[loop:red-team]", includeScreen: waited.attentionTriggered });
+      return;
+    }
+    const res = snap.result;
+    if (res?.output) console.log(res.output);
+    if (res?.error) console.error(`[loop:red-team] 失败: ${res.error}`);
+    const exitCode = resolveTerminalJobExitCode(snap);
+    console.error(
+      `[loop:red-team] task=${waited.taskId} job=${snap.jobId} verdict=${res?.verdict || "NONE"} rounds=${waited.redTeamRounds}/${waited.maxRedTeamRounds} exit=${exitCode}`,
+    );
+    printRecoveryHint(res?.recoveryHint || snap.recoveryHint);
+    process.exitCode = exitCode;
+    return;
+  }
+
+  if (action === "status") {
+    const taskId = opts.task || opts.positionals[0] || null;
+    const st = getLoopRedTeamJobStatus(opts.target, {
+      id: taskId,
+      includeScreen: opts.screen,
+      screenLines: opts.lines,
+      attentionIdleSec: opts.attentionIdleSec,
+      attentionToolThreshold: opts.attentionToolThreshold,
+    });
+    const snap = st.snapshot;
+    if (opts.json) {
+      console.log(JSON.stringify(st, null, 2));
+      return;
+    }
+    printJobSnapshot(snap, { prefix: "[loop:red-team]", includeScreen: opts.screen });
+    if (snap.done && snap.result?.error) {
+      console.error(`[loop:red-team] 失败: ${snap.result.error}`);
+    }
+    printRecoveryHint(snap.result?.recoveryHint || snap.recoveryHint);
+    return;
+  }
+
+  if (action === "send") {
+    const { taskId, text } = resolveTaskIdAndText(opts.target, opts.positionals, opts.task);
+    const message = readTextWithStdinFallback(text);
+    const sent = await sendLoopRedTeamJobMessage(opts.target, {
+      id: taskId,
+      message,
+      hardTimeoutSec: opts.hardTimeoutSec,
+    });
+    if (handleStaleStateResult(sent, opts.json, "send")) return;
+    const snap = sent.snapshot;
+    if (opts.json) {
+      console.log(JSON.stringify(sent, null, 2));
+      if (snap?.done) process.exitCode = resolveTerminalJobExitCode(snap);
+      return;
+    }
+    const modeLabel = sent.mode === "hc_send"
+      ? "已实时注入原版 hc TUI"
+      : `已基于原会话无缝 --resume 续接为新作业 ${sent.jobId}`;
+    console.log(`[loop:red-team] 通信已送达（task=${sent.taskId}，${modeLabel}）`);
+    printJobSnapshot(snap, { prefix: "[loop:red-team]" });
+    if (snap?.done) {
+      if (snap.result?.error) console.error(`[loop:red-team] 失败: ${snap.result.error}`);
+      printRecoveryHint(snap.result?.recoveryHint || snap.recoveryHint);
+      process.exitCode = resolveTerminalJobExitCode(snap);
+    }
+    return;
+  }
+
+  if (action === "recover") {
+    const taskId = opts.task || opts.positionals[0] || null;
+    const recovered = await recoverLoopRedTeamJob(opts.target, {
+      id: taskId,
+      strategy: opts.strategy,
+      model: opts.model,
+      hardTimeoutSec: opts.hardTimeoutSec,
+      force: opts.force,
+    });
+    if (handleStaleStateResult(recovered, opts.json, "recover")) return;
+    const snap = recovered.snapshot;
+    if (opts.json) {
+      console.log(JSON.stringify(recovered, null, 2));
+      if (snap?.done) process.exitCode = resolveTerminalJobExitCode(snap);
+      return;
+    }
+    console.log(
+      `[loop:red-team] 已触发一键自愈（task=${recovered.taskId}，strategy=${recovered.strategy}，原作业=${recovered.previousJobId} → 新作业=${snap.jobId}）`,
+    );
+    printJobSnapshot(snap, { prefix: "[loop:red-team]" });
+    if (snap?.done) {
+      if (snap.result?.error) console.error(`[loop:red-team] 失败: ${snap.result.error}`);
+      printRecoveryHint(snap.result?.recoveryHint || snap.recoveryHint);
+      process.exitCode = resolveTerminalJobExitCode(snap);
+    }
+    return;
+  }
+
+  if (action === "stop") {
+    const taskId = opts.task || opts.positionals[0] || null;
+    const stopped = stopLoopRedTeamJob(opts.target, {
+      id: taskId,
+      reason: opts.reason || undefined,
+    });
+    if (opts.json) {
+      console.log(JSON.stringify(stopped, null, 2));
+      return;
+    }
+    if (stopped.alreadyFinished) {
+      console.log(
+        `[loop:red-team] 任务 ${stopped.taskId} 的红队作业 ${stopped.jobId} 已提前终结（status=${stopped.status}），已保留并结算其终态结论`,
+      );
+      return;
+    }
+    console.log(`[loop:red-team] 已停止任务 ${stopped.taskId} 的红队作业 ${stopped.jobId}（status=${stopped.status}）`);
+  }
+}
+
 /**
  * 执行 `ftl loop` 子命令。
  *
@@ -132,11 +524,30 @@ export async function loop(argv = []) {
     return;
   }
 
+  // `ftl loop red-team <start|wait|status|send|recover|stop>` 走独立异步子命令解析器，避免与主参数冲突。
+  if (argv[0] === "red-team" && argv[1] && ASYNC_RT_SUBCOMMANDS.has(argv[1])) {
+    try {
+      await handleLoopRedTeamAsync(argv[1], argv.slice(2));
+    } catch (error) {
+      if (argv.includes("--json")) {
+        console.log(JSON.stringify({ ok: false, error: error.message }, null, 2));
+      } else {
+        console.error(`错误:${error.message}`);
+      }
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   let opts;
   try {
     opts = parseLoopArgs(argv);
   } catch (error) {
-    console.error(`错误:${error.message}`);
+    if (argv.includes("--json")) {
+      console.log(JSON.stringify({ ok: false, error: error.message }, null, 2));
+    } else {
+      console.error(`错误:${error.message}`);
+    }
     process.exitCode = 1;
     return;
   }
@@ -163,7 +574,7 @@ export async function loop(argv = []) {
       } else {
         const s = res.state;
         console.log(`✓ 已启动任务循环 ${s.id}（共 ${s.order.length} 项，受保护脏基线 ${Object.keys(s.protectedBaseline).length} 个路径）`);
-        console.log(`  下一步: ftl loop next`);
+        console.log("  下一步: ftl loop next");
       }
       process.exitCode = res.exitCode;
       return;
@@ -177,6 +588,11 @@ export async function loop(argv = []) {
         const tag = res.resumed ? "续跑进行中任务" : "激活下一就绪任务";
         console.log(`▶ ${tag}: ${res.task.id} (${res.task.title})`);
         console.log(`  PRD: ${res.task.path}/prd.md | fixRounds=${res.task.fixRounds} | redTeam=${res.redTeamStatus}`);
+        if (res.activeRedTeamJob?.jobId) {
+          console.log(
+            `  活跃红队作业: ${res.activeRedTeamJob.jobId} (mode=${res.activeRedTeamJob.mode}；运行 ftl loop red-team wait ${res.task.id} 观测)`,
+          );
+        }
         if (res.ownedFiles.length > 0) console.log(`  自有改动: ${res.ownedFiles.join(", ")}`);
         if (res.protectedConflicts.length > 0) console.error(`  ⚠ 受保护基线漂移: ${res.protectedConflicts.join(", ")}`);
       } else {
@@ -199,16 +615,16 @@ export async function loop(argv = []) {
           const mark = t.id === st.currentTaskId ? "*" : " ";
           const deps = t.dependsOn.length > 0 ? ` <- [${t.dependsOn.join(",")}]` : "";
           const sha = t.commitSha ? ` (${t.commitSha.slice(0, 8)})` : "";
+          const rtTag = t.activeRedTeamJob?.jobId ? ` [red-team:${t.activeRedTeamJob.jobId}]` : "";
           const extra = t.blockedBy ? ` [blocked by ${t.blockedBy}]` : (t.failureReason ? ` [${t.failureReason}]` : "");
-          console.log(`  ${mark} ${t.id} [${t.status}]${deps}${sha}${extra}`);
+          console.log(`  ${mark} ${t.id} [${t.status}]${deps}${sha}${rtTag}${extra}`);
         }
       }
       return;
     }
 
     if (sub === "red-team") {
-      const taskId = opts.positionals[0] || null;
-      const prompt = opts.positionals.slice(1).join(" ").trim() || undefined;
+      const { taskId, text } = resolveTaskIdAndText(opts.target, opts.positionals, opts.task);
       const rt = await runLoopRedTeam(opts.target, {
         id: taskId,
         mode: opts.mode,
@@ -217,7 +633,7 @@ export async function loop(argv = []) {
         provider: opts.provider,
         model: opts.model,
         context: opts.context,
-        prompt,
+        prompt: text || undefined,
         force: opts.force,
         onEvent: opts.json
           ? undefined
@@ -248,23 +664,25 @@ export async function loop(argv = []) {
     }
 
     if (sub === "commit") {
-      const taskId = opts.positionals[0] || null;
+      const taskId = opts.task || opts.positionals[0] || null;
       const res = commitLoopTask(opts.target, {
         id: taskId,
         message: opts.message,
         files: opts.filesSpecified ? opts.files : undefined,
         allowNoRedTeam: opts.allowNoRedTeam,
+        force: opts.force,
       });
       if (opts.json) {
         console.log(JSON.stringify(res, null, 2));
       } else {
         console.log(`✓ 已本地提交任务 ${res.taskId}: ${res.commitSha.slice(0, 8)}（共 ${res.committedFiles.length} 个文件，commit-only 未推送）`);
+        if (res.redTeamNotice) console.log(`  ${res.redTeamNotice}`);
       }
       return;
     }
 
     if (sub === "fail") {
-      const taskId = opts.positionals[0] || null;
+      const taskId = opts.task || opts.positionals[0] || null;
       const res = failLoopTask(opts.target, {
         id: taskId,
         reason: opts.reason,

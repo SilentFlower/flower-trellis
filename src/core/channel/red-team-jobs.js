@@ -80,18 +80,30 @@ function saveLastJobPointer(realRoot, jobId) {
 }
 
 /**
- * 读取作业最新状态对象；不存在抛出明确中文错误。
+ * 读取作业最新状态对象；仅当文件不存在（`ENOENT`）时标记 `RED_TEAM_JOB_NOT_FOUND`，
+ * 权限/I/O/JSON 损坏等真实读取异常原样透传，绝不伪装成记录缺失。
  *
  * @param {string} jobFile `job.json` 绝对路径
  * @param {string} jobId 作业 ID
  * @returns {object} 状态对象
  */
 function readJobRecordOrThrow(jobFile, jobId) {
-  const job = readJsonSafe(jobFile);
-  if (!job) {
-    throw new Error(`未找到红队作业状态文件:${jobId}`);
+  let raw;
+  try {
+    raw = fs.readFileSync(jobFile, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      const notFound = new Error(`未找到红队作业状态文件:${jobId}`);
+      notFound.code = "RED_TEAM_JOB_NOT_FOUND";
+      throw notFound;
+    }
+    throw error;
   }
-  return job;
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`红队作业状态文件格式无效:${jobId}`);
+  }
+  return parsed;
 }
 
 /**
@@ -595,18 +607,24 @@ export function stopRedTeamJob(projectRoot, jobRef = "last", options = {}) {
   const job = readJobRecordOrThrow(paths.jobFile, paths.jobId);
   const nextStatus = options.nextStatus || "stopped";
 
-  // 先写终态再杀进程树，避免 worker 收到信号后把已停止状态回写为 failed。
-  const updated = writeRedTeamJobRecord(paths.jobFile, {
-    ...job,
-    status: nextStatus,
-    finishedAt: job.finishedAt || new Date().toISOString(),
-    intervention: null,
-    notices: [
-      ...(Array.isArray(job.notices) ? job.notices : []),
-      options.reason || (nextStatus === "superseded" ? "已由续接/恢复作业接管" : "已人工/主 Agent 主动停止"),
-    ].slice(-12),
-  });
-  appendRedTeamJobEvent(paths.eventsFile, { type: "job_stopped", nextStatus, reason: options.reason || null });
+  // 已进入终态（如 completed / failed / stopped / superseded）的作业不覆写状态与 result，
+  // 防止已产出的合法 VERDICT 被迟到的 stop 抹除，仅做残留进程/终端兜底回收。
+  const alreadyTerminal = TERMINAL_JOB_STATUSES.has(job.status);
+  let updated = job;
+  if (!alreadyTerminal) {
+    // 先写终态再杀进程树，避免 worker 收到信号后把已停止状态回写为 failed。
+    updated = writeRedTeamJobRecord(paths.jobFile, {
+      ...job,
+      status: nextStatus,
+      finishedAt: job.finishedAt || new Date().toISOString(),
+      intervention: null,
+      notices: [
+        ...(Array.isArray(job.notices) ? job.notices : []),
+        options.reason || (nextStatus === "superseded" ? "已由续接/恢复作业接管" : "已人工/主 Agent 主动停止"),
+      ].slice(-12),
+    });
+    appendRedTeamJobEvent(paths.eventsFile, { type: "job_stopped", nextStatus, reason: options.reason || null });
+  }
 
   if (job.pid && job.pid !== process.pid && isPidAlive(job.pid)) {
     killProcessTree(job.pid, { graceMs: 150 });

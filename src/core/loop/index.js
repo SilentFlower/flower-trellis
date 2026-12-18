@@ -12,7 +12,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { isPidAlive } from "../channel/process-tree.js";
 import { runRedTeam } from "../channel/red-team.js";
+import {
+  getRedTeamJobStatus,
+  recoverRedTeamJob,
+  sendRedTeamJobMessage,
+  startRedTeamJob,
+  stopRedTeamJob,
+  waitRedTeamJob,
+} from "../channel/red-team-jobs.js";
 import { readChannelAndRedTeamConfig } from "../channel/config.js";
+import { INTERACTIVE_BLOCKER_KINDS } from "../channel/trust-check.js";
 import { completeTask, normalizeTaskId, resolveSafeTaskDir } from "../runtime/task.js";
 import { assertOrdinaryProjectRoot, atomicWriteFile, canonicalRealpath, resolveSafeProjectPath } from "../sync/hash.js";
 
@@ -486,6 +495,8 @@ export function startLoop(projectRoot, options) {
       taskStartHead: null,
       lastRedTeam: null,
       lastDiffRedTeam: null,
+      activeRedTeamJob: null,
+      lastRedTeamJobId: null,
       commitSha: null,
       committedFiles: [],
       failureReason: null,
@@ -551,9 +562,10 @@ function isDependencySatisfied(state, depId) {
  * 幂等获取下一个可执行任务（若已有 `in_progress` 任务则原样返回以支持上下文压缩断点续跑）。
  *
  * @param {string} projectRoot 项目根目录
- * @returns {{status:string,resumed:boolean,task:object|null,ownedFiles:string[],protectedConflicts:string[],redTeamStatus:string|null,summary:object}} 推进结果
+ * @param {{env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,redTeamJobsImpl?:object}} [options] 可选运行环境与作业接口覆写
+ * @returns {{status:string,resumed:boolean,task:object|null,ownedFiles:string[],protectedConflicts:string[],redTeamStatus:string|null,activeRedTeamJob:object|null,summary:object}} 推进结果
  */
-export function nextLoopTask(projectRoot) {
+export function nextLoopTask(projectRoot, options = {}) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
   const state = loadLoopState(realRoot);
   if (!state) throw new Error("当前没有已启动的任务循环（请先运行 ftl loop start）");
@@ -611,6 +623,7 @@ export function nextLoopTask(projectRoot) {
       state.currentTaskId = null;
       saveLoopState(realRoot, state);
     } else {
+      syncActiveLoopRedTeamJob(realRoot, state, activeTask, options);
       setCurrentTaskPointer(realRoot, activeTask.path);
       const diffFp = computeOwnedDiffFingerprint(ownedFiles, currentSnapshot);
       return {
@@ -620,6 +633,7 @@ export function nextLoopTask(projectRoot) {
         ownedFiles,
         protectedConflicts,
         redTeamStatus: evaluateRedTeamStatus(activeTask, diffFp),
+        activeRedTeamJob: activeTask.activeRedTeamJob || null,
         summary: buildLoopSummary(state),
       };
     }
@@ -650,6 +664,7 @@ export function nextLoopTask(projectRoot) {
       ownedFiles: [],
       protectedConflicts: [],
       redTeamStatus: "none",
+      activeRedTeamJob: null,
       summary: buildLoopSummary(state),
     };
   }
@@ -667,6 +682,7 @@ export function nextLoopTask(projectRoot) {
     ownedFiles: [],
     protectedConflicts: [],
     redTeamStatus: null,
+    activeRedTeamJob: null,
     summary: buildLoopSummary(state),
   };
 }
@@ -718,6 +734,7 @@ export function getLoopStatus(projectRoot) {
     ownedFiles: diffView.ownedFiles,
     protectedConflicts: diffView.protectedConflicts,
     redTeamStatus: activeTask ? evaluateRedTeamStatus(activeTask, diffFp) : null,
+    activeRedTeamJob: activeTask?.activeRedTeamJob || null,
     tasks: state.order.map((id) => {
       const t = state.tasks[id];
       return {
@@ -731,6 +748,8 @@ export function getLoopStatus(projectRoot) {
         failureReason: t.failureReason,
         blockedBy: t.blockedBy,
         lastRedTeam: t.lastRedTeam,
+        activeRedTeamJob: t.activeRedTeamJob || null,
+        lastRedTeamJobId: t.lastRedTeamJobId || null,
       };
     }),
   };
@@ -747,11 +766,822 @@ function resolveActiveLoopTask(state, explicitId) {
   return task;
 }
 
+function resolveRedTeamJobsApi(options = {}) {
+  const custom = options.redTeamJobsImpl || {};
+  return {
+    startRedTeamJob: custom.startRedTeamJob || startRedTeamJob,
+    getRedTeamJobStatus: custom.getRedTeamJobStatus || getRedTeamJobStatus,
+    waitRedTeamJob: custom.waitRedTeamJob || waitRedTeamJob,
+    sendRedTeamJobMessage: custom.sendRedTeamJobMessage || sendRedTeamJobMessage,
+    recoverRedTeamJob: custom.recoverRedTeamJob || recoverRedTeamJob,
+    stopRedTeamJob: custom.stopRedTeamJob || stopRedTeamJob,
+  };
+}
+
+function buildDefaultLoopRedTeamPrompt(task, ownedFiles) {
+  return `Audit task ${task.id} (${task.title}). Focus on files changed for this task: ${ownedFiles.join(", ") || "(check workspace diff)"}.`;
+}
+
+function rewriteRecoveryHintForLoop(hint, taskId, realRoot) {
+  if (!hint || typeof hint !== "object") return hint;
+  const targetFlag = `--target ${JSON.stringify(realRoot)}`;
+  const next = { ...hint };
+  if (INTERACTIVE_BLOCKER_KINDS.has(hint.action)) {
+    const loopRecover = `ftl loop red-team recover ${taskId} --headless ${targetFlag}`;
+    if (hint.suggestedCommand && typeof next.summary === "string") {
+      next.summary = next.summary.replace(hint.suggestedCommand, loopRecover);
+    }
+    next.suggestedCommand = loopRecover;
+    return next;
+  }
+  if (hint.action === "resume_and_converge") {
+    const loopSend = `ftl loop red-team send ${taskId} "停止调用新工具，立即基于已查证证据输出最终审查结论与 VERDICT" --hard-timeout 180 ${targetFlag}`;
+    next.suggestedCommand = loopSend;
+    next.resumeCommand = loopSend;
+    if (typeof next.summary === "string") {
+      next.summary = next.summary.replace(/`ftl red-team start`/g, "`ftl loop red-team start`");
+    }
+    return next;
+  }
+  if (hint.action === "fallback_homogenous") {
+    const loopRecover = `ftl loop red-team recover ${taskId} --homogenous ${targetFlag}`;
+    next.suggestedCommand = loopRecover;
+    next.homogenousCommand = loopRecover;
+    return next;
+  }
+  return next;
+}
+
 /**
- * 为当前循环任务执行一等公民只读红队审查，绑定 `mode` 与受审改动指纹，并独立执行 2 轮硬停损。
+ * 将底层 `red-team-jobs` 返回快照中的自愈/干预命令统一改写为 `ftl loop red-team ...`，
+ * 防止主 Agent 在挂机循环中执行裸 `ftl red-team` 导致新作业脱离 `loop/state.json` 追踪。
+ *
+ * @param {object|null} snap 原始作业快照
+ * @param {string} taskId 当前循环任务 ID
+ * @param {string} realRoot 项目根规范路径
+ * @returns {object|null} 包装后的快照副本
+ */
+function rewriteSnapshotForLoop(snap, taskId, realRoot) {
+  if (!snap || typeof snap !== "object") return snap;
+  const targetFlag = `--target ${JSON.stringify(realRoot)}`;
+  const cloned = { ...snap };
+
+  if (snap.attention && typeof snap.attention === "object") {
+    const att = { ...snap.attention };
+    if (INTERACTIVE_BLOCKER_KINDS.has(att.kind) || snap.status === "waiting_intervention") {
+      const loopRecover = `ftl loop red-team recover ${taskId} --headless ${targetFlag}`;
+      if (att.suggestedCommand && typeof att.suggestedAction === "string") {
+        att.suggestedAction = att.suggestedAction.replace(att.suggestedCommand, loopRecover);
+      }
+      att.suggestedCommand = loopRecover;
+    } else if (att.kind === "approaching_timeout" || att.kind === "excessive_tools") {
+      att.suggestedCommand = `ftl loop red-team send ${taskId} "时间即将耗尽，请立即停止调用新工具，直接基于已有源码证据输出最终结论与 VERDICT" ${targetFlag}`;
+    } else if (att.kind === "stalled") {
+      att.suggestedCommand = `ftl loop red-team status ${taskId} --screen ${targetFlag}`;
+      if (typeof att.suggestedAction === "string") {
+        att.suggestedAction = att.suggestedAction
+          .replace(/`ftl red-team send`/g, "`ftl loop red-team send`")
+          .replace(/`ftl red-team recover`/g, "`ftl loop red-team recover`");
+      }
+    }
+    cloned.attention = att;
+  }
+
+  if (snap.recoveryHint) {
+    cloned.recoveryHint = rewriteRecoveryHintForLoop(snap.recoveryHint, taskId, realRoot);
+  }
+  if (snap.result && typeof snap.result === "object") {
+    cloned.result = {
+      ...snap.result,
+      ...(snap.result.recoveryHint
+        ? { recoveryHint: rewriteRecoveryHintForLoop(snap.result.recoveryHint, taskId, realRoot) }
+        : {}),
+    };
+  }
+  return cloned;
+}
+
+function buildAsyncRedTeamRecord(activeMeta, snap) {
+  const verdict = snap?.result?.verdict || null;
+  const exitCode = snap?.result?.exitCode ?? (snap?.status === "completed" ? 0 : 11);
+  return {
+    mode: activeMeta.mode,
+    verdict,
+    exitCode,
+    sessionId: snap?.result?.sessionId || snap?.sessionId || null,
+    jobId: activeMeta.jobId,
+    diffFingerprint: activeMeta.diffFingerprint,
+    recordedAt: snap?.finishedAt || new Date().toISOString(),
+  };
+}
+
+/**
+ * 将已进入终态的异步红队作业原子结算进任务记录：
+ * - `stopped`/`superseded` 不消耗轮次、不覆盖既有审查结论；
+ * - 故障终态（`verdict == null`）记录 `lastDiffRedTeam`/`lastRedTeam` 保持 fail-closed 阻断但不消耗轮次，
+ *   且保留 `lastRedTeamJobId` 供 `send`/`recover` 自愈；
+ * - 仅 `mode === "diff"` 且产出真实结论（`PASS`/`REVISE`）时递增 `redTeamRounds`。
+ *
+ * @param {object} targetTask 目标任务记录对象
+ * @param {{jobId:string,mode:"design"|"diff",diffFingerprint:string}} activeMeta 作业绑定元信息
+ * @param {object} snap 终态作业快照
+ * @returns {void}
+ */
+function applyTerminalAsyncRedTeamRecord(targetTask, activeMeta, snap) {
+  targetTask.activeRedTeamJob = null;
+  targetTask.lastRedTeamJobId = activeMeta.jobId;
+  if (snap.status === "stopped" || snap.status === "superseded") {
+    return;
+  }
+  const rtRecord = buildAsyncRedTeamRecord(activeMeta, snap);
+  targetTask.lastRedTeam = rtRecord;
+  if (activeMeta.mode === "diff") {
+    targetTask.lastDiffRedTeam = rtRecord;
+    if (rtRecord.verdict === "PASS" || rtRecord.verdict === "REVISE") {
+      targetTask.redTeamRounds += 1;
+    }
+  }
+}
+
+function bestEffortStopRedTeamJob(realRoot, jobs, jobId, reason, options = {}) {
+  if (!jobId) return;
+  try {
+    jobs.stopRedTeamJob(realRoot, jobId, {
+      reason,
+      env: options.env,
+      platform: options.platform,
+    });
+  } catch {
+    // 回收阶段容错：作业已退出或状态文件缺失时静默跳过，避免中断主状态清理。
+  }
+}
+
+function cleanupActiveLoopRedTeamJobs(realRoot, state, reason, options = {}) {
+  if (!state || !state.tasks || typeof state.tasks !== "object") return;
+  const jobs = resolveRedTeamJobsApi(options);
+  for (const task of Object.values(state.tasks)) {
+    if (task?.activeRedTeamJob?.jobId) {
+      bestEffortStopRedTeamJob(realRoot, jobs, task.activeRedTeamJob.jobId, reason, options);
+      task.activeRedTeamJob = null;
+    }
+  }
+}
+
+function clearInFlightPidSafe(realRoot, expectedLoopId, taskId) {
+  try {
+    const errState = loadLoopState(realRoot);
+    if (
+      errState
+      && errState.id === expectedLoopId
+      && errState.tasks[taskId]
+      && errState.tasks[taskId].redTeamInFlightPid === process.pid
+    ) {
+      errState.tasks[taskId].redTeamInFlightPid = null;
+      saveLoopState(realRoot, errState);
+    }
+  } catch {
+    // 容错：避免状态文件已被外部重置时掩盖原始异常。
+  }
+}
+
+function shouldDeferSupersededCleanup(freshTask, snap) {
+  // 并发换号（send / recover）先将旧作业标为 superseded 再拉起新作业；
+  // 换号操作持有的 redTeamInFlightPid 仍存活期间，wait/status 不得提前清空旧绑定，避免恢复方误判状态漂移而误杀新作业。
+  return snap?.status === "superseded"
+    && Boolean(freshTask?.redTeamInFlightPid && isPidAlive(freshTask.redTeamInFlightPid));
+}
+
+function rewriteLoopFollowupError(error, taskId, targetJobId, realRoot) {
+  const msg = String(error?.message || "");
+  const rawRecover = `ftl red-team recover ${targetJobId} --headless`;
+  if (!msg.includes(rawRecover)) return error;
+  const loopRecover = `ftl loop red-team recover ${taskId} --headless --target ${JSON.stringify(realRoot)}`;
+  return new Error(msg.replaceAll(rawRecover, loopRecover));
+}
+
+/**
+ * 同步结算任务当前挂接的活跃异步红队作业（若已进入终态则以 `jobId` 精确核验后原子落盘）。
+ *
+ * @param {string} realRoot 项目根规范路径
+ * @param {object} state 当前内存循环状态
+ * @param {object} task 当前内存任务记录
+ * @param {{redTeamJobsImpl?:object,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform}} [options] 选项
+ * @returns {{settled:boolean,snapshot:object|null}} 同步结果
+ */
+function syncActiveLoopRedTeamJob(realRoot, state, task, options = {}) {
+  const active = task?.activeRedTeamJob;
+  if (!active || !active.jobId) return { settled: false, snapshot: null };
+
+  const jobs = resolveRedTeamJobsApi(options);
+  let snap;
+  try {
+    snap = jobs.getRedTeamJobStatus(realRoot, active.jobId, {
+      env: options.env,
+      platform: options.platform,
+    });
+  } catch (error) {
+    // 仅对底层明确标记的“作业记录缺失”（ENOENT / RED_TEAM_JOB_NOT_FOUND）按 exit 11 结算释放卡死；
+    // 权限/I/O/JSON 损坏等真实查询异常直接透传，严禁吞错伪造终态。
+    if (error?.code !== "RED_TEAM_JOB_NOT_FOUND" && error?.code !== "ENOENT") {
+      throw error;
+    }
+    snap = {
+      jobId: active.jobId,
+      status: "failed",
+      done: true,
+      finishedAt: new Date().toISOString(),
+      result: { ok: false, exitCode: 11, verdict: null, error: error.message },
+    };
+  }
+
+  if (!snap.done) {
+    return { settled: false, snapshot: snap };
+  }
+
+  const freshState = loadLoopState(realRoot);
+  const freshTask = (freshState && freshState.id === state.id && freshState.status === "running")
+    ? freshState.tasks[task.id]
+    : null;
+  if (
+    freshTask
+    && freshTask.status === "in_progress"
+    && freshTask.activeRedTeamJob?.jobId === active.jobId
+    && !shouldDeferSupersededCleanup(freshTask, snap)
+  ) {
+    applyTerminalAsyncRedTeamRecord(freshTask, active, snap);
+    saveLoopState(realRoot, freshState);
+    // 同步调用方内存副本，确保同轮后续判定看到已结算状态。
+    task.activeRedTeamJob = freshTask.activeRedTeamJob;
+    task.lastRedTeamJobId = freshTask.lastRedTeamJobId;
+    task.lastRedTeam = freshTask.lastRedTeam;
+    task.lastDiffRedTeam = freshTask.lastDiffRedTeam;
+    task.redTeamRounds = freshTask.redTeamRounds;
+    return { settled: true, snapshot: snap };
+  }
+
+  // 已被并发命令结算或替换时同步磁盘最新视图到当前内存副本，绝不重复写盘。
+  if (freshTask) {
+    task.activeRedTeamJob = freshTask.activeRedTeamJob || null;
+    task.lastRedTeamJobId = freshTask.lastRedTeamJobId || null;
+    task.lastRedTeam = freshTask.lastRedTeam || null;
+    task.lastDiffRedTeam = freshTask.lastDiffRedTeam || null;
+    task.redTeamRounds = freshTask.redTeamRounds;
+  }
+  return { settled: false, snapshot: snap };
+}
+
+function assertMutableJobForFollowup(jobId, snap, actionLabel) {
+  const isRecoverableFailure = snap.status === "failed" && !snap.result?.verdict;
+  if (snap.done && !isRecoverableFailure) {
+    const verdictInfo = snap.result?.verdict ? `, verdict=${snap.result.verdict}` : "";
+    throw new Error(
+      `作业 ${jobId} 已处于终态（status=${snap.status}${verdictInfo}），禁止通过 ${actionLabel} 绕过红队轮次或终态门禁`,
+    );
+  }
+}
+
+function findJobBoundRecord(task, jobId) {
+  if (task.lastDiffRedTeam?.jobId === jobId) return task.lastDiffRedTeam;
+  if (task.lastRedTeam?.jobId === jobId) return task.lastRedTeam;
+  return null;
+}
+
+/**
+ * 异步启动当前循环任务的物理只读红队作业（秒级返回，绑定任务 `mode` 与当前自有改动指纹）。
  *
  * @param {string} projectRoot 项目根目录
- * @param {{id?:string|null,mode?:"design"|"diff",transport?:string|null,open?:boolean,provider?:string|null,model?:string|null,context?:string|null,prompt?:string,force?:boolean,env?:NodeJS.ProcessEnv,onEvent?:Function,runRedTeamImpl?:Function}} [options] 审查选项
+ * @param {{id?:string|null,mode?:"design"|"diff",transport?:string|null,open?:boolean,provider?:string|null,model?:string|null,host?:string|null,resumeSessionId?:string|null,roleFile?:string|null,context?:string|null,files?:string[],jsonlFiles?:string[],stallTimeoutSec?:number,hardTimeoutSec?:number,prompt?:string,force?:boolean,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,redTeamJobsImpl?:object}} [options] 启动选项
+ * @returns {Promise<{taskId:string,redTeamRounds:number,maxRedTeamRounds:number,diffFingerprint:string,staleStateIgnored?:boolean,snapshot:object}>} 启动结果
+ */
+export async function startLoopRedTeamJob(projectRoot, options = {}) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  const state = loadLoopState(realRoot);
+  if (!state || state.status !== "running") {
+    throw new Error("当前没有运行中的任务循环");
+  }
+  const task = resolveActiveLoopTask(state, options.id);
+  const jobs = resolveRedTeamJobsApi(options);
+  const mode = options.mode === "design" ? "design" : "diff";
+
+  syncActiveLoopRedTeamJob(realRoot, state, task, options);
+
+  if (task.activeRedTeamJob?.jobId) {
+    throw new Error(
+      `任务 ${task.id} 已有正在进行的红队作业（${task.activeRedTeamJob.jobId}），请先 wait / status / send / recover / stop`,
+    );
+  }
+  if (task.redTeamInFlightPid && isPidAlive(task.redTeamInFlightPid)) {
+    throw new Error(`任务 ${task.id} 已有正在进行的红队审查（pid=${task.redTeamInFlightPid}），请勿并发重复触发`);
+  }
+  if (mode === "diff" && !options.force && task.redTeamRounds >= state.maxRedTeamRounds) {
+    throw new Error(
+      `任务 ${task.id} 已达红队硬停损上限（${state.maxRedTeamRounds} 轮），请完成分诊拍板（或显式传 --force 覆写）`,
+    );
+  }
+
+  const currentSnapshot = captureGitDirtySnapshot(state.gitRoot, state.projectPrefix);
+  const { ownedFiles } = computeWorkspaceDiffView(state, task, currentSnapshot);
+  const diffFingerprint = computeOwnedDiffFingerprint(ownedFiles, currentSnapshot);
+  const promptText = options.prompt || buildDefaultLoopRedTeamPrompt(task, ownedFiles);
+
+  const expectedLoopId = state.id;
+  const taskId = task.id;
+  task.redTeamInFlightPid = process.pid;
+  saveLoopState(realRoot, state);
+
+  let snap;
+  try {
+    snap = await jobs.startRedTeamJob(realRoot, {
+      mode,
+      host: options.host || undefined,
+      provider: options.provider || undefined,
+      model: options.model || undefined,
+      resumeSessionId: options.resumeSessionId || undefined,
+      roleFile: options.roleFile || undefined,
+      context: options.context || undefined,
+      files: options.files || [],
+      jsonlFiles: options.jsonlFiles || [],
+      prompt: promptText,
+      transport: options.transport || undefined,
+      open: Boolean(options.open),
+      stallTimeoutSec: options.stallTimeoutSec,
+      hardTimeoutSec: options.hardTimeoutSec,
+      env: options.env,
+      platform: options.platform,
+    });
+  } catch (error) {
+    clearInFlightPidSafe(realRoot, expectedLoopId, taskId);
+    throw error;
+  }
+
+  const freshState = loadLoopState(realRoot);
+  const freshTask = (freshState && freshState.id === expectedLoopId && freshState.status === "running")
+    ? freshState.tasks[taskId]
+    : null;
+  if (!freshTask || freshTask.status !== "in_progress" || freshTask.activeRedTeamJob?.jobId) {
+    clearInFlightPidSafe(realRoot, expectedLoopId, taskId);
+    if (!snap.done) {
+      bestEffortStopRedTeamJob(realRoot, jobs, snap.jobId, "循环状态在启动窗口内已变更，自动回收孤立红队作业", options);
+    }
+    return {
+      taskId,
+      redTeamRounds: freshTask?.redTeamRounds ?? task.redTeamRounds,
+      maxRedTeamRounds: freshState?.maxRedTeamRounds ?? state.maxRedTeamRounds,
+      diffFingerprint,
+      staleStateIgnored: true,
+      snapshot: rewriteSnapshotForLoop(snap, taskId, realRoot),
+    };
+  }
+
+  freshTask.redTeamInFlightPid = null;
+  const activeMeta = {
+    jobId: snap.jobId,
+    mode,
+    diffFingerprint,
+    startedAt: snap.startedAt || new Date().toISOString(),
+  };
+  if (snap.done) {
+    // 0ms 瞬时终态（如双端 Provider 未安装返 exit 10）当场结算并清空 activeRedTeamJob，避免僵尸挂载。
+    applyTerminalAsyncRedTeamRecord(freshTask, activeMeta, snap);
+  } else {
+    freshTask.activeRedTeamJob = activeMeta;
+    freshTask.lastRedTeamJobId = snap.jobId;
+  }
+  saveLoopState(realRoot, freshState);
+
+  return {
+    taskId,
+    redTeamRounds: freshTask.redTeamRounds,
+    maxRedTeamRounds: freshState.maxRedTeamRounds,
+    diffFingerprint,
+    snapshot: rewriteSnapshotForLoop(snap, taskId, realRoot),
+  };
+}
+
+/**
+ * 分段等待当前循环任务的异步红队作业，并在进入终态时以 `jobId` 原子核验单次幂等结算。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {{id?:string|null,timeoutSec?:number,pollMs?:number,attentionIdleSec?:number,attentionToolThreshold?:number,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,redTeamJobsImpl?:object}} [options] 等待选项
+ * @returns {Promise<{taskId:string,done:boolean,attentionTriggered:boolean,redTeamRounds:number,maxRedTeamRounds:number,snapshot:object}>} 分段等待结果
+ */
+export async function waitLoopRedTeamJob(projectRoot, options = {}) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  const state = loadLoopState(realRoot);
+  if (!state || state.status !== "running") {
+    throw new Error("当前没有运行中的任务循环");
+  }
+  const task = resolveActiveLoopTask(state, options.id);
+  const jobs = resolveRedTeamJobsApi(options);
+
+  const expectedLoopId = state.id;
+  const taskId = task.id;
+  const active = task.activeRedTeamJob;
+  const targetJobId = active?.jobId || task.lastRedTeamJobId;
+  if (!targetJobId) {
+    throw new Error(`任务 ${task.id} 尚无红队异步作业记录（请先运行 ftl loop red-team start）`);
+  }
+
+  const waited = await jobs.waitRedTeamJob(realRoot, targetJobId, {
+    timeoutSec: options.timeoutSec,
+    pollMs: options.pollMs,
+    attentionIdleSec: options.attentionIdleSec,
+    attentionToolThreshold: options.attentionToolThreshold,
+    env: options.env,
+    platform: options.platform,
+  });
+
+  const freshState = loadLoopState(realRoot);
+  const freshTask = (freshState && freshState.id === expectedLoopId && freshState.status === "running")
+    ? freshState.tasks[taskId]
+    : null;
+
+  if (
+    waited.done
+    && freshTask
+    && freshTask.status === "in_progress"
+    && freshTask.activeRedTeamJob?.jobId === targetJobId
+    && !shouldDeferSupersededCleanup(freshTask, waited.snapshot)
+  ) {
+    applyTerminalAsyncRedTeamRecord(freshTask, freshTask.activeRedTeamJob, waited.snapshot);
+    saveLoopState(realRoot, freshState);
+  }
+
+  return {
+    taskId,
+    done: Boolean(waited.done),
+    attentionTriggered: Boolean(waited.attentionTriggered),
+    redTeamRounds: freshTask?.redTeamRounds ?? task.redTeamRounds,
+    maxRedTeamRounds: freshState?.maxRedTeamRounds ?? state.maxRedTeamRounds,
+    snapshot: rewriteSnapshotForLoop(waited.snapshot, taskId, realRoot),
+  };
+}
+
+/**
+ * 查询当前循环任务关联的异步红队作业实时状态（若已终态且尚未结算则顺带幂等结算）。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {{id?:string|null,includeScreen?:boolean,screenLines?:number,attentionIdleSec?:number,attentionToolThreshold?:number,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,redTeamJobsImpl?:object}} [options] 查询选项
+ * @returns {{taskId:string,redTeamRounds:number,maxRedTeamRounds:number,snapshot:object}} 状态快照
+ */
+export function getLoopRedTeamJobStatus(projectRoot, options = {}) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  const state = loadLoopState(realRoot);
+  if (!state || state.status !== "running") {
+    throw new Error("当前没有运行中的任务循环");
+  }
+  const task = resolveActiveLoopTask(state, options.id);
+  const jobs = resolveRedTeamJobsApi(options);
+
+  const targetJobId = task.activeRedTeamJob?.jobId || task.lastRedTeamJobId;
+  if (!targetJobId) {
+    throw new Error(`任务 ${task.id} 尚无红队异步作业记录（请先运行 ftl loop red-team start）`);
+  }
+
+  const snap = jobs.getRedTeamJobStatus(realRoot, targetJobId, {
+    includeScreen: Boolean(options.includeScreen),
+    screenLines: options.screenLines,
+    attentionIdleSec: options.attentionIdleSec,
+    attentionToolThreshold: options.attentionToolThreshold,
+    env: options.env,
+    platform: options.platform,
+  });
+
+  if (snap.done && task.activeRedTeamJob?.jobId === targetJobId) {
+    const freshState = loadLoopState(realRoot);
+    const freshTask = (freshState && freshState.id === state.id && freshState.status === "running")
+      ? freshState.tasks[task.id]
+      : null;
+    if (
+      freshTask
+      && freshTask.status === "in_progress"
+      && freshTask.activeRedTeamJob?.jobId === targetJobId
+      && !shouldDeferSupersededCleanup(freshTask, snap)
+    ) {
+      applyTerminalAsyncRedTeamRecord(freshTask, freshTask.activeRedTeamJob, snap);
+      saveLoopState(realRoot, freshState);
+      task.redTeamRounds = freshTask.redTeamRounds;
+    }
+  }
+
+  return {
+    taskId: task.id,
+    redTeamRounds: task.redTeamRounds,
+    maxRedTeamRounds: state.maxRedTeamRounds,
+    snapshot: rewriteSnapshotForLoop(snap, task.id, realRoot),
+  };
+}
+
+/**
+ * 向循环任务正在运行或超时故障（未产出合法结论）的红队作业发送纠偏/收口消息。
+ *
+ * 严禁对已产出 `PASS`/`REVISE` 的终态作业执行 `send` 绕过轮次上限；
+ * `diff` 模式下若代码自原作业启动后已变动，拒绝续接旧会话防指纹错绑。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {{id?:string|null,message:string,hardTimeoutSec?:number,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,redTeamJobsImpl?:object}} options 发送选项
+ * @returns {Promise<{taskId:string,delivered:boolean,mode:string,jobId:string,previousJobId?:string,redTeamRounds:number,maxRedTeamRounds:number,staleStateIgnored?:boolean,snapshot:object}>} 发送结果
+ */
+export async function sendLoopRedTeamJobMessage(projectRoot, options = {}) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  const state = loadLoopState(realRoot);
+  if (!state || state.status !== "running") {
+    throw new Error("当前没有运行中的任务循环");
+  }
+  const task = resolveActiveLoopTask(state, options.id);
+  const jobs = resolveRedTeamJobsApi(options);
+
+  syncActiveLoopRedTeamJob(realRoot, state, task, options);
+
+  if (task.redTeamInFlightPid && isPidAlive(task.redTeamInFlightPid)) {
+    throw new Error(`任务 ${task.id} 已有正在进行的红队操作（pid=${task.redTeamInFlightPid}），请勿并发重复触发`);
+  }
+
+  const targetJobId = task.activeRedTeamJob?.jobId || task.lastRedTeamJobId;
+  if (!targetJobId) {
+    throw new Error(`任务 ${task.id} 尚无红队异步作业记录（请先运行 ftl loop red-team start）`);
+  }
+
+  const currentSnap = jobs.getRedTeamJobStatus(realRoot, targetJobId, {
+    env: options.env,
+    platform: options.platform,
+  });
+  assertMutableJobForFollowup(targetJobId, currentSnap, "send");
+
+  const activeMeta = task.activeRedTeamJob?.jobId === targetJobId
+    ? task.activeRedTeamJob
+    : findJobBoundRecord(task, targetJobId);
+  if (!activeMeta || !activeMeta.mode || !activeMeta.diffFingerprint) {
+    throw new Error(
+      `无法定位作业 ${targetJobId} 的原始审查指纹绑定，拒绝 send 续接，请运行 ftl loop red-team start 重审`,
+    );
+  }
+
+  if (activeMeta.mode === "diff") {
+    const curSnap = captureGitDirtySnapshot(state.gitRoot, state.projectPrefix);
+    const { ownedFiles } = computeWorkspaceDiffView(state, task, curSnap);
+    const currentDiffFp = computeOwnedDiffFingerprint(ownedFiles, curSnap);
+    if (currentDiffFp !== activeMeta.diffFingerprint) {
+      throw new Error(
+        `任务 ${task.id} 的自有改动在红队暂停/超时后已发生变化，拒绝通过 send 续接旧会话，请运行 ftl loop red-team start --mode diff 重审`,
+      );
+    }
+  }
+
+  const expectedLoopId = state.id;
+  const taskId = task.id;
+  const expectedActiveJobId = task.activeRedTeamJob?.jobId || null;
+  task.redTeamInFlightPid = process.pid;
+  saveLoopState(realRoot, state);
+
+  let sent;
+  try {
+    sent = await jobs.sendRedTeamJobMessage(realRoot, targetJobId, options.message, {
+      hardTimeoutSec: options.hardTimeoutSec,
+      env: options.env,
+      platform: options.platform,
+    });
+  } catch (error) {
+    clearInFlightPidSafe(realRoot, expectedLoopId, taskId);
+    throw rewriteLoopFollowupError(error, taskId, targetJobId, realRoot);
+  }
+
+  const freshState = loadLoopState(realRoot);
+  const freshTask = (freshState && freshState.id === expectedLoopId && freshState.status === "running")
+    ? freshState.tasks[taskId]
+    : null;
+  const activeUnchanged = freshTask && (freshTask.activeRedTeamJob?.jobId || null) === expectedActiveJobId;
+  if (!freshTask || freshTask.status !== "in_progress" || !activeUnchanged) {
+    clearInFlightPidSafe(realRoot, expectedLoopId, taskId);
+    if (sent.mode === "headless_resume" && !sent.snapshot?.done) {
+      bestEffortStopRedTeamJob(realRoot, jobs, sent.jobId, "循环状态在 send 窗口内已变更，自动回收孤立续接作业", options);
+    }
+    return {
+      taskId,
+      delivered: sent.delivered,
+      mode: sent.mode,
+      jobId: sent.jobId,
+      ...(sent.previousJobId ? { previousJobId: sent.previousJobId } : {}),
+      redTeamRounds: freshTask?.redTeamRounds ?? task.redTeamRounds,
+      maxRedTeamRounds: freshState?.maxRedTeamRounds ?? state.maxRedTeamRounds,
+      staleStateIgnored: true,
+      snapshot: rewriteSnapshotForLoop(sent.snapshot, taskId, realRoot),
+    };
+  }
+
+  freshTask.redTeamInFlightPid = null;
+  if (sent.mode === "headless_resume") {
+    const nextMeta = {
+      jobId: sent.jobId,
+      mode: activeMeta.mode,
+      diffFingerprint: activeMeta.diffFingerprint,
+      startedAt: sent.snapshot?.startedAt || new Date().toISOString(),
+    };
+    if (sent.snapshot?.done) {
+      applyTerminalAsyncRedTeamRecord(freshTask, nextMeta, sent.snapshot);
+    } else {
+      freshTask.activeRedTeamJob = nextMeta;
+      freshTask.lastRedTeamJobId = sent.jobId;
+    }
+  }
+  saveLoopState(realRoot, freshState);
+
+  return {
+    taskId,
+    delivered: sent.delivered,
+    mode: sent.mode,
+    jobId: sent.jobId,
+    ...(sent.previousJobId ? { previousJobId: sent.previousJobId } : {}),
+    redTeamRounds: freshTask.redTeamRounds,
+    maxRedTeamRounds: freshState.maxRedTeamRounds,
+    snapshot: rewriteSnapshotForLoop(sent.snapshot, taskId, realRoot),
+  };
+}
+
+/**
+ * 一键自愈循环任务中卡屏或故障（未产出合法结论）的红队作业，并原地更新循环状态绑定。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {{id?:string|null,strategy?:"auto"|"headless"|"homogenous",model?:string|null,hardTimeoutSec?:number,force?:boolean,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,redTeamJobsImpl?:object}} [options] 自愈选项
+ * @returns {Promise<{taskId:string,strategy:string,previousJobId:string,redTeamRounds:number,maxRedTeamRounds:number,diffFingerprint:string,staleStateIgnored?:boolean,snapshot:object}>} 自愈结果
+ */
+export async function recoverLoopRedTeamJob(projectRoot, options = {}) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  const state = loadLoopState(realRoot);
+  if (!state || state.status !== "running") {
+    throw new Error("当前没有运行中的任务循环");
+  }
+  const task = resolveActiveLoopTask(state, options.id);
+  const jobs = resolveRedTeamJobsApi(options);
+
+  syncActiveLoopRedTeamJob(realRoot, state, task, options);
+
+  if (task.redTeamInFlightPid && isPidAlive(task.redTeamInFlightPid)) {
+    throw new Error(`任务 ${task.id} 已有正在进行的红队操作（pid=${task.redTeamInFlightPid}），请勿并发重复触发`);
+  }
+
+  const targetJobId = task.activeRedTeamJob?.jobId || task.lastRedTeamJobId;
+  if (!targetJobId) {
+    throw new Error(`任务 ${task.id} 尚无红队异步作业记录（请先运行 ftl loop red-team start）`);
+  }
+
+  const currentSnap = jobs.getRedTeamJobStatus(realRoot, targetJobId, {
+    env: options.env,
+    platform: options.platform,
+  });
+  assertMutableJobForFollowup(targetJobId, currentSnap, "recover");
+
+  const boundRecord = task.activeRedTeamJob?.jobId === targetJobId
+    ? task.activeRedTeamJob
+    : findJobBoundRecord(task, targetJobId);
+  const mode = boundRecord?.mode || (currentSnap.mode === "design" ? "design" : "diff");
+  if (mode === "diff" && !options.force && task.redTeamRounds >= state.maxRedTeamRounds) {
+    throw new Error(
+      `任务 ${task.id} 已达红队硬停损上限（${state.maxRedTeamRounds} 轮），请完成分诊拍板（或显式传 --force 覆写）`,
+    );
+  }
+
+  // recover 会以全新会话重审，按当前自有改动重新计算指纹，保证自愈结论精确绑定最新代码。
+  const curSnap = captureGitDirtySnapshot(state.gitRoot, state.projectPrefix);
+  const { ownedFiles } = computeWorkspaceDiffView(state, task, curSnap);
+  const freshDiffFingerprint = computeOwnedDiffFingerprint(ownedFiles, curSnap);
+
+  const expectedLoopId = state.id;
+  const taskId = task.id;
+  const expectedActiveJobId = task.activeRedTeamJob?.jobId || null;
+  task.redTeamInFlightPid = process.pid;
+  saveLoopState(realRoot, state);
+
+  let recovered;
+  try {
+    recovered = await jobs.recoverRedTeamJob(realRoot, targetJobId, {
+      strategy: options.strategy || "auto",
+      model: options.model ?? null,
+      hardTimeoutSec: options.hardTimeoutSec,
+      env: options.env,
+      platform: options.platform,
+    });
+  } catch (error) {
+    clearInFlightPidSafe(realRoot, expectedLoopId, taskId);
+    throw error;
+  }
+
+  const freshState = loadLoopState(realRoot);
+  const freshTask = (freshState && freshState.id === expectedLoopId && freshState.status === "running")
+    ? freshState.tasks[taskId]
+    : null;
+  const activeUnchanged = freshTask && (freshTask.activeRedTeamJob?.jobId || null) === expectedActiveJobId;
+  if (!freshTask || freshTask.status !== "in_progress" || !activeUnchanged) {
+    clearInFlightPidSafe(realRoot, expectedLoopId, taskId);
+    if (!recovered.snapshot?.done) {
+      bestEffortStopRedTeamJob(realRoot, jobs, recovered.snapshot?.jobId, "循环状态在 recover 窗口内已变更，自动回收孤立自愈作业", options);
+    }
+    return {
+      taskId,
+      strategy: recovered.strategy,
+      previousJobId: recovered.previousJobId,
+      redTeamRounds: freshTask?.redTeamRounds ?? task.redTeamRounds,
+      maxRedTeamRounds: freshState?.maxRedTeamRounds ?? state.maxRedTeamRounds,
+      diffFingerprint: freshDiffFingerprint,
+      staleStateIgnored: true,
+      snapshot: rewriteSnapshotForLoop(recovered.snapshot, taskId, realRoot),
+    };
+  }
+
+  freshTask.redTeamInFlightPid = null;
+  const nextMeta = {
+    jobId: recovered.snapshot.jobId,
+    mode,
+    diffFingerprint: freshDiffFingerprint,
+    startedAt: recovered.snapshot.startedAt || new Date().toISOString(),
+  };
+  if (recovered.snapshot.done) {
+    applyTerminalAsyncRedTeamRecord(freshTask, nextMeta, recovered.snapshot);
+  } else {
+    freshTask.activeRedTeamJob = nextMeta;
+    freshTask.lastRedTeamJobId = recovered.snapshot.jobId;
+  }
+  saveLoopState(realRoot, freshState);
+
+  return {
+    taskId,
+    strategy: recovered.strategy,
+    previousJobId: recovered.previousJobId,
+    redTeamRounds: freshTask.redTeamRounds,
+    maxRedTeamRounds: freshState.maxRedTeamRounds,
+    diffFingerprint: freshDiffFingerprint,
+    snapshot: rewriteSnapshotForLoop(recovered.snapshot, taskId, realRoot),
+  };
+}
+
+/**
+ * 主动停止当前循环任务的活跃红队异步作业（不消耗红队轮次，不覆盖既有审查结论）。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {{id?:string|null,reason?:string,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,redTeamJobsImpl?:object}} [options] 停止选项
+ * @returns {{taskId:string,jobId:string,status:string,snapshot:object}} 停止结果
+ */
+export function stopLoopRedTeamJob(projectRoot, options = {}) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  const state = loadLoopState(realRoot);
+  if (!state || state.status !== "running") {
+    throw new Error("当前没有运行中的任务循环");
+  }
+  const task = resolveActiveLoopTask(state, options.id);
+  const jobs = resolveRedTeamJobsApi(options);
+  const active = task.activeRedTeamJob;
+  if (!active || !active.jobId) {
+    throw new Error(`任务 ${task.id} 当前无进行中的红队作业`);
+  }
+  const activeMeta = { ...active };
+
+  // 停止前先结算：若后台红队已产出终态（例如刚完成 REVISE/PASS），保留真实结论，绝不覆写为 stopped 绕过门禁。
+  const preSync = syncActiveLoopRedTeamJob(realRoot, state, task, options);
+  if (preSync.settled || !task.activeRedTeamJob) {
+    return {
+      taskId: task.id,
+      jobId: activeMeta.jobId,
+      status: preSync.snapshot?.status || "completed",
+      alreadyFinished: true,
+      snapshot: rewriteSnapshotForLoop(preSync.snapshot, task.id, realRoot),
+    };
+  }
+
+  const stopped = jobs.stopRedTeamJob(realRoot, activeMeta.jobId, {
+    reason: options.reason || "主 Agent 在任务循环中主动停止红队作业",
+    env: options.env,
+    platform: options.platform,
+  });
+
+  const freshState = loadLoopState(realRoot);
+  const freshTask = (freshState && freshState.id === state.id && freshState.status === "running")
+    ? freshState.tasks[task.id]
+    : null;
+  const alreadyFinished = Boolean(stopped && stopped.status !== "stopped" && stopped.status !== "superseded");
+  if (freshTask && freshTask.activeRedTeamJob?.jobId === activeMeta.jobId) {
+    if (alreadyFinished) {
+      applyTerminalAsyncRedTeamRecord(freshTask, activeMeta, stopped);
+    } else {
+      freshTask.activeRedTeamJob = null;
+      freshTask.lastRedTeamJobId = activeMeta.jobId;
+    }
+    saveLoopState(realRoot, freshState);
+  }
+
+  return {
+    taskId: task.id,
+    jobId: activeMeta.jobId,
+    status: stopped?.status || "stopped",
+    ...(alreadyFinished ? { alreadyFinished: true } : {}),
+    snapshot: rewriteSnapshotForLoop(stopped, task.id, realRoot),
+  };
+}
+
+/**
+ * 为当前循环任务执行一等公民只读红队审查（同步兼容入口），绑定 `mode` 与受审改动指纹，并独立执行 2 轮硬停损。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {{id?:string|null,mode?:"design"|"diff",transport?:string|null,open?:boolean,provider?:string|null,model?:string|null,context?:string|null,prompt?:string,force?:boolean,env?:NodeJS.ProcessEnv,onEvent?:Function,runRedTeamImpl?:Function,redTeamJobsImpl?:object}} [options] 审查选项
  * @returns {Promise<{taskId:string,redTeamRounds:number,maxRedTeamRounds:number,diffFingerprint:string,staleStateIgnored?:boolean,result:object}>} 审查与绑定结果
  */
 export async function runLoopRedTeam(projectRoot, options = {}) {
@@ -763,6 +1593,13 @@ export async function runLoopRedTeam(projectRoot, options = {}) {
   const task = resolveActiveLoopTask(state, options.id);
   const mode = options.mode === "design" ? "design" : "diff";
 
+  syncActiveLoopRedTeamJob(realRoot, state, task, options);
+
+  if (task.activeRedTeamJob?.jobId) {
+    throw new Error(
+      `任务 ${task.id} 已有正在进行的红队作业（${task.activeRedTeamJob.jobId}），请先 wait / status / send / recover / stop`,
+    );
+  }
   if (mode === "diff" && !options.force && task.redTeamRounds >= state.maxRedTeamRounds) {
     throw new Error(
       `任务 ${task.id} 已达红队硬停损上限（${state.maxRedTeamRounds} 轮），请完成分诊拍板（或显式传 --force 覆写）`,
@@ -777,8 +1614,7 @@ export async function runLoopRedTeam(projectRoot, options = {}) {
   const diffFingerprint = computeOwnedDiffFingerprint(ownedFiles, currentSnapshot);
 
   const runner = options.runRedTeamImpl || runRedTeam;
-  const promptText = options.prompt
-    || `Audit task ${task.id} (${task.title}). Focus on files changed for this task: ${ownedFiles.join(", ") || "(check workspace diff)"}.`;
+  const promptText = options.prompt || buildDefaultLoopRedTeamPrompt(task, ownedFiles);
 
   const expectedLoopId = state.id;
   const taskId = task.id;
@@ -799,11 +1635,7 @@ export async function runLoopRedTeam(projectRoot, options = {}) {
       onEvent: options.onEvent,
     });
   } catch (error) {
-    const errState = loadLoopState(realRoot);
-    if (errState && errState.id === expectedLoopId && errState.tasks[taskId]) {
-      errState.tasks[taskId].redTeamInFlightPid = null;
-      saveLoopState(realRoot, errState);
-    }
+    clearInFlightPidSafe(realRoot, expectedLoopId, taskId);
     throw error;
   }
 
@@ -817,12 +1649,15 @@ export async function runLoopRedTeam(projectRoot, options = {}) {
     verdict: result.verdict || null,
     exitCode: result.exitCode,
     sessionId: result.sessionId || null,
+    jobId: null,
     diffFingerprint,
     recordedAt: new Date().toISOString(),
   };
 
   if (freshTask && freshTask.status === "in_progress") {
     freshTask.redTeamInFlightPid = null;
+    // 同步直跑落盘时清空旧异步作业指针，避免后续误对历史失败异步作业执行 send/recover。
+    freshTask.lastRedTeamJobId = null;
     if (mode === "diff") {
       freshTask.redTeamRounds += 1;
       freshTask.lastDiffRedTeam = rtRecord;
@@ -880,7 +1715,14 @@ export function failLoopTask(projectRoot, options = {}) {
     }
   }
 
-  // 进入 failed 终态：将本任务遗留脏路径晋升入 protectedBaseline，防止后续独立任务误把失败改动混进自己的提交。
+  // 进入 failed 终态：先回收该任务仍在运行的后台红队作业，再将遗留脏路径晋升入 protectedBaseline，
+  // 防止脱离追踪的红队进程泄漏或后续独立任务误把失败改动混进自己的提交。
+  cleanupActiveLoopRedTeamJobs(
+    realRoot,
+    { tasks: { [task.id]: task } },
+    `任务 ${task.id} 已进入 failed 终态，自动回收关联红队作业`,
+    options,
+  );
   const currentSnapshot = captureGitDirtySnapshot(state.gitRoot, state.projectPrefix);
   const { ownedFiles } = computeWorkspaceDiffView(state, task, currentSnapshot);
   const promotedProtected = [];
@@ -945,8 +1787,8 @@ function normalizeUserFileArg(realRoot, gitRoot, rawFile) {
  * 完整保留范围外既有暂存改动，提交失败时原子回滚索引与 `task.json`。
  *
  * @param {string} projectRoot 项目根目录
- * @param {{id?:string|null,message?:string,files?:string[],allowNoRedTeam?:boolean}} [options] 提交选项
- * @returns {{taskId:string,commitSha:string,committedFiles:string[],promotedLeftovers:string[],message:string}} 提交结果
+ * @param {{id?:string|null,message?:string,files?:string[],allowNoRedTeam?:boolean,force?:boolean,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,redTeamJobsImpl?:object}} [options] 提交选项
+ * @returns {{taskId:string,commitSha:string,committedFiles:string[],promotedLeftovers:string[],message:string,redTeamStatus:string,redTeamNotice:string|null}} 提交结果
  */
 export function commitLoopTask(projectRoot, options = {}) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
@@ -955,6 +1797,18 @@ export function commitLoopTask(projectRoot, options = {}) {
     throw new Error("当前没有运行中的任务循环");
   }
   const task = resolveActiveLoopTask(state, options.id);
+
+  // 提交前先结算已完成的后台红队作业；若仍有红队运行中则拒绝提交，防提交改动触发后台红队 exit 13 漂移。
+  syncActiveLoopRedTeamJob(realRoot, state, task, options);
+  if (task.activeRedTeamJob?.jobId) {
+    throw new Error(
+      `任务 ${task.id} 尚有进行中的红队作业（${task.activeRedTeamJob.jobId}），请先 wait 收口或 stop 后再提交`,
+    );
+  }
+  if (task.redTeamInFlightPid && isPidAlive(task.redTeamInFlightPid)) {
+    throw new Error(`任务 ${task.id} 尚有进行中的红队审查（pid=${task.redTeamInFlightPid}），请等待完成后再提交`);
+  }
+
   const currentSnapshot = captureGitDirtySnapshot(state.gitRoot, state.projectPrefix);
   const { ownedFiles, protectedConflicts } = computeWorkspaceDiffView(state, task, currentSnapshot);
 
@@ -1004,20 +1858,32 @@ export function commitLoopTask(projectRoot, options = {}) {
     throw new Error(`任务 ${task.id} 没有可提交的自有改动`);
   }
 
-  // 校核红队门禁：design PASS 绝不替代 diff PASS；diff PASS 后改动代码即失效。
+  // 校核红队门禁：仅在显式开启 `--require-red-team` 时由 CLI 硬阻断未通过 diff PASS 的任务
+  // （design PASS 绝不替代 diff PASS，diff PASS 后改代码自动失效）；人工裁决可用 --force（或兼容别名 --allow-no-red-team）放行。
+  // 未开启 `--require-red-team` 时红队作为主 Agent 自主分诊参考，REVISE/stale 不硬阻断提交，仅返回提示。
+  const bypassRedTeamGate = Boolean(options.allowNoRedTeam || options.force);
   const diffFp = computeOwnedDiffFingerprint(ownedFiles, currentSnapshot);
   const rtStatus = evaluateRedTeamStatus(task, diffFp);
-  if (!options.allowNoRedTeam) {
+  if (state.requireRedTeam && !bypassRedTeamGate) {
     if (rtStatus === "revise") {
-      throw new Error(`任务 ${task.id} 最近一次 diff 红队结果为 ${task.lastDiffRedTeam?.verdict || "未通过"}，请修复复核后再提交（或显式传 --allow-no-red-team）`);
+      throw new Error(
+        `当前循环已启用 --require-red-team，任务 ${task.id} 最近一次 diff 红队结果为 ${task.lastDiffRedTeam?.verdict || "未通过"}，请修复复核后再提交（人工裁决可显式传 --force）`,
+      );
     }
     if (rtStatus === "stale") {
-      throw new Error(`任务 ${task.id} 在 diff 红队 PASS 后代码又发生变动，请重跑 ftl loop red-team --mode diff（或显式传 --allow-no-red-team）`);
+      throw new Error(
+        `当前循环已启用 --require-red-team，任务 ${task.id} 在 diff 红队 PASS 后代码又发生变动，请重跑 ftl loop red-team start --mode diff（人工裁决可显式传 --force）`,
+      );
     }
-    if (state.requireRedTeam && rtStatus !== "passed") {
-      throw new Error(`当前循环已启用 --require-red-team，任务 ${task.id} 尚缺有效的 diff 红队 PASS（当前:${rtStatus}）`);
+    if (rtStatus !== "passed") {
+      throw new Error(
+        `当前循环已启用 --require-red-team，任务 ${task.id} 尚缺有效的 diff 红队 PASS（当前:${rtStatus}；人工裁决可显式传 --force）`,
+      );
     }
   }
+  const redTeamNotice = !state.requireRedTeam && (rtStatus === "revise" || rtStatus === "stale")
+    ? `注：任务 ${task.id} 最近一次 diff 红队状态为 ${rtStatus}，当前未启用 --require-red-team 已按分诊放行`
+    : null;
 
   // 提交前复核 task.json 完整性，防止运行期间手工改坏的元数据被 completeTask 覆盖丢失。
   readTaskMeta(realRoot, task.id);
@@ -1085,7 +1951,7 @@ export function commitLoopTask(projectRoot, options = {}) {
   task.pendingCommit = {
     commitFiles: [...commitFiles].sort((a, b) => a.localeCompare(b)),
     message,
-    allowNoRedTeam: Boolean(options.allowNoRedTeam),
+    allowNoRedTeam: bypassRedTeamGate,
     diffFingerprint: diffFp,
     redTeamPassed: rtStatus === "passed",
     baseHead: getHeadSha(state.gitRoot),
@@ -1164,14 +2030,16 @@ export function commitLoopTask(projectRoot, options = {}) {
     committedFiles: commitFiles,
     promotedLeftovers,
     message,
+    redTeamStatus: rtStatus,
+    redTeamNotice,
   };
 }
 
 /**
- * 停止或重置当前任务循环（绝不触碰任何 Git 提交或工作区代码）。
+ * 停止或重置当前任务循环（绝不触碰任何 Git 提交或工作区代码），并回收关联的活跃红队后台作业。
  *
  * @param {string} projectRoot 项目根目录
- * @param {{reset?:boolean}} [options] 选项
+ * @param {{reset?:boolean,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,redTeamJobsImpl?:object}} [options] 选项
  * @returns {{status:string,removed:boolean}} 停止结果
  */
 export function stopLoop(projectRoot, options = {}) {
@@ -1179,11 +2047,21 @@ export function stopLoop(projectRoot, options = {}) {
   const statePath = getLoopStatePath(realRoot);
   if (options.reset) {
     const existed = fs.existsSync(statePath);
-    if (existed) fs.unlinkSync(statePath);
+    if (existed) {
+      // 删除 state.json 前 best-effort 读取并回收全部活跃红队作业（容忍损坏文件，绝不阻断 --reset）。
+      try {
+        const parsed = JSON.parse(fs.readFileSync(statePath, "utf8"));
+        cleanupActiveLoopRedTeamJobs(realRoot, parsed, "任务循环已执行 stop --reset，自动回收关联红队作业", options);
+      } catch {
+        // 损坏或半写状态文件直接忽略解析错误并继续清理。
+      }
+      fs.unlinkSync(statePath);
+    }
     return { status: "reset", removed: existed };
   }
   const state = loadLoopState(realRoot);
   if (!state) return { status: "none", removed: false };
+  cleanupActiveLoopRedTeamJobs(realRoot, state, "任务循环已执行 stop，自动回收关联红队作业", options);
   state.status = "stopped";
   saveLoopState(realRoot, state);
   return { status: "stopped", removed: false };

@@ -8,12 +8,18 @@ import { fileURLToPath } from "node:url";
 import {
   commitLoopTask,
   failLoopTask,
+  getLoopRedTeamJobStatus,
   getLoopStatus,
   nextLoopTask,
+  recoverLoopRedTeamJob,
   runLoopRedTeam,
   scanUnresolvedOpenQuestions,
+  sendLoopRedTeamJobMessage,
   startLoop,
+  startLoopRedTeamJob,
   stopLoop,
+  stopLoopRedTeamJob,
+  waitLoopRedTeamJob,
 } from "../../src/core/loop/index.js";
 import { runSessionStartHook } from "../../src/core/runtime/hook.js";
 import {
@@ -319,7 +325,7 @@ test("M2b Round 1 红队 10 项 P1 回归：--files 目录拦截、部分提交�
 
   const tA = createTask(repo, { slug: "part-a", title: "Part A" });
   const tB = createTask(repo, { slug: "part-b", title: "Part B" });
-  startLoop(repo, { tasks: [tA.id, tB.id] });
+  startLoop(repo, { tasks: [tA.id, tB.id], requireRedTeam: true });
   nextLoopTask(repo);
   fs.writeFileSync(path.join(repo, "src", "feat-a.js"), "export const a = 1;\n", "utf8");
   fs.writeFileSync(path.join(repo, "src", "shared.js"), "export const fromA = 1;\n", "utf8");
@@ -568,4 +574,561 @@ test("M2b Codex #5/#6 回归：--files 严禁脱离自有审查集合、活跃�
   assert.deepEqual(okCommit.promotedLeftovers, []);
   assert.equal(fs.existsSync(path.join(repo, "unrelated-before-next.txt")), true);
 });
+
+test("M2b 异步红队全链路：start/wait/status/send/recover/stop、轮次防绕过、提示改写、竞态与 --reset 回收", async (t) => {
+  const { repo } = makeTempGitRepo(t, "flower-m2b-async-rt-");
+  const t1 = createTask(repo, { slug: "async-one", title: "Async RedTeam Task" });
+  startLoop(repo, { tasks: [t1.id], requireRedTeam: true });
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "feature.js"), "export const v = 1;\n", "utf8");
+
+  // 构造可精确控态的内存作业表模拟真实 red-team-jobs.js 生命周期，覆盖全部状态机路径。
+  const jobs = new Map();
+  const stoppedIds = [];
+  let seq = 0;
+  const makeFakeJobsApi = (overrides = {}) => ({
+    startRedTeamJob: async (root, opts) => {
+      seq += 1;
+      const jobId = `rt-fake-${seq}`;
+      const snap = {
+        jobId,
+        projectRoot: root,
+        status: "running",
+        mode: opts.mode,
+        provider: "codex",
+        transport: "hc",
+        done: false,
+        elapsedSec: 5,
+        hardTimeoutSec: 600,
+        toolCount: 2,
+        attachCommand: "ftl channel attach ft-rt-demo --observe",
+        attention: {
+          kind: "approaching_timeout",
+          severity: "high",
+          message: "临近超时",
+          suggestedAction: "请尽快收口",
+          suggestedCommand: `ftl red-team send ${jobId} "收口" --target ${JSON.stringify(root)}`,
+        },
+        recoveryHint: null,
+        result: null,
+      };
+      jobs.set(jobId, snap);
+      return snap;
+    },
+    getRedTeamJobStatus: (_root, jobId) => {
+      const snap = jobs.get(jobId);
+      if (!snap) throw new Error(`未找到红队作业状态文件:${jobId}`);
+      return { ...snap };
+    },
+    waitRedTeamJob: async (_root, jobId) => {
+      const snap = jobs.get(jobId);
+      return { done: Boolean(snap.done), attentionTriggered: Boolean(snap.attention && !snap.done), snapshot: { ...snap } };
+    },
+    sendRedTeamJobMessage: async (root, jobId, message) => {
+      const old = jobs.get(jobId);
+      if (old.transport === "hc" && !old.done) {
+        return { delivered: true, mode: "hc_send", jobId, snapshot: { ...old, lastMessage: message } };
+      }
+      old.status = "superseded";
+      old.done = true;
+      seq += 1;
+      const nextId = `rt-fake-${seq}`;
+      const nextSnap = {
+        ...old,
+        jobId: nextId,
+        previousJobId: jobId,
+        status: "running",
+        transport: "headless",
+        done: false,
+        attention: null,
+        recoveryHint: null,
+        result: null,
+      };
+      jobs.set(nextId, nextSnap);
+      return { delivered: true, mode: "headless_resume", jobId: nextId, previousJobId: jobId, snapshot: nextSnap };
+    },
+    recoverRedTeamJob: async (root, jobId, opts) => {
+      const old = jobs.get(jobId);
+      if (!old.done) {
+        old.status = "superseded";
+        old.done = true;
+      }
+      seq += 1;
+      const nextId = `rt-fake-${seq}`;
+      const nextSnap = {
+        jobId: nextId,
+        projectRoot: root,
+        status: "running",
+        mode: old.mode,
+        provider: opts.strategy === "homogenous" ? "claude" : "codex",
+        transport: opts.strategy === "headless" ? "headless" : "hc",
+        done: false,
+        elapsedSec: 0,
+        hardTimeoutSec: 600,
+        toolCount: 0,
+        attention: null,
+        recoveryHint: null,
+        result: null,
+      };
+      jobs.set(nextId, nextSnap);
+      return { strategy: opts.strategy || "auto", previousJobId: jobId, snapshot: nextSnap };
+    },
+    stopRedTeamJob: (_root, jobId) => {
+      stoppedIds.push(jobId);
+      const snap = jobs.get(jobId);
+      if (snap) {
+        snap.status = "stopped";
+        snap.done = true;
+      }
+      return snap ? { ...snap } : { jobId, status: "stopped", done: true };
+    },
+    ...overrides,
+  });
+
+  const api = makeFakeJobsApi();
+
+  // 1. start 启动成功：自愈提示命令改写回 ftl loop red-team，保留 attachCommand，续跑与状态可见 activeRedTeamJob
+  const started = await startLoopRedTeamJob(repo, { mode: "diff", redTeamJobsImpl: api });
+  assert.equal(started.snapshot.jobId, "rt-fake-1");
+  assert.match(started.snapshot.attention.suggestedCommand, new RegExp(`^ftl loop red-team send ${t1.id} `));
+  assert.equal(started.snapshot.attachCommand, "ftl channel attach ft-rt-demo --observe");
+  assert.equal(getLoopStatus(repo).activeRedTeamJob?.jobId, "rt-fake-1");
+  assert.equal(nextLoopTask(repo, { redTeamJobsImpl: api }).activeRedTeamJob?.jobId, "rt-fake-1");
+
+  // 2. 进行中严禁并发双开与提前 commit
+  await assert.rejects(() => startLoopRedTeamJob(repo, { mode: "diff", redTeamJobsImpl: api }), /已有正在进行的红队作业/);
+  assert.throws(() => commitLoopTask(repo, { message: "feat: premature", redTeamJobsImpl: api }), /尚有进行中的红队作业/);
+
+  // 3. 心跳 wait 不提前结算；hc_send 保持同 jobId；作业超时失败（verdict=null）结算后不烧轮次且保留 lastRedTeamJobId
+  const hb = await waitLoopRedTeamJob(repo, { redTeamJobsImpl: api });
+  assert.equal(hb.done, false);
+  assert.equal(hb.redTeamRounds, 0);
+
+  const hcSent = await sendLoopRedTeamJobMessage(repo, { message: "请收口", redTeamJobsImpl: api });
+  assert.equal(hcSent.mode, "hc_send");
+  assert.equal(hcSent.jobId, "rt-fake-1");
+
+  const job1 = jobs.get("rt-fake-1");
+  job1.status = "failed";
+  job1.done = true;
+  job1.transport = "headless";
+  job1.sessionId = "sid-timeout-1";
+  job1.result = {
+    ok: false,
+    exitCode: 125,
+    verdict: null,
+    sessionId: "sid-timeout-1",
+    error: "stall_timeout",
+    recoveryHint: {
+      action: "resume_and_converge",
+      summary: "已保留会话，请续接",
+      suggestedCommand: "ftl red-team --headless --resume sid-timeout-1",
+      resumeCommand: "ftl red-team --headless --resume sid-timeout-1",
+    },
+  };
+  job1.recoveryHint = job1.result.recoveryHint;
+
+  const wTimeout = await waitLoopRedTeamJob(repo, { redTeamJobsImpl: api });
+  assert.equal(wTimeout.done, true);
+  assert.equal(wTimeout.redTeamRounds, 0, "超时故障（verdict=null）绝不应消耗红队轮次");
+  assert.match(wTimeout.snapshot.recoveryHint.suggestedCommand, new RegExp(`^ftl loop red-team send ${t1.id} `));
+  assert.equal(getLoopStatus(repo).activeRedTeamJob, null);
+
+  // 4. 超时结算后若代码被改过，拒绝 send 续接旧会话（防指纹错绑）；恢复原代码后 send 无缝换号 headless_resume
+  fs.writeFileSync(path.join(repo, "feature.js"), "export const v = 999;\n", "utf8");
+  await assert.rejects(
+    () => sendLoopRedTeamJobMessage(repo, { message: "输出 VERDICT", redTeamJobsImpl: api }),
+    /已发生变化，拒绝通过 send 续接旧会话/,
+  );
+  fs.writeFileSync(path.join(repo, "feature.js"), "export const v = 1;\n", "utf8");
+
+  const resumedSend = await sendLoopRedTeamJobMessage(repo, { message: "立即输出 VERDICT", redTeamJobsImpl: api });
+  assert.equal(resumedSend.mode, "headless_resume");
+  assert.equal(resumedSend.jobId, "rt-fake-2");
+  assert.equal(getLoopStatus(repo).activeRedTeamJob?.jobId, "rt-fake-2");
+
+  // 5. 作业 2 给出 REVISE 并通过 wait 结算（第 1 轮）；重复 wait 幂等不双计轮次；严禁对 completed REVISE 执行 send/recover 绕过上限
+  const job2 = jobs.get("rt-fake-2");
+  job2.status = "completed";
+  job2.done = true;
+  job2.result = { ok: false, exitCode: 2, verdict: "REVISE", sessionId: "sid-2", output: "VERDICT: REVISE" };
+
+  const wRevise1 = await waitLoopRedTeamJob(repo, { redTeamJobsImpl: api });
+  assert.equal(wRevise1.done, true);
+  assert.equal(wRevise1.redTeamRounds, 1);
+  const wReviseAgain = await waitLoopRedTeamJob(repo, { redTeamJobsImpl: api });
+  assert.equal(wReviseAgain.redTeamRounds, 1, "重复 wait 绝不能二次递增 redTeamRounds");
+
+  await assert.rejects(
+    () => sendLoopRedTeamJobMessage(repo, { message: "改口 PASS", redTeamJobsImpl: api }),
+    /已处于终态.*禁止通过 send/,
+  );
+  await assert.rejects(
+    () => recoverLoopRedTeamJob(repo, { strategy: "homogenous", force: true, redTeamJobsImpl: api }),
+    /已处于终态.*禁止通过 recover/,
+  );
+
+  // 6. 0ms 瞬时终态（双端 Provider 缺失 exit 10）：start 当场结算清空 activeRedTeamJob、不烧轮次，随后 recover 自愈成功
+  const instantFailApi = makeFakeJobsApi({
+    startRedTeamJob: async (root, opts) => {
+      seq += 1;
+      const jobId = `rt-fake-${seq}`;
+      const snap = {
+        jobId,
+        projectRoot: root,
+        status: "failed",
+        mode: opts.mode,
+        provider: "codex",
+        done: true,
+        result: {
+          ok: false,
+          exitCode: 10,
+          verdict: null,
+          error: "provider missing",
+          recoveryHint: {
+            action: "fallback_homogenous",
+            summary: "异构缺失",
+            suggestedCommand: "ftl red-team --provider claude",
+            homogenousCommand: "ftl red-team --provider claude",
+          },
+        },
+        recoveryHint: {
+          action: "fallback_homogenous",
+          summary: "异构缺失",
+          suggestedCommand: "ftl red-team --provider claude",
+          homogenousCommand: "ftl red-team --provider claude",
+        },
+      };
+      jobs.set(jobId, snap);
+      return snap;
+    },
+  });
+  const instantStart = await startLoopRedTeamJob(repo, { mode: "diff", redTeamJobsImpl: instantFailApi });
+  assert.equal(instantStart.snapshot.done, true);
+  assert.equal(instantStart.redTeamRounds, 1, "0ms 瞬时故障不消耗轮次");
+  assert.equal(getLoopStatus(repo).activeRedTeamJob, null, "瞬时终态不应残留在 activeRedTeamJob");
+  assert.match(instantStart.snapshot.recoveryHint.suggestedCommand, new RegExp(`^ftl loop red-team recover ${t1.id} --homogenous`));
+
+  const recovered = await recoverLoopRedTeamJob(repo, { strategy: "homogenous", redTeamJobsImpl: api });
+  assert.equal(recovered.previousJobId, instantStart.snapshot.jobId);
+  assert.equal(getLoopStatus(repo).activeRedTeamJob?.jobId, recovered.snapshot.jobId);
+
+  // 7. 交错 wait + recover 不误清空新作业：wait 旧作业返回 superseded 时不得覆盖已换号的 activeRedTeamJob
+  const oldJobId = recovered.snapshot.jobId;
+  const interleavedApi = makeFakeJobsApi({
+    waitRedTeamJob: async (_root, jobId) => {
+      // 模拟等待期间并发触发了 recover 换号，旧作业已 superseded。
+      await recoverLoopRedTeamJob(repo, { strategy: "headless", redTeamJobsImpl: api });
+      return { done: true, attentionTriggered: false, snapshot: { jobId, status: "superseded", done: true, result: null } };
+    },
+  });
+  await waitLoopRedTeamJob(repo, { redTeamJobsImpl: interleavedApi });
+  const afterInterleaveJobId = getLoopStatus(repo).activeRedTeamJob?.jobId;
+  assert.ok(afterInterleaveJobId && afterInterleaveJobId !== oldJobId, "交错 wait 返回旧作业终态绝不能误清新换号的 activeRedTeamJob");
+
+  // 8. 主动 stop 红队不消耗轮次、不覆盖既有记录
+  const stoppedRt = stopLoopRedTeamJob(repo, { redTeamJobsImpl: api });
+  assert.equal(stoppedRt.jobId, afterInterleaveJobId);
+  assert.equal(getLoopStatus(repo).activeRedTeamJob, null);
+  assert.equal(getLoopStatus(repo).tasks[0].redTeamRounds, 1);
+
+  // 9. 启动窗口竞态：startRedTeamJob await 期间循环被 stop，返回后必须回收新拉起的孤立后台作业
+  const raceApi = makeFakeJobsApi({
+    startRedTeamJob: async (root, opts) => {
+      const snap = await api.startRedTeamJob(root, opts);
+      stopLoop(repo, { redTeamJobsImpl: api });
+      return snap;
+    },
+  });
+  const raced = await startLoopRedTeamJob(repo, { mode: "diff", redTeamJobsImpl: raceApi });
+  assert.equal(raced.staleStateIgnored, true);
+  assert.ok(stoppedIds.includes(raced.snapshot.jobId), "启动竞态下必须立即回收新拉起的孤立后台红队作业");
+
+  // 10. failLoopTask 与 stopLoop(--reset) 均自动回收活跃红队作业（含 --reset 容忍损坏 state.json）
+  const t2 = createTask(repo, { slug: "async-two", title: "Async Cleanup Task" });
+  startLoop(repo, { tasks: [t2.id] });
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "f2.js"), "export const x = 1;\n", "utf8");
+  const s2 = await startLoopRedTeamJob(repo, { mode: "diff", redTeamJobsImpl: api });
+  failLoopTask(repo, { reason: "构建失败", redTeamJobsImpl: api });
+  assert.ok(stoppedIds.includes(s2.snapshot.jobId), "failLoopTask 终态必须回收活跃红队作业");
+  assert.equal(nextLoopTask(repo).status, "finished_with_blocks");
+
+  const t3 = createTask(repo, { slug: "async-three", title: "Async Reset Cleanup" });
+  startLoop(repo, { tasks: [t3.id] });
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "f3.js"), "export const y = 1;\n", "utf8");
+  const s3 = await startLoopRedTeamJob(repo, { mode: "diff", redTeamJobsImpl: api });
+  stopLoop(repo, { reset: true, redTeamJobsImpl: api });
+  assert.ok(stoppedIds.includes(s3.snapshot.jobId), "stopLoop --reset 必须在删盘前回收活跃红队作业");
+
+  // 损坏 state.json 时 stop --reset 仍可正常清理不报错
+  const statePath = path.join(repo, ".trellis/.runtime/loop/state.json");
+  fs.mkdirSync(path.dirname(statePath), { recursive: true });
+  fs.writeFileSync(statePath, "{corrupt json", "utf8");
+  assert.equal(stopLoop(repo, { reset: true }).removed, true);
+});
+
+test("M2b 红队门禁二分、ftl loop commit --force 真 CLI 放行、位置参数消歧与分命令退出码", async (t) => {
+  const { repo, git } = makeTempGitRepo(t, "flower-m2b-gate-cli-");
+
+  // 场景 A：未启用 --require-red-team 时，diff REVISE 分诊后可直接本地 commit，不硬卡并输出提示
+  const tFree = createTask(repo, { slug: "free-triage", title: "Free Triage Task" });
+  startLoop(repo, { tasks: [tFree.id] });
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "free.js"), "export const ok = true;\n", "utf8");
+  await runLoopRedTeam(repo, {
+    mode: "diff",
+    runRedTeamImpl: async () => ({ exitCode: 2, verdict: "REVISE", sessionId: "s-free", output: "VERDICT: REVISE" }),
+  });
+
+  const cliFreeCommit = spawnSync(
+    process.execPath,
+    [CLI, "loop", "commit", "-m", "feat(free): triage dismissed", "--target", repo],
+    { encoding: "utf8", env: { ...process.env, FLOWER_NO_TELEMETRY: "1" } },
+  );
+  assert.equal(cliFreeCommit.status, 0, cliFreeCommit.stderr);
+  assert.match(cliFreeCommit.stdout, /已本地提交任务/);
+  assert.match(cliFreeCommit.stdout, /未启用 --require-red-team 已按分诊放行/);
+  assert.equal(git(["show", "--name-only", "--format=", "HEAD"]).trim(), "free.js");
+  assert.equal(nextLoopTask(repo).status, "completed");
+
+  // 场景 B：启用 --require-red-team 时，REVISE 硬阻断；传 --force 真 CLI 成功放行（不再静默忽略 --force）
+  const tHard = createTask(repo, { slug: "hard-gate", title: "Hard Gate Task" });
+  startLoop(repo, { tasks: [tHard.id], requireRedTeam: true });
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "hard.js"), "export const strict = true;\n", "utf8");
+  await runLoopRedTeam(repo, {
+    mode: "diff",
+    runRedTeamImpl: async () => ({ exitCode: 2, verdict: "REVISE", sessionId: "s-hard", output: "VERDICT: REVISE" }),
+  });
+
+  const cliBlocked = spawnSync(
+    process.execPath,
+    [CLI, "loop", "commit", "-m", "feat(hard): blocked", "--target", repo],
+    { encoding: "utf8", env: { ...process.env, FLOWER_NO_TELEMETRY: "1" } },
+  );
+  assert.equal(cliBlocked.status, 1);
+  assert.match(cliBlocked.stderr, /--require-red-team/);
+  assert.match(cliBlocked.stderr, /--force/);
+
+  const cliForced = spawnSync(
+    process.execPath,
+    [CLI, "loop", "commit", "-m", "feat(hard): human approved", "--force", "--target", repo],
+    { encoding: "utf8", env: { ...process.env, FLOWER_NO_TELEMETRY: "1" } },
+  );
+  assert.equal(cliForced.status, 0, cliForced.stderr);
+  assert.match(cliForced.stdout, /已本地提交任务/);
+  assert.equal(nextLoopTask(repo).status, "completed");
+
+  // 场景 C：真 CLI 位置参数消歧（不传 taskId 直接传 prompt）、0ms 双端缺失退出码 10 与 status 恒返 0
+  const tCliRt = createTask(repo, { slug: "cli-async-rt", title: "CLI Async RedTeam" });
+  startLoop(repo, { tasks: [tCliRt.id], requireRedTeam: true });
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "cli-rt.js"), "export const r = 1;\n", "utf8");
+
+  const noProviderEnv = {
+    ...process.env,
+    FLOWER_CHANNEL_CODEX_BIN: path.join(repo, "__missing_codex__"),
+    FLOWER_CHANNEL_CLAUDE_BIN: path.join(repo, "__missing_claude__"),
+    FLOWER_NO_TELEMETRY: "1",
+    FLOWER_NO_AUTO_INSTALL_HC: "1",
+  };
+
+  // 不传 taskId、直接传中文 prompt：不能把 prompt 误当 taskId 报"任务不在当前循环队列中"
+  const cliStartMissing = spawnSync(
+    process.execPath,
+    [CLI, "loop", "red-team", "start", "--mode", "diff", "--target", repo, "--json", "审查当前任务改动"],
+    { encoding: "utf8", env: noProviderEnv },
+  );
+  assert.equal(cliStartMissing.status, 10, `双端 Provider 缺失时 start 应返回退出码 10: ${cliStartMissing.stderr}`);
+  const startJson = JSON.parse(cliStartMissing.stdout);
+  assert.equal(startJson.taskId, tCliRt.id);
+  assert.equal(startJson.snapshot.result.exitCode, 10);
+
+  // 对已失败（exit 10）作业运行只读 status 必须返回退出码 0（绝不把失败历史误作 status 命令崩溃）
+  const cliStatusAfterFail = spawnSync(
+    process.execPath,
+    [CLI, "loop", "red-team", "status", "--target", repo, "--json"],
+    { encoding: "utf8", env: noProviderEnv },
+  );
+  assert.equal(cliStatusAfterFail.status, 0, cliStatusAfterFail.stderr);
+  const statusJson = JSON.parse(cliStatusAfterFail.stdout);
+  assert.equal(statusJson.taskId, tCliRt.id);
+  assert.equal(statusJson.snapshot.status, "failed");
+  assert.equal(getLoopRedTeamJobStatus(repo).snapshot.status, "failed");
+});
+
+test("M2b Diff 红队 Round 1 回归：stop 保留已完成 REVISE、交错 wait 不误杀 recover 新作业、send 报错改写与查询异常不伪造终态", async (t) => {
+  const { repo } = makeTempGitRepo(t, "flower-m2b-rt-r1-");
+  const { stopRedTeamJob, writeRedTeamJobRecord } = await import("../../src/core/channel/red-team-jobs.js");
+  const t1 = createTask(repo, { slug: "r1-guard", title: "Round 1 Guard Task" });
+  startLoop(repo, { tasks: [t1.id], requireRedTeam: true });
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "app.js"), "export const n = 1;\n", "utf8");
+
+  // 1. P1-1（真实磁盘 stopRedTeamJob + stopLoopRedTeamJob）：首轮 PASS 后，第二轮后台已完成 REVISE，
+  //    在 wait 之前调用 stop 必须保留并结算 REVISE，绝不可将其覆写为 stopped 放过硬门禁。
+  const jobsRoot = path.join(repo, ".trellis/.runtime/red-team/jobs");
+  const createDiskJob = (jobId, record) => {
+    const dir = path.join(jobsRoot, jobId);
+    fs.mkdirSync(dir, { recursive: true });
+    writeRedTeamJobRecord(path.join(dir, "job.json"), {
+      schemaVersion: 1,
+      jobId,
+      projectRoot: repo,
+      mode: "diff",
+      provider: "codex",
+      transport: "headless",
+      startedAt: new Date().toISOString(),
+      ...record,
+    });
+  };
+
+  createDiskJob("rt-disk-pass", {
+    status: "completed",
+    finishedAt: new Date().toISOString(),
+    result: { ok: true, exitCode: 0, verdict: "PASS", sessionId: "s-1", output: "VERDICT: PASS" },
+  });
+  await startLoopRedTeamJob(repo, {
+    mode: "diff",
+    redTeamJobsImpl: {
+      startRedTeamJob: async () => ({
+        jobId: "rt-disk-pass",
+        projectRoot: repo,
+        status: "completed",
+        mode: "diff",
+        done: true,
+        result: { ok: true, exitCode: 0, verdict: "PASS", sessionId: "s-1", output: "VERDICT: PASS" },
+      }),
+    },
+  });
+  assert.equal(getLoopStatus(repo).tasks[0].redTeamRounds, 1);
+
+  createDiskJob("rt-disk-revise", {
+    status: "running",
+    pid: process.pid,
+    result: null,
+  });
+  await startLoopRedTeamJob(repo, {
+    mode: "diff",
+    redTeamJobsImpl: {
+      startRedTeamJob: async () => ({
+        jobId: "rt-disk-revise",
+        projectRoot: repo,
+        status: "running",
+        mode: "diff",
+        done: false,
+        result: null,
+      }),
+    },
+  });
+
+  // 模拟后台作业在 stop 前已落盘 completed REVISE
+  createDiskJob("rt-disk-revise", {
+    status: "completed",
+    finishedAt: new Date().toISOString(),
+    result: { ok: false, exitCode: 2, verdict: "REVISE", sessionId: "s-2", output: "VERDICT: REVISE" },
+  });
+  // 直接调用底层 stopRedTeamJob 也绝不覆写已完成的 status/result
+  const diskStopped = stopRedTeamJob(repo, "rt-disk-revise", { reason: "late stop" });
+  assert.equal(diskStopped.status, "completed");
+  assert.equal(diskStopped.result?.verdict, "REVISE");
+
+  const loopStopped = stopLoopRedTeamJob(repo);
+  assert.equal(loopStopped.alreadyFinished, true);
+  assert.equal(loopStopped.status, "completed");
+  assert.equal(getLoopStatus(repo).tasks[0].redTeamRounds, 2, "已完成的第二轮 REVISE 必须被结算计入轮次");
+  assert.throws(
+    () => commitLoopTask(repo, { message: "feat: should stay blocked by settled REVISE" }),
+    /最近一次 diff 红队结果为 REVISE/,
+  );
+
+  // 2. P1-2：真实中窗交错——recover 已将旧作业标 superseded、尚在拉起新作业 await 窗口内时并发 wait，
+  //    wait 绝不可提前清空 activeRedTeamJob 导致 recover 误杀自己刚创建的新作业。
+  const t2 = createTask(repo, { slug: "r1-interleave", title: "Interleave Guard" });
+  stopLoop(repo, { reset: true });
+  startLoop(repo, { tasks: [t2.id], requireRedTeam: true });
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "app2.js"), "export const m = 1;\n", "utf8");
+
+  const memJobs = new Map();
+  const killed = [];
+  const memApi = {
+    startRedTeamJob: async (root, opts) => {
+      const snap = { jobId: "rt-mid-1", projectRoot: root, status: "running", mode: opts.mode, done: false, result: null };
+      memJobs.set(snap.jobId, snap);
+      return snap;
+    },
+    getRedTeamJobStatus: (_root, jobId) => ({ ...memJobs.get(jobId) }),
+    waitRedTeamJob: async (_root, jobId) => {
+      const snap = memJobs.get(jobId);
+      return { done: Boolean(snap.done), attentionTriggered: false, snapshot: { ...snap } };
+    },
+    recoverRedTeamJob: async (root, jobId, opts) => {
+      // 模拟底层真实时序：先将旧作业置为 superseded，再在启动新作业 await 窗口内触发另一终端 wait。
+      const old = memJobs.get(jobId);
+      old.status = "superseded";
+      old.done = true;
+      await waitLoopRedTeamJob(repo, { redTeamJobsImpl: memApi });
+      assert.equal(
+        getLoopStatus(repo).activeRedTeamJob?.jobId,
+        "rt-mid-1",
+        "换号进行中（redTeamInFlightPid 存活）时，wait 看到 superseded 绝不可提前清空旧绑定",
+      );
+      const next = { jobId: "rt-mid-2", projectRoot: root, status: "running", mode: old.mode, done: false, result: null };
+      memJobs.set(next.jobId, next);
+      return { strategy: opts.strategy || "headless", previousJobId: jobId, snapshot: next };
+    },
+    stopRedTeamJob: (_root, jobId) => {
+      killed.push(jobId);
+      const snap = memJobs.get(jobId);
+      if (snap) {
+        snap.status = "stopped";
+        snap.done = true;
+      }
+      return { jobId, status: "stopped", done: true };
+    },
+  };
+  await startLoopRedTeamJob(repo, { mode: "diff", redTeamJobsImpl: memApi });
+  const recRes = await recoverLoopRedTeamJob(repo, { strategy: "headless", redTeamJobsImpl: memApi });
+  assert.equal(recRes.staleStateIgnored, undefined, "recover 不应被并发 wait 误判为状态漂移");
+  assert.equal(getLoopStatus(repo).activeRedTeamJob?.jobId, "rt-mid-2");
+  assert.deepEqual(killed, [], "新拉起的自愈作业 rt-mid-2 绝不可被误杀");
+
+  // 3. P1-5：无 sessionId 时 send 抛出的恢复引导必须改写为 ftl loop red-team recover
+  await assert.rejects(
+    () => sendLoopRedTeamJobMessage(repo, {
+      message: "催收口",
+      redTeamJobsImpl: {
+        ...memApi,
+        sendRedTeamJobMessage: async () => {
+          throw new Error("作业 rt-mid-2 当前没有可写入的活 TUI 终端，请使用 `ftl red-team recover rt-mid-2 --headless` 重启");
+        },
+      },
+    }),
+    new RegExp(`ftl loop red-team recover ${t2.id} --headless`),
+  );
+
+  // 4. P1-6（真实文件系统故障直穿真实 getRedTeamJobStatus -> readJobRecordOrThrow）：
+  //    将 job.json 路径占为目录触发真实 EISDIR（跨 root/非 root 稳定复现非 ENOENT 读取异常），
+  //    验证真实底层不将其伪装成“未找到红队作业状态文件”，循环层透传异常且完整保留活跃作业绑定。
+  const realIoJobDir = path.join(jobsRoot, "rt-mid-2");
+  fs.mkdirSync(path.join(realIoJobDir, "job.json"), { recursive: true });
+  assert.throws(
+    () => commitLoopTask(repo, { message: "feat: must not bypass on real io error" }),
+    (err) => err?.code === "EISDIR",
+    "真实非 ENOENT 读取异常必须原样透传而非伪装成记录缺失",
+  );
+  assert.equal(getLoopStatus(repo).activeRedTeamJob?.jobId, "rt-mid-2", "真实 I/O 异常后必须完整保留活跃作业绑定");
+  // 清理伪目录后确认真正缺失（ENOENT）仍可按 exit 11 释放卡死且不放行硬门禁
+  fs.rmSync(realIoJobDir, { recursive: true, force: true });
+  assert.throws(
+    () => commitLoopTask(repo, { message: "feat: missing job settles fail-closed" }),
+    /最近一次 diff 红队结果为 未通过/,
+  );
+  assert.equal(getLoopStatus(repo).activeRedTeamJob, null);
+});
+
+
 
