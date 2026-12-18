@@ -499,7 +499,7 @@ export async function waitForTuiTurnCompletion(options) {
     realRoot,
     startedMs,
     marker,
-    stallTimeoutMs = 120_000,
+    stallTimeoutMs = 300_000,
     hardTimeoutMs = 600_000,
     pollMs = 250,
     softEndTurnQuietMs = 1500,

@@ -64,7 +64,7 @@ export async function runHeadlessTurn(options) {
     readOnly = false,
     model = null,
     resumeSessionId = null,
-    stallTimeoutSec = 120,
+    stallTimeoutSec = 300,
     hardTimeoutSec = 600,
     env = process.env,
     platform = process.platform,

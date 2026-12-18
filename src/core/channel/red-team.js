@@ -300,6 +300,7 @@ export function buildRecoveryHint(ctx) {
       api_key_prompt: "完成自定义 API Key 确认（保留 hc 围观）或改用 headless 自动自愈",
       permission_prompt: "完成工具权限确认（保留 hc 围观）或改用 headless 自动自愈",
       daemon_conflict: "确认 Codex daemon 特性配置或改用 headless 自动自愈",
+      update_prompt: "跳过版本升级弹窗（保留 hc 围观）或改用 headless 自动自愈",
       trust_prompt: "信任目标目录（保留 hc 围观）或改用 headless 自动自愈",
     }[errorKind] || "完成交互确认（保留 hc 围观）或改用 headless 自动自愈";
     return {

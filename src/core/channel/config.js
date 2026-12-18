@@ -11,7 +11,7 @@ const LAST_RED_TEAM_FILE = ".last-red-team.json";
 
 /** 默认频道超时与并发配置。 */
 export const DEFAULT_CHANNEL_CONFIG = Object.freeze({
-  stallTimeoutSec: 120,
+  stallTimeoutSec: 300,
   hardTimeoutSec: 600,
   idleTimeoutSec: 900,
   maxLiveWorkers: 4,

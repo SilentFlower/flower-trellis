@@ -312,6 +312,10 @@ test("M2a Codex #9/#10 与工作流/发布/文档一致性守卫", () => {
   assert.match(workflow, /写后 Diff 闸口.*可独立触发/);
   const ftRedTeam = fs.readFileSync(path.join(ROOT, "templates/skills/ftl-red-team/SKILL.md"), "utf8");
   assert.match(ftRedTeam, /ftl red-team wait <jobId> --timeout <sec>/);
+  assert.match(ftRedTeam, /ftl channel attach <name> --split/);
+  assert.match(ftRedTeam, /update_prompt/);
+  const ftChannel = fs.readFileSync(path.join(ROOT, "templates/skills/ftl-channel/SKILL.md"), "utf8");
+  assert.match(ftChannel, /ftl channel attach --last --split/);
   assert.match(ftDesign, /ftl red-team wait <jobId> --timeout <sec> --json/);
 });
 

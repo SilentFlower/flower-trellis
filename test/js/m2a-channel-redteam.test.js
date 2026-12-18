@@ -12,9 +12,11 @@ import {
   classifyProviderError,
   detectInheritedHostModel,
   parseProviderJsonlLine,
+  probeCodexCapabilities,
   resolveProviderExecutablePath,
 } from "../../src/core/channel/adapters.js";
 import {
+  DEFAULT_CHANNEL_CONFIG,
   assemblePrompt,
   computeProjectTag,
   loadLastRedTeamSession,
@@ -1598,6 +1600,245 @@ test("M2a Codex #8 & 旧配置兼容：主仓 HEAD 提交漂移拦截（.git/HEA
   );
   const overriddenCfg = readChannelAndRedTeamConfig(repo);
   assert.equal(overriddenCfg.channel.idleTimeoutSec, 120, "新版 idle_timeout_sec 应优先于旧 worker_guard.idle_timeout");
+});
+
+test("M2a Codex 只读防弹窗探测、update_prompt 识别、300s 默认静默超时与三端分屏围观（Windows/WSL/macOS）", (t) => {
+  const repo = makeTempDir(t, "ft-codex-split-");
+
+  // 1. 默认 stallTimeoutSec 放宽至 300s，避免误杀 xhigh 长思考模型。
+  assert.equal(DEFAULT_CHANNEL_CONFIG.stallTimeoutSec, 300);
+  assert.equal(readChannelAndRedTeamConfig(repo).channel.stallTimeoutSec, 300);
+
+  // 2. Codex 能力探测：支持 hooks/in_app_updates/-c check_for_update_on_startup=false 时精准注入；
+  //    旧版不支持 -c 或 features list 失败时零崩溃优雅退化；Windows .cmd 必须走 cmd.exe /d /s /c。
+  const probeCalls = [];
+  const modernCaps = probeCodexCapabilities("/usr/local/bin/codex", {
+    platform: "linux",
+    spawnSyncImpl: (cmd, args) => {
+      probeCalls.push({ cmd, args });
+      return {
+        status: 0,
+        stdout: "daemon_updates stable true\nhooks stable true\nin_app_updates stable true\nplugin_hooks removed false\n",
+      };
+    },
+  });
+  assert.equal(modernCaps.supportsDisableUpdateCheck, true);
+  assert.equal(modernCaps.features.has("hooks"), true);
+  assert.equal(modernCaps.features.has("in_app_updates"), true);
+
+  const codexTuiRo = buildInteractiveProviderInvocation({
+    provider: "codex",
+    cwd: repo,
+    readOnly: true,
+    prompt: "Audit",
+    codexFeatures: modernCaps.features,
+    codexDisableUpdateCheck: modernCaps.supportsDisableUpdateCheck,
+  });
+  assert.ok(codexTuiRo.args.includes("--disable") && codexTuiRo.args.includes("hooks"));
+  assert.ok(codexTuiRo.args.includes("in_app_updates"));
+  assert.ok(codexTuiRo.args.includes("check_for_update_on_startup=false"));
+
+  // 可写交互会话不应静默禁用用户 hooks
+  const codexTuiRw = buildInteractiveProviderInvocation({
+    provider: "codex",
+    cwd: repo,
+    readOnly: false,
+    codexFeatures: modernCaps.features,
+    codexDisableUpdateCheck: true,
+  });
+  assert.equal(codexTuiRw.args.includes("hooks"), false);
+
+  // Headless 只读模式禁用 hooks 且不污染非交互参数
+  const codexExecRo = buildProviderInvocation({
+    provider: "codex",
+    cwd: repo,
+    readOnly: true,
+    codexFeatures: modernCaps.features,
+    codexDisableUpdateCheck: true,
+  });
+  assert.ok(codexExecRo.args.includes("--disable") && codexExecRo.args.includes("hooks"));
+  assert.equal(codexExecRo.args.includes("in_app_updates"), false);
+
+  // 老版本 Codex（features list 返回非 0）：返回空能力，不附带未知 --disable 防崩溃
+  const legacyCaps = probeCodexCapabilities("/usr/local/bin/codex-old", {
+    platform: "linux",
+    spawnSyncImpl: () => ({ status: 2, stdout: "", stderr: "unknown subcommand" }),
+  });
+  assert.equal(legacyCaps.features.size, 0);
+  assert.equal(legacyCaps.supportsDisableUpdateCheck, false);
+  const legacyInv = buildInteractiveProviderInvocation({
+    provider: "codex",
+    cwd: repo,
+    readOnly: true,
+    codexFeatures: legacyCaps.features,
+    codexDisableUpdateCheck: legacyCaps.supportsDisableUpdateCheck,
+  });
+  assert.equal(legacyInv.args.includes("--disable"), false);
+  assert.equal(legacyInv.args.includes("-c"), false);
+
+  // Windows .cmd 批处理探测必须经 cmd.exe /d /s /c + windowsVerbatimArguments
+  let winProbeCall = null;
+  probeCodexCapabilities("C:\\Tools\\My Codex\\codex.cmd", {
+    platform: "win32",
+    env: { ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+    spawnSyncImpl: (cmd, args, opts) => {
+      winProbeCall = { cmd, args, opts };
+      return { status: 0, stdout: "hooks stable true\n" };
+    },
+  });
+  assert.equal(winProbeCall.cmd, "C:\\Windows\\System32\\cmd.exe");
+  assert.equal(winProbeCall.args[0], "/d");
+  assert.equal(winProbeCall.args[2], "/c");
+  assert.equal(winProbeCall.opts.windowsVerbatimArguments, true);
+
+  // 3. update_prompt TUI 升级弹窗识别与恢复引导
+  assert.equal(
+    detectTuiScreenBlocker("codex", "Update available! 0.179.0 -> 0.180.0\n› 1. Update now\n  2. Skip until next version")?.kind,
+    "update_prompt",
+  );
+  assert.equal(detectTuiScreenBlocker("codex", "// comment: update available in next release"), null);
+  const updateHint = buildRecoveryHint({
+    realRoot: repo,
+    mode: "diff",
+    host: "claude",
+    provider: "codex",
+    model: null,
+    exitCode: 11,
+    errorKind: "update_prompt",
+    sessionId: null,
+    terminalName: "ft-rt-u1",
+    fallbackUsed: false,
+  });
+  assert.equal(updateHint?.action, "update_prompt");
+  assert.match(updateHint?.summary || "", /ft-rt-u1/);
+
+  // 4. openObserveSplitPane 跨平台分屏（WezTerm / WSL WezTerm / macOS iTerm2 / macOS Terminal.app）
+  const wezCalls = [];
+  const wezKind = openObserveSplitPane("/usr/local/bin/hc", "ft-rt-w1", repo, {
+    platform: "darwin",
+    env: { WEZTERM_PANE: "1" },
+    spawnSyncImpl: (cmd, args) => {
+      wezCalls.push({ cmd, args });
+      return { status: 0 };
+    },
+  });
+  assert.equal(wezKind, "wezterm");
+  assert.equal(wezCalls[0].cmd, "wezterm");
+  assert.deepEqual(wezCalls[0].args.slice(0, 5), ["cli", "split-pane", "--right", "--cwd", repo]);
+
+  // WSL + WezTerm：Linux PATH 无 wezterm 时自动回退 wezterm.exe + wsl.exe
+  const wezWslCalls = [];
+  const wezWslKind = openObserveSplitPane("/root/.local/bin/hc", "ft-rt-w2", repo, {
+    platform: "linux",
+    env: { WEZTERM_PANE: "2", WSL_DISTRO_NAME: "Ubuntu" },
+    spawnSyncImpl: (cmd, args) => {
+      wezWslCalls.push({ cmd, args });
+      if (cmd === "wezterm") return { error: new Error("ENOENT"), status: null };
+      return { status: 0 };
+    },
+  });
+  assert.equal(wezWslKind, "wezterm-wsl");
+  assert.equal(wezWslCalls[1].cmd, "wezterm.exe");
+  assert.ok(wezWslCalls[1].args.includes("wsl.exe") && wezWslCalls[1].args.includes("Ubuntu"));
+
+  // macOS iTerm2 竖分屏：必须显式经 `/bin/sh -c` 包裹 `cd && exec`，并对含空格与单引号路径做安全嵌套转义（P1-1 + P1-4）
+  const trickyCwd = "/Users/dev/O'Brien's App";
+  const itermCalls = [];
+  const itermKind = openObserveSplitPane("/opt/homebrew/bin/hc", "ft-rt-mac1", trickyCwd, {
+    platform: "darwin",
+    observe: true,
+    history: 40,
+    env: { TERM_PROGRAM: "iTerm.app" },
+    spawnSyncImpl: (cmd, args) => {
+      itermCalls.push({ cmd, args });
+      return { status: 0 };
+    },
+  });
+  assert.equal(itermKind, "macos-iterm2");
+  assert.equal(itermCalls[0].cmd, "osascript");
+  assert.match(itermCalls[0].args[1], /tell application "iTerm2".*split vertically with default profile command "\/bin\/sh -c '/);
+  assert.ok(itermCalls[0].args[1].includes("--observe"));
+  assert.ok(itermCalls[0].args[1].includes("--history"));
+  assert.ok(itermCalls[0].args[1].includes("40"));
+  // 验证传入 `/bin/sh -c` 的外层脚本在还原 AppleScript 反斜杠转义后可通过真实 `/bin/sh -n` 语法检查
+  const mCmd = itermCalls[0].args[1].match(/command "([\s\S]+)"$/);
+  assert.ok(mCmd);
+  const unescapedItermCmd = mCmd[1].replace(/\\(["\\])/g, "$1");
+  assert.match(unescapedItermCmd, /^\/bin\/sh -c '/);
+  assert.ok(unescapedItermCmd.includes("exec"));
+  if (process.platform !== "win32") {
+    const shSyntax = spawnSync("/bin/sh", ["-n", "-c", unescapedItermCmd], { encoding: "utf8" });
+    assert.equal(shSyntax.status, 0, shSyntax.stderr);
+  }
+
+  // macOS Ghostty 等不支持原生脚本分屏终端：默认后台不误弹 Terminal.app；显式 allowExternalWindow 时拉起 Terminal.app
+  assert.equal(
+    openObserveSplitPane("/opt/homebrew/bin/hc", "ft-rt-mac2", repo, {
+      platform: "darwin",
+      env: { TERM_PROGRAM: "ghostty" },
+      spawnSyncImpl: () => ({ status: 0 }),
+    }),
+    null,
+  );
+  const termAppCalls = [];
+  const termAppKind = openObserveSplitPane("/opt/homebrew/bin/hc", "ft-rt-mac2", repo, {
+    platform: "darwin",
+    allowExternalWindow: true,
+    env: { TERM_PROGRAM: "ghostty" },
+    spawnSyncImpl: (cmd, args) => {
+      termAppCalls.push({ cmd, args });
+      return { status: 0 };
+    },
+  });
+  assert.equal(termAppKind, "macos-terminal");
+  assert.equal(termAppCalls[0].cmd, "osascript");
+  assert.ok(termAppCalls[0].args.includes('tell application "Terminal"'));
+
+  // 5. 非交互子进程全部前台 open 路径均快速拒绝（P1-3），且 open --split 拒绝冲突会话参数（P1-2）
+  const baseCliEnv = {
+    ...process.env,
+    FLOWER_NO_TELEMETRY: "1",
+    FLOWER_NO_AUTO_INSTALL_HC: "1",
+    TMUX: "",
+    WEZTERM_PANE: "",
+    WT_SESSION: "",
+  };
+  const nonTtyOpenLast = spawnSync(
+    process.execPath,
+    [CLI, "channel", "open", "--last", "--target", repo],
+    { encoding: "utf8", env: baseCliEnv },
+  );
+  assert.equal(nonTtyOpenLast.status, 1);
+  assert.match(nonTtyOpenLast.stderr, /--split/);
+
+  const nonTtyOpenProvider = spawnSync(
+    process.execPath,
+    [CLI, "channel", "open", "--provider", "codex", "--resume", "sid-1", "--target", repo],
+    { encoding: "utf8", env: baseCliEnv },
+  );
+  assert.equal(nonTtyOpenProvider.status, 1);
+  assert.match(nonTtyOpenProvider.stderr, /ftl channel run --bg/);
+
+  const conflictSplitOpen = spawnSync(
+    process.execPath,
+    [CLI, "channel", "open", "--provider", "codex", "--split", "review changes", "--target", repo],
+    { encoding: "utf8", env: baseCliEnv },
+  );
+  assert.equal(conflictSplitOpen.status, 1);
+  assert.match(conflictSplitOpen.stderr, /仅用于分屏围观已有活跃终端/);
+
+  // 6. P1-4：`attach --split --observe --history 40` 在无可用分屏宿主时，fallbackCommand 必须完整保留 --observe 与 --history；
+  //    用 process.execPath 作跨平台 hc 替身（`node --version` 满足 probeHc），并置空 PATH 防止 macOS 误拉真实 osascript/Terminal。
+  const emptyPathDir = makeTempDir(t, "ft-empty-path-");
+  const splitFailJson = spawnSync(
+    process.execPath,
+    [CLI, "channel", "attach", "ft-rt-demo", "--split", "--observe", "--history", "40", "--target", repo, "--json"],
+    { encoding: "utf8", env: { ...baseCliEnv, PATH: emptyPathDir, Path: emptyPathDir, FLOWER_HC_BIN: process.execPath } },
+  );
+  assert.equal(splitFailJson.status, 1, splitFailJson.stderr);
+  const parsedSplitFail = JSON.parse(splitFailJson.stdout);
+  assert.equal(parsedSplitFail.ok, false);
+  assert.equal(parsedSplitFail.fallbackCommand, "ftl channel attach ft-rt-demo --observe --history 40");
 });
 
 

@@ -181,6 +181,7 @@ export const INTERACTIVE_BLOCKER_KINDS = Object.freeze(new Set([
   "trust_prompt",
   "hooks_review",
   "daemon_conflict",
+  "update_prompt",
   "mcp_review",
   "onboarding_prompt",
   "api_key_prompt",
@@ -203,6 +204,11 @@ const HOOKS_REVIEW_RES = [
 
 const DAEMON_CONFLICT_RES = [
   /Background server has incompatible feature settings/i,
+];
+
+const UPDATE_PROMPT_RES = [
+  /Update available![\s\S]*(?:Update now|Skip(?: until next version)?|Press enter)/i,
+  /New version available[\s\S]*(?:Update now|Skip(?: until next version)?|Continue)/i,
 ];
 
 const MCP_REVIEW_RES = [
@@ -300,6 +306,13 @@ export function detectTuiScreenBlocker(provider, screenText) {
     return {
       kind: "daemon_conflict",
       message: `原版 ${provider} TUI 遇到后台共享服务特性设置冲突确认屏`,
+      interactivePrompt: true,
+    };
+  }
+  if (UPDATE_PROMPT_RES.some((re) => re.test(text))) {
+    return {
+      kind: "update_prompt",
+      message: `原版 ${provider} TUI 停在版本升级提示确认屏`,
       interactivePrompt: true,
     };
   }

@@ -23,8 +23,9 @@ ftl channel ls
 ftl channel read --lines 60 analyst
 ftl channel send analyst "重点复核第 2 点的锁顺序"
 
-# 4. 实时围观或交互接管（默认自动适配窗口尺寸，按 Ctrl+\ 退围观绝不杀后台；加 --observe 纯只读不改尺寸）
-ftl channel attach --last
+# 4. 实时围观或交互接管（加 --split 秒级在右侧分屏打开，支持 tmux/WezTerm/WT/WSL/macOS iTerm2 & Terminal，按 Ctrl+\ 退围观绝不杀后台）
+ftl channel attach --last --split
+ftl channel attach --last          # 交互终端内直接前台挂接（加 --observe 纯只读不改尺寸）
 ftl channel open --last --writable
 
 # 5. 等待、中断当前轮次或彻底回收

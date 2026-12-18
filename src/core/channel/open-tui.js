@@ -22,24 +22,39 @@ function buildCleanInteractiveEnv(baseEnv) {
   return clean;
 }
 
+function shellQuotePosix(arg) {
+  return `'${String(arg).replace(/'/g, "'\\''")}'`;
+}
+
+function escapeAppleScriptString(text) {
+  return String(text).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
 /**
- * 尝试在当前终端复用器（`tmux`、原生 Windows Terminal 或 WSL + Windows Terminal）的右侧竖分屏中打开 `hc attach`。
+ * 尝试在当前终端复用器或宿主终端（`tmux`、`WezTerm`、原生 Windows Terminal、WSL + Windows Terminal、
+ * macOS `iTerm2` 竖分屏或 `Terminal.app` 新窗口）中打开 `hc attach` 围观窗格。
  *
  * 为什么默认不加 `--observe` 且 Windows Terminal 用 `-V`（竖分屏）：
  * 1. `--observe` 会禁止调整 PTY 尺寸，200×120 后台画面在窄分屏里会严重错行叠字；正常 `hc attach` 自动按分屏重绘且按 `Ctrl+\` 退围观绝不杀后台；
- * 2. Windows Terminal 中 `-V` 才是左右分屏（`-H` 为上下分屏）。
+ * 2. Windows Terminal 中 `-V` 才是左右分屏（`-H` 为上下分屏）；
+ * 3. macOS 下优先在 `iTerm2` 原窗口竖分屏；仅当处于 `Apple_Terminal` 或调用方显式传 `allowExternalWindow: true`
+ *    （如用户主动执行 `--split`）时才拉起系统 `Terminal.app` 新窗口，避免后台自动流程误弹无关应用。
  *
  * @param {string} hcBin `hc` 可执行路径
  * @param {string} terminalName `hc` 终端名称
  * @param {string} cwd 工作目录
- * @param {{observe?:boolean,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function}} [options] 选项
- * @returns {"tmux"|"wt"|"wt-wsl"|null} 打开的分屏宿主类型；未打开返回 null
+ * @param {{observe?:boolean,history?:number,allowExternalWindow?:boolean,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function}} [options] 选项
+ * @returns {"tmux"|"wezterm"|"wezterm-wsl"|"wt"|"wt-wsl"|"macos-iterm2"|"macos-terminal"|null} 打开的分屏宿主类型；未打开返回 null
  */
 export function openObserveSplitPane(hcBin, terminalName, cwd, options = {}) {
   const env = options.env || process.env;
   const platform = options.platform || process.platform;
   const spawnSyncImpl = options.spawnSyncImpl || spawnSync;
-  const attachArgs = options.observe ? ["attach", "--observe", terminalName] : ["attach", terminalName];
+  const history = Number.isInteger(options.history) && options.history > 0 ? options.history : 0;
+  const attachArgs = ["attach"];
+  if (options.observe) attachArgs.push("--observe");
+  if (history > 0) attachArgs.push("--history", String(history));
+  attachArgs.push(terminalName);
   if (!hcBin || !terminalName) return null;
 
   if (env.TMUX) {
@@ -49,6 +64,23 @@ export function openObserveSplitPane(hcBin, terminalName, cwd, options = {}) {
       timeout: 5000,
     });
     if (!res.error && res.status === 0) return "tmux";
+  }
+
+  if (env.WEZTERM_PANE) {
+    const nativeRes = spawnSyncImpl(
+      "wezterm",
+      ["cli", "split-pane", "--right", "--cwd", cwd, "--", hcBin, ...attachArgs],
+      { env, stdio: "ignore", timeout: 5000, windowsHide: true },
+    );
+    if (!nativeRes.error && nativeRes.status === 0) return "wezterm";
+    if (platform === "linux" && env.WSL_DISTRO_NAME) {
+      const wslRes = spawnSyncImpl(
+        "wezterm.exe",
+        ["cli", "split-pane", "--right", "--", "wsl.exe", "-d", env.WSL_DISTRO_NAME, "--cd", cwd, "--", hcBin, ...attachArgs],
+        { env, stdio: "ignore", timeout: 5000 },
+      );
+      if (!wslRes.error && wslRes.status === 0) return "wezterm-wsl";
+    }
   }
 
   if (platform === "win32" && env.WT_SESSION) {
@@ -68,6 +100,41 @@ export function openObserveSplitPane(hcBin, terminalName, cwd, options = {}) {
       { env, stdio: "ignore", timeout: 5000 },
     );
     if (!res.error && res.status === 0) return "wt-wsl";
+  }
+
+  if (platform === "darwin") {
+    const innerCmd = `cd ${shellQuotePosix(cwd)} && exec ${shellQuotePosix(hcBin)} ${attachArgs.map(shellQuotePosix).join(" ")}`;
+    if (env.TERM_PROGRAM === "iTerm.app") {
+      // iTerm2 `command` 直接替换会话启动程序而不经 Shell，必须显式以 `/bin/sh -c` 包裹才能解释 `cd && exec`。
+      const itermCommand = `/bin/sh -c ${shellQuotePosix(innerCmd)}`;
+      const res = spawnSyncImpl(
+        "osascript",
+        [
+          "-e",
+          `tell application "iTerm2" to tell current session of current window to split vertically with default profile command "${escapeAppleScriptString(itermCommand)}"`,
+        ],
+        { env, stdio: "ignore", timeout: 5000 },
+      );
+      if (!res.error && res.status === 0) return "macos-iterm2";
+    }
+    if (env.TERM_PROGRAM === "Apple_Terminal" || options.allowExternalWindow === true) {
+      const termCmd = `cd ${shellQuotePosix(cwd)} && ${shellQuotePosix(hcBin)} ${attachArgs.map(shellQuotePosix).join(" ")}`;
+      const res = spawnSyncImpl(
+        "osascript",
+        [
+          "-e",
+          'tell application "Terminal"',
+          "-e",
+          "activate",
+          "-e",
+          `do script "${escapeAppleScriptString(termCmd)}"`,
+          "-e",
+          "end tell",
+        ],
+        { env, stdio: "ignore", timeout: 5000 },
+      );
+      if (!res.error && res.status === 0) return "macos-terminal";
+    }
   }
 
   return null;

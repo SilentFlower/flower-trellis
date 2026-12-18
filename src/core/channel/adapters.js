@@ -9,6 +9,7 @@
  *   - Codex：`codex [resume] [-s read-only] -C <cwd> [-m <m>] [-- [sid] [prompt]]`；
  *   - Claude：`claude [--tools ... --disallowedTools ...] [--model <m>] [--resume <sid> | --session-id <sid>] [-- <prompt>]`。
  */
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -17,6 +18,7 @@ export const SUPPORTED_PROVIDERS = Object.freeze(["codex", "claude"]);
 
 const CLAUDE_READONLY_TOOLS = "Read,Glob,Grep,LS";
 const CLAUDE_WRITE_TOOLS = "Bash,Edit,Write,NotebookEdit";
+const CODEX_CAPABILITY_CACHE = new Map();
 const RATE_LIMIT_RE = /\b429\b|rate[\s_-]*limit|too many requests|overloaded/i;
 const NETWORK_ERROR_RE = /econnreset|etimedout|econnrefused|enotfound|socket hang up|network error|connection (?:reset|refused|timed out|closed)|fetch failed/i;
 const AUTH_ERROR_RE = /\b(?:401|403)\b|unauthorized|unauthenticated|invalid[\s_-]*api[\s_-]*key|authentication|login required|not logged in|sign in with/i;
@@ -183,10 +185,134 @@ function finalizeInvocation(rawBin, resolvedBin, args, platform = process.platfo
   return { command: resolvedBin || rawBin, args, isBatch };
 }
 
+function parseCodexFeaturesListOutput(stdout) {
+  const supported = new Set();
+  for (const rawLine of String(stdout || "").split(/\r?\n/)) {
+    const token = rawLine.trim().split(/\s+/)[0];
+    if (token && /^[a-z0-9_]+$/i.test(token)) {
+      supported.add(token);
+    }
+  }
+  return supported;
+}
+
+function runCodexProbeCommand(resolvedBin, probeArgs, { env, platform, spawnSyncImpl }) {
+  const isBatch = platform === "win32" && /\.(?:cmd|bat)$/i.test(resolvedBin);
+  if (isBatch) {
+    const cmdLine = [resolvedBin, ...probeArgs]
+      .map((part) => `"${String(part).replace(/"/g, '""')}"`)
+      .join(" ");
+    return spawnSyncImpl(env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${cmdLine}"`], {
+      env,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 2000,
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+    });
+  }
+  return spawnSyncImpl(resolvedBin, probeArgs, {
+    env,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 2000,
+    windowsHide: true,
+  });
+}
+
+/**
+ * 探测当前已安装 `codex` 二进制支持的特性与启动更新抑制参数（按二进制路径进程内缓存）。
+ *
+ * 为什么必须探测而不硬编码 `--disable`：
+ * 实测 Codex CLI 遇到当前版本不存在的 feature 名会直接报错退出；通过一次 ~15ms 缓存探测，
+ * 既可在新版 Codex 只读红队中消除 `.codex/hooks.json` 的 `Hooks need review` 与升级弹窗，
+ * 又能对旧版或缺失二进制保持 100% 零崩溃兼容。
+ *
+ * @param {string} resolvedBin 解析后的 `codex` 可执行路径
+ * @param {{env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function,codexFeatures?:string[]|Set<string>|null,codexDisableUpdateCheck?:boolean}} [options] 探测选项
+ * @returns {{features:Set<string>,supportsDisableUpdateCheck:boolean}} 探测到的能力集合
+ */
+export function probeCodexCapabilities(resolvedBin, options = {}) {
+  if (options.codexFeatures instanceof Set || Array.isArray(options.codexFeatures)) {
+    return {
+      features: new Set(options.codexFeatures),
+      supportsDisableUpdateCheck: options.codexDisableUpdateCheck !== false,
+    };
+  }
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const customSpawn = typeof options.spawnSyncImpl === "function";
+
+  // 离线测试桩脚本（.js/.mjs/.cjs）或本机未安装二进制跳过子进程探测，防止无谓开销与干扰。
+  if (!customSpawn && (/\.(?:m?js|cjs)$/i.test(resolvedBin) || !fs.existsSync(resolvedBin))) {
+    return { features: new Set(), supportsDisableUpdateCheck: false };
+  }
+
+  const cacheKey = `${platform}:${resolvedBin}`;
+  if (!customSpawn && CODEX_CAPABILITY_CACHE.has(cacheKey)) {
+    return CODEX_CAPABILITY_CACHE.get(cacheKey);
+  }
+
+  const spawnSyncImpl = options.spawnSyncImpl || spawnSync;
+  let result = { features: new Set(), supportsDisableUpdateCheck: false };
+  try {
+    // 单次探测同时验证 `-c check_for_update_on_startup=false` 与 `features list` 列表。
+    const withUpdateCfg = runCodexProbeCommand(
+      resolvedBin,
+      ["-c", "check_for_update_on_startup=false", "features", "list"],
+      { env, platform, spawnSyncImpl },
+    );
+    if (!withUpdateCfg.error && withUpdateCfg.status === 0) {
+      result = {
+        features: parseCodexFeaturesListOutput(withUpdateCfg.stdout),
+        supportsDisableUpdateCheck: true,
+      };
+    } else {
+      const plain = runCodexProbeCommand(resolvedBin, ["features", "list"], { env, platform, spawnSyncImpl });
+      if (!plain.error && plain.status === 0) {
+        result = {
+          features: parseCodexFeaturesListOutput(plain.stdout),
+          supportsDisableUpdateCheck: false,
+        };
+      }
+    }
+  } catch {
+    result = { features: new Set(), supportsDisableUpdateCheck: false };
+  }
+
+  if (!customSpawn) {
+    CODEX_CAPABILITY_CACHE.set(cacheKey, result);
+  }
+  return result;
+}
+
+function buildCodexReadOnlySuppressionArgs(resolvedBin, { interactive, env, platform, spawnSyncImpl, codexFeatures, codexDisableUpdateCheck }) {
+  const caps = probeCodexCapabilities(resolvedBin, {
+    env,
+    platform,
+    spawnSyncImpl,
+    codexFeatures,
+    codexDisableUpdateCheck,
+  });
+  const flags = [];
+  if (caps.features.has("hooks")) {
+    flags.push("--disable", "hooks");
+  }
+  if (interactive) {
+    if (caps.features.has("in_app_updates")) {
+      flags.push("--disable", "in_app_updates");
+    }
+    if (caps.supportsDisableUpdateCheck) {
+      flags.push("-c", "check_for_update_on_startup=false");
+    }
+  }
+  return flags;
+}
+
 /**
  * 构造原版交互式 TUI 的 Provider 调用命令与参数（供 `hc run --bg`、`ftl channel open` 与 `ftl red-team -i`）。
  *
- * @param {{provider:"codex"|"claude",cwd:string,readOnly?:boolean,model?:string|null,sessionId?:string|null,resumeSessionId?:string|null,prompt?:string,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform}} spec 启动规格
+ * @param {{provider:"codex"|"claude",cwd:string,readOnly?:boolean,model?:string|null,sessionId?:string|null,resumeSessionId?:string|null,prompt?:string,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function,codexFeatures?:string[]|Set<string>|null,codexDisableUpdateCheck?:boolean}} spec 启动规格
  * @returns {{command:string,args:string[],isBatch:boolean}} 调用规格
  */
 export function buildInteractiveProviderInvocation(spec) {
@@ -200,6 +326,9 @@ export function buildInteractiveProviderInvocation(spec) {
     prompt = "",
     env = process.env,
     platform = process.platform,
+    spawnSyncImpl,
+    codexFeatures,
+    codexDisableUpdateCheck,
   } = spec;
   const rawBin = resolveProviderBinary(provider, env);
   const resolvedBin = findExecutableInPath(rawBin, env, platform) || rawBin;
@@ -209,7 +338,20 @@ export function buildInteractiveProviderInvocation(spec) {
   if (provider === "codex") {
     args = [];
     if (resumeSessionId) args.push("resume");
-    if (readOnly) args.push("-s", "read-only");
+    if (readOnly) {
+      args.push("-s", "read-only");
+      // 只读红队 TUI 关闭项目 hooks 与启动更新检查，消除 Hooks need review 与版本升级弹窗阻塞。
+      args.push(
+        ...buildCodexReadOnlySuppressionArgs(resolvedBin, {
+          interactive: true,
+          env,
+          platform,
+          spawnSyncImpl,
+          codexFeatures,
+          codexDisableUpdateCheck,
+        }),
+      );
+    }
     args.push("-C", cwd);
     if (model) args.push("-m", model);
     if (resumeSessionId || cleanPrompt) {
@@ -247,7 +389,7 @@ export function buildInteractiveProviderInvocation(spec) {
 /**
  * 构造无头单轮 Provider 子进程调用命令与参数（Prompt 统一经 stdin 传入）。
  *
- * @param {{provider:"codex"|"claude",cwd:string,readOnly?:boolean,model?:string|null,resumeSessionId?:string|null,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform}} spec 启动规格
+ * @param {{provider:"codex"|"claude",cwd:string,readOnly?:boolean,model?:string|null,resumeSessionId?:string|null,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function,codexFeatures?:string[]|Set<string>|null,codexDisableUpdateCheck?:boolean}} spec 启动规格
  * @returns {{command:string,args:string[],isBatch:boolean}} `spawn` 调用规格
  */
 export function buildProviderInvocation(spec) {
@@ -259,6 +401,9 @@ export function buildProviderInvocation(spec) {
     resumeSessionId = null,
     env = process.env,
     platform = process.platform,
+    spawnSyncImpl,
+    codexFeatures,
+    codexDisableUpdateCheck,
   } = spec;
   const rawBin = resolveProviderBinary(provider, env);
   const resolvedBin = findExecutableInPath(rawBin, env, platform) || rawBin;
@@ -266,7 +411,19 @@ export function buildProviderInvocation(spec) {
 
   if (provider === "codex") {
     args = ["exec"];
-    if (readOnly) args.push("--sandbox", "read-only");
+    if (readOnly) {
+      args.push("--sandbox", "read-only");
+      args.push(
+        ...buildCodexReadOnlySuppressionArgs(resolvedBin, {
+          interactive: false,
+          env,
+          platform,
+          spawnSyncImpl,
+          codexFeatures,
+          codexDisableUpdateCheck,
+        }),
+      );
+    }
     args.push("-C", cwd);
     if (resumeSessionId) {
       args.push("resume", resumeSessionId, "--json", "--skip-git-repo-check");
