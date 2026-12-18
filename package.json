@@ -1,6 +1,6 @@
 {
   "name": "flower-trellis",
-  "version": "1.0.0-next.6",
+  "version": "1.0.0-next.7",
   "description": "100% MIT 净室 AI 工程协作框架（零上游、零原生编译、核心零 Python）",
   "type": "module",
   "bin": {
@@ -66,9 +66,9 @@
     "commit-and-tag-version": "^12.7.3"
   },
   "flowerReleaseNotes": {
-    "version": "1.0.0-next.6",
+    "version": "1.0.0-next.7",
     "source": "CHANGELOG.md",
-    "body": "### 🐛 修复 Bug Fixes\n\n* **ci,spec:** 移除 CI 矩阵中的 macos-latest 避免排队超时阻塞发版 ([01d43df](https://github.com/SilentFlower/flower-trellis/commit/01d43dfdb37b36e6031e5f5a5cb8fb6065e1dfe0))",
+    "body": "### 🐛 修复 Bug Fixes\n\n* **cli:** 移除 ftl -v 输出中遗留的 core/trellis 区块并收敛 1.0 项目重复版本行 ([3796bd0](https://github.com/SilentFlower/flower-trellis/commit/3796bd0318ed238b6c8524705bd9aba5efa1ca6a))\n\n\n### 🧰 维护 Maintenance\n\n* **trellis:** 同步本仓框架版本至 1.0.0-next.6 ([bfa181c](https://github.com/SilentFlower/flower-trellis/commit/bfa181c7389878f08a5da1df653200a42c241889))",
     "truncated": false
   },
   "optionalDependencies": {

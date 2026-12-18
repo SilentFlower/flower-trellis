@@ -4,6 +4,18 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.7](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.6...v1.0.0-next.7) (2026-12-18)
+
+
+### 🐛 修复 Bug Fixes
+
+* **cli:** 移除 ftl -v 输出中遗留的 core/trellis 区块并收敛 1.0 项目重复版本行 ([3796bd0](https://github.com/SilentFlower/flower-trellis/commit/3796bd0318ed238b6c8524705bd9aba5efa1ca6a))
+
+
+### 🧰 维护 Maintenance
+
+* **trellis:** 同步本仓框架版本至 1.0.0-next.6 ([bfa181c](https://github.com/SilentFlower/flower-trellis/commit/bfa181c7389878f08a5da1df653200a42c241889))
+
 ## [1.0.0-next.6](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.5...v1.0.0-next.6) (2026-12-17)
 
 
