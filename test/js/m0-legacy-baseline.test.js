@@ -137,6 +137,8 @@ test("M0 冻结基线清单完整覆盖旧 Skill/old 回退/worktree/4 Subagent/
     ".trellis/scripts/task.py",
     ".trellis/scripts/auto_loop.py",
     ".trellis/scripts/maven_verify.py",
+    ".trellis/scripts/push_snapshot.py",
+    ".trellis/scripts/confirmation_process.py",
     ".trellis/scripts/flower_session_start.py",
     ".trellis/scripts/flower_update_hook.py",
     ".trellis/scripts/flower_telemetry_hook.py",
@@ -163,6 +165,14 @@ test("M0 冻结基线清单完整覆盖旧 Skill/old 回退/worktree/4 Subagent/
   for (const rel of mustExist) {
     assert.ok(lookupLegacyBaselineEntry(baseline, rel), `基线缺少关键旧托管路径: ${rel}`);
   }
+
+  // 5a. 早期退役 0.6 脚本（push_snapshot.py / confirmation_process.py）必须冻结精确历史哈希，防止被误改失配。
+  assert.deepEqual(lookupLegacyBaselineEntry(baseline, ".trellis/scripts/push_snapshot.py").hashes, [
+    "sha256:e9982a88712df8384a52070e7e9e8ee6b5a39866710a502513b9f3b43fdbd141",
+  ]);
+  assert.deepEqual(lookupLegacyBaselineEntry(baseline, ".trellis/scripts/confirmation_process.py").hashes, [
+    "sha256:40fec240a0501ffd1de6b7847da44534d4389392042e38e60924f74673489397",
+  ]);
 
   // 5b. 已退役 0.6 Skill（trellis-worktree）必须包含 POSIX 与两种 Windows 命令物化共 3 个哈希。
   for (const wtRel of [".claude/skills/trellis-worktree/SKILL.md", ".agents/skills/trellis-worktree/SKILL.md"]) {

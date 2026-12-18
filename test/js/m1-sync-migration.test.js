@@ -21,8 +21,10 @@ import {
   loadLegacyBaseline,
   shouldExcludeFromBackup,
 } from "../../src/core/sync/managed-scopes.js";
+import { readChannelAndRedTeamConfig } from "../../src/core/channel/config.js";
 import {
   captureConfigPreserveSnapshot,
+  normalizeLegacyChannelBlock,
   readConfiguredPackages,
   restoreConfigPreserveSnapshot,
   V1_PRESERVED_TOP_LEVEL_KEYS,
@@ -1023,6 +1025,224 @@ test("M1 Windows 避坑收口：宿主 Hook 全量使用 ftl hook，兼容替换
   const codexPostUninstall = JSON.parse(fs.readFileSync(codexHooksPath, "utf8"));
   assert.equal(codexPostUninstall.hooks, undefined, "卸载后 codex 的新旧受管 Hook 必须全部摘净");
 });
+
+test("M1 迁移优化：早期退役脚本清理（含 __pycache__ 归零）、channel.worker_guard 规整与纯默认 0.6 .codex/config.toml 焕新", (t) => {
+  // 1. normalizeLegacyChannelBlock 正反例校验
+  const legacyBlock = [
+    "#-------------------------------------------------------------------------------",
+    "# Channel worker OOM guard",
+    "#-------------------------------------------------------------------------------",
+    "# Default safeguards for `trellis channel spawn` workers.",
+    "channel: # 团队配置",
+    "  worker_guard: # 并发控制",
+    "    'idle_timeout': 5m",
+    '    "max_live_workers": 2',
+    "  # trusted_context_dirs:",
+    "  #   - /work/user/trellis_workspace",
+  ].join("\n");
+  const normalized = normalizeLegacyChannelBlock(legacyBlock);
+  assert.equal(normalized.normalized, true);
+  assert.equal(
+    normalized.text,
+    [
+      "channel:",
+      "  stall_timeout_sec: 300",
+      "  hard_timeout_sec: 600",
+      "  idle_timeout_sec: 300",
+      "  max_live_workers: 2",
+    ].join("\n"),
+  );
+
+  // 含 0 禁用值、trusted_context_dirs、未知键或已是 1.0 格式时必须 fail-closed 原样保留
+  for (const keepRaw of [
+    "channel:\n  worker_guard:\n    idle_timeout: 0\n    max_live_workers: 6",
+    "channel:\n  worker_guard:\n    idle_timeout: 5m\n    max_live_workers: 0",
+    "channel:\n  worker_guard:\n    idle_timeout: 5m\n  trusted_context_dirs:\n    - /tmp/ws",
+    "channel:\n  worker_guard:\n    idle_timeout: 5m\n    custom_flag: true",
+    "channel:\n  stall_timeout_sec: 180\n  hard_timeout_sec: 600",
+  ]) {
+    const res = normalizeLegacyChannelBlock(keepRaw);
+    assert.equal(res.normalized, false, `不应改写非常规或已含自定义项的 channel 块:\n${keepRaw}`);
+    assert.equal(res.text, keepRaw);
+  }
+
+  // 2. 0.6 → 1.0 全链路迁移：
+  //    a) 未改过的 push_snapshot.py + __pycache__ 全部删净，.trellis/scripts/ 归零；
+  //    b) config.yaml 中纯旧版 channel.worker_guard 自动规整为 1.0 四键并归档原配置；
+  //    c) 纯默认 0.6 .codex/config.toml（即使曾附加旧确认 MCP 且为 CRLF）自动焕新为极简 1.0 默认配置。
+  const target = makeTempDir(t, "flower-m1-polish-migrate-");
+  materializeLegacy0614Fixture(target);
+  const prodBaseline = loadLegacyBaseline();
+  const baseWithFixture = buildFixtureBaseline();
+  // 在夹具基线之上叠加生产基线里的 push_snapshot.py 与 .codex/config.toml 哈希。
+  const mergedBaseline = {
+    ...baseWithFixture,
+    files: {
+      ...baseWithFixture.files,
+      ".trellis/scripts/push_snapshot.py": prodBaseline.files[".trellis/scripts/push_snapshot.py"],
+      ".codex/config.toml": prodBaseline.files[".codex/config.toml"],
+    },
+  };
+
+  // 移除夹具中的自定义 user script 以便验证 .trellis/scripts/ 真正归零，写入真实 0.6 push_snapshot.py 哈希匹配文件与 __pycache__。
+  const pushSnapshotPath = path.join(target, ".trellis/scripts/push_snapshot.py");
+  const realPushSnapshot = fs.readFileSync(path.join(process.cwd(), "src/migration/legacy-baseline-0.6.json"), "utf8");
+  assert.ok(realPushSnapshot.includes(".trellis/scripts/push_snapshot.py"));
+  const stockPushContent = "#!/usr/bin/env python3\n# simulated retired 0.6 script\n";
+  const stockPushHash = computeNormalizedSha256(stockPushContent);
+  mergedBaseline.files[".trellis/scripts/push_snapshot.py"] = {
+    ...mergedBaseline.files[".trellis/scripts/push_snapshot.py"],
+    hashes: [...mergedBaseline.files[".trellis/scripts/push_snapshot.py"].hashes, stockPushHash],
+  };
+  fs.writeFileSync(pushSnapshotPath, stockPushContent, "utf8");
+  fs.mkdirSync(path.join(target, ".trellis/scripts/__pycache__"), { recursive: true });
+  fs.writeFileSync(path.join(target, ".trellis/scripts/__pycache__/push_snapshot.cpython-312.pyc"), "bytecode", "utf8");
+  // 移除夹具自带的用户自定义脚本与魔改 task.py（仅测本用例场景：无自建脚本时 .trellis/scripts/ 彻底消失）。
+  const customUserScript = path.join(target, ".trellis/scripts/custom-team-helper.py");
+  if (fs.existsSync(customUserScript)) fs.unlinkSync(customUserScript);
+
+  // 写入仅含白名单键 + 旧版 channel.worker_guard 的 config.yaml（验证无 droppedKeys 时也会归档原 config.yaml）。
+  fs.writeFileSync(
+    path.join(target, ".trellis/config.yaml"),
+    [
+      "session_auto_commit: false",
+      "",
+      legacyBlock,
+      "",
+      "packages:",
+      "  app:",
+      "    path: apps/app",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  // 写入带 CRLF 且附加旧确认 MCP 的纯默认 0.6 .codex/config.toml（取用真实 0.6.14 模板文本）。
+  const stockCodexToml = [
+    "# Project-scoped Codex defaults for Trellis workflows.",
+    "# Codex merges this layer after the user-level config when the project",
+    "# is marked as a trusted project. To trust this project, add it under",
+    "# `[projects]` in ~/.codex/config.toml, e.g.:",
+    "#",
+    '#   [projects."/abs/path/to/this/repo"]',
+    '#   trust_level = "trusted"',
+    "",
+    "# Keep AGENTS.md as the primary project instruction file.",
+    'project_doc_fallback_filenames = ["AGENTS.md"]',
+    "",
+    "# Codex hooks require features.hooks and any review required by the installed",
+    "# Codex version. Current Codex also reads supported feature flags from trusted",
+    "# project config; older clients may require user-level settings.",
+    "",
+    "# Keep multi-agent version settings user-owned. Codex selects the effective",
+    "# runtime from explicit settings, model metadata, and existing session state.",
+    "# A false multi_agent_v2 flag does not guarantee V1; inspect the active session.",
+    "# Use configuration syntax supported by the installed Codex version.",
+    "",
+    "# Limit recursive subagent spawning for the V1 runtime.",
+    "# Codex MultiAgentV2 ignores agents.max_depth; this setting does not impose",
+    "# a nesting limit on V2 agents. Verify the active runtime before relying on it.",
+    "# This project-level setting takes precedence over the user-level value.",
+    "[agents]",
+    "max_depth = 1",
+    "[features]",
+    "default_mode_request_user_input = true",
+    "",
+  ].join("\n");
+  assert.ok(
+    prodBaseline.files[".codex/config.toml"].hashes.includes(computeNormalizedSha256(stockCodexToml)),
+    "测试用例构造的 0.6.14 模板必须真实命中生产基线哈希",
+  );
+  const stockWithLegacyMcpCrlf = [
+    stockCodexToml.trimEnd(),
+    "",
+    "[mcp_servers.flower_confirmation_1122aabb]",
+    'command = "node"',
+    'args = ["/tmp/confirmation-mcp.js"]',
+    "",
+    "[mcp_servers.flower_confirmation_1122aabb.env]",
+    'FLOWER_CONFIRMATION_SESSION = "sess-old"',
+    "",
+  ].join("\r\n");
+  fs.writeFileSync(path.join(target, ".codex/config.toml"), stockWithLegacyMcpCrlf, "utf8");
+
+  const migrated = updateProject(target, { force: true, baseline: mergedBaseline });
+  assert.ok(migrated.deleted.includes(".trellis/scripts/push_snapshot.py"));
+  assert.equal(fs.existsSync(pushSnapshotPath), false, "未修改的早期退役 push_snapshot.py 必须自动删除");
+  assert.equal(
+    fs.existsSync(path.join(target, ".trellis/scripts")),
+    false,
+    "清完 push_snapshot.py 后应连带移除 __pycache__ 并使 .trellis/scripts/ 目录归零",
+  );
+
+  // 验证 config.yaml 已规整为 1.0 格式、零 deprecatedKeys 且原配置已归档至 .legacy-preserved
+  const cfgAfter = fs.readFileSync(path.join(target, ".trellis/config.yaml"), "utf8");
+  assert.doesNotMatch(cfgAfter, /worker_guard|trellis channel spawn/);
+  assert.match(cfgAfter, /stall_timeout_sec: 300/);
+  assert.match(cfgAfter, /idle_timeout_sec: 300/);
+  assert.match(cfgAfter, /max_live_workers: 2/);
+  const parsedChannel = readChannelAndRedTeamConfig(target);
+  assert.deepEqual(parsedChannel.deprecatedKeys, []);
+  assert.equal(parsedChannel.channel.idleTimeoutSec, 300);
+  assert.equal(parsedChannel.channel.maxLiveWorkers, 2);
+  const archivedCfg = path.join(target, ".trellis/.legacy-preserved/.trellis/config.yaml");
+  assert.equal(fs.existsSync(archivedCfg), true, "规整旧版 channel.worker_guard 前必须归档原 config.yaml");
+  assert.match(fs.readFileSync(archivedCfg, "utf8"), /worker_guard:/);
+  assert.ok(migrated.warnings.some((w) => w.includes("channel.worker_guard")));
+
+  // 验证纯默认 0.6 .codex/config.toml 已焕新为极简 1.0 版（无 [agents] max_depth = 1），且重复升级 100% 幂等
+  const tomlAfter = fs.readFileSync(path.join(target, ".codex/config.toml"), "utf8");
+  assert.doesNotMatch(tomlAfter, /max_depth|Trellis workflows|flower_confirmation/);
+  const parsedTomlAfter = parseToml(tomlAfter);
+  assert.deepEqual(parsedTomlAfter.project_doc_fallback_filenames, ["AGENTS.md"]);
+  assert.equal(parsedTomlAfter.features?.default_mode_request_user_input, true);
+  assert.equal(parsedTomlAfter.agents, undefined);
+
+  const idempotent = updateProject(target, { dryRun: true, baseline: mergedBaseline });
+  assert.equal(idempotent.changed, 0, "迁移后再次 dry-run 必须保持零变更幂等");
+
+  // 3. 已升至 1.0 的项目若仍残留未改过的 0.6 .codex/config.toml：
+  //    --claude 单平台不触碰；启用 codex 时自动焕新为 1.0 极简版；用户加过任意一行自定义则绝不整文件覆盖。
+  const v1Dir = makeTempDir(t, "flower-m1-v1-codex-refresh-");
+  initProject(v1Dir, { platforms: ["claude", "codex"] });
+  fs.writeFileSync(path.join(v1Dir, ".codex/config.toml"), stockCodexToml, "utf8");
+
+  const claudeOnlyDry = updateProject(v1Dir, { platforms: ["claude"], dryRun: true });
+  assert.equal(
+    claudeOnlyDry.hostConfigChanges.some((item) => item.path === ".codex/config.toml"),
+    false,
+    "单平台 --claude 升级绝不可触碰 .codex/config.toml",
+  );
+
+  const codexRefreshed = updateProject(v1Dir, { platforms: ["claude", "codex"] });
+  assert.ok(codexRefreshed.hostConfigChanges.some((item) => item.path === ".codex/config.toml"));
+  assert.doesNotMatch(fs.readFileSync(path.join(v1Dir, ".codex/config.toml"), "utf8"), /max_depth/);
+  assert.equal(updateProject(v1Dir, { platforms: ["claude", "codex"], dryRun: true }).changed, 0);
+
+  // 若用户在 0.6 .codex/config.toml 基础上加了自定义 model，则绝不整文件替换
+  fs.writeFileSync(path.join(v1Dir, ".codex/config.toml"), `${stockCodexToml}\nmodel = "gpt-6.3-astra"\n`, "utf8");
+  const customKeep = updateProject(v1Dir, { platforms: ["claude", "codex"] });
+  const customTomlAfter = fs.readFileSync(path.join(v1Dir, ".codex/config.toml"), "utf8");
+  assert.match(customTomlAfter, /model = "gpt-6\.3-astra"/);
+  assert.match(customTomlAfter, /max_depth = 1/, "用户改过的 .codex/config.toml 必须保留用户原有内容");
+  assert.equal(customKeep.hostConfigChanges.some((item) => item.path === ".codex/config.toml"), false);
+
+  // 4. 魔改过的 push_snapshot.py 即使 --force 也绝不静默删除，必须归档至 .legacy-preserved
+  const modTarget = makeTempDir(t, "flower-m1-mod-push-snapshot-");
+  materializeLegacy0614Fixture(modTarget);
+  fs.writeFileSync(path.join(modTarget, ".trellis/scripts/push_snapshot.py"), "# team customized push snapshot\n", "utf8");
+  const modReport = updateProject(modTarget, { force: true, baseline: mergedBaseline });
+  assert.equal(fs.existsSync(path.join(modTarget, ".trellis/scripts/push_snapshot.py")), false);
+  assert.ok(
+    modReport.preservedOrArchived.archived.some((a) => a.from === ".trellis/scripts/push_snapshot.py"),
+    "魔改过的 push_snapshot.py 必须归档至 .trellis/.legacy-preserved/",
+  );
+  assert.equal(
+    fs.readFileSync(path.join(modTarget, ".trellis/.legacy-preserved/.trellis/scripts/push_snapshot.py"), "utf8"),
+    "# team customized push snapshot\n",
+  );
+});
+
 
 
 

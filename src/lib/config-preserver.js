@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { DEFAULT_CHANNEL_CONFIG } from "../core/channel/config.js";
 
 /** 1.0 `.trellis/config.yaml` 用户本地配置保留白名单。 */
 export const V1_PRESERVED_TOP_LEVEL_KEYS = Object.freeze([
@@ -140,7 +141,7 @@ function extractTopLevelBlock(content, key) {
 /** 去除行内 YAML 注释（保留引号内的 `#`）并剥离外层单/双引号。 */
 function parseYamlScalarValue(raw) {
   const trimmed = String(raw || "").trim();
-  if (!trimmed) return "";
+  if (!trimmed || trimmed.startsWith("#")) return "";
   if (trimmed.startsWith("\"") || trimmed.startsWith("'")) {
     const quote = trimmed[0];
     let out = "";
@@ -280,28 +281,148 @@ function replaceOrAppendTopLevelBlock(lines, key, text) {
   return true;
 }
 
+function parseLegacyDurationToPositiveSec(raw) {
+  const cleaned = parseYamlScalarValue(raw);
+  if (!cleaned) return null;
+  if (/^[1-9]\d*$/.test(cleaned)) {
+    return Number.parseInt(cleaned, 10);
+  }
+  const match = cleaned.match(/^([1-9]\d*)\s*(s|m|h)$/i);
+  if (!match) return null;
+  const num = Number.parseInt(match[1], 10);
+  const unit = match[2].toLowerCase();
+  if (unit === "h") return num * 3600;
+  if (unit === "m") return num * 60;
+  return num;
+}
+
+/**
+ * 将纯 0.6 遗留的 `channel.worker_guard` 段落无损规整为 1.0 四键格式。
+ *
+ * 仅当 `channel:` 下除注释/空行外严格只含 `worker_guard` 及其正整数 `idle_timeout` /
+ * `max_live_workers` 时执行规整；若含 `0` 禁用值、`trusted_context_dirs`、
+ * `auto_trust_trellis_symlinks`、已有 1.0 键或任意未知键，立即 fail-closed 原样保留。
+ *
+ * @param {string} blockText 提取出的 `channel` 顶层 YAML 块（可含前置注释）
+ * @returns {{normalized:boolean,text:string}} 规整结果
+ */
+export function normalizeLegacyChannelBlock(blockText) {
+  const lines = splitYamlLines(String(blockText || ""));
+  let channelSeen = false;
+  let workerGuardIndent = null;
+  let guardChildIndent = null;
+  let idleTimeoutSec = null;
+  let maxLiveWorkers = null;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = leadingWhitespace(line).length;
+
+    if (!channelSeen) {
+      if (indent !== 0 || !isNamedTopLevelKey(line, "channel")) {
+        return { normalized: false, text: blockText };
+      }
+      const afterColon = trimmed.slice(trimmed.indexOf(":") + 1);
+      if (parseYamlScalarValue(afterColon)) {
+        return { normalized: false, text: blockText };
+      }
+      channelSeen = true;
+      continue;
+    }
+
+    if (indent === 0) return { normalized: false, text: blockText };
+
+    if (workerGuardIndent === null) {
+      const m = trimmed.match(/^(?:"worker_guard"|'worker_guard'|worker_guard)\s*:(.*)$/);
+      if (!m || parseYamlScalarValue(m[1])) {
+        return { normalized: false, text: blockText };
+      }
+      workerGuardIndent = indent;
+      continue;
+    }
+
+    if (indent <= workerGuardIndent) {
+      return { normalized: false, text: blockText };
+    }
+    if (guardChildIndent === null) {
+      guardChildIndent = indent;
+    } else if (indent !== guardChildIndent) {
+      return { normalized: false, text: blockText };
+    }
+
+    const kv = trimmed.match(/^(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([A-Za-z0-9_-]+))\s*:\s*(.*)$/);
+    if (!kv) return { normalized: false, text: blockText };
+    const key = kv[1] ?? kv[2] ?? kv[3];
+    const rawVal = kv[4];
+    if (key === "idle_timeout") {
+      if (idleTimeoutSec !== null) return { normalized: false, text: blockText };
+      const parsed = parseLegacyDurationToPositiveSec(rawVal);
+      if (parsed === null) return { normalized: false, text: blockText };
+      idleTimeoutSec = parsed;
+    } else if (key === "max_live_workers") {
+      if (maxLiveWorkers !== null) return { normalized: false, text: blockText };
+      const scalar = parseYamlScalarValue(rawVal);
+      if (!/^[1-9]\d*$/.test(scalar)) return { normalized: false, text: blockText };
+      maxLiveWorkers = Number.parseInt(scalar, 10);
+    } else {
+      return { normalized: false, text: blockText };
+    }
+  }
+
+  if (!channelSeen || workerGuardIndent === null || (idleTimeoutSec === null && maxLiveWorkers === null)) {
+    return { normalized: false, text: blockText };
+  }
+
+  const idleSec = idleTimeoutSec ?? DEFAULT_CHANNEL_CONFIG.idleTimeoutSec;
+  const maxWorkers = maxLiveWorkers ?? DEFAULT_CHANNEL_CONFIG.maxLiveWorkers;
+
+  return {
+    normalized: true,
+    text: [
+      "channel:",
+      `  stall_timeout_sec: ${DEFAULT_CHANNEL_CONFIG.stallTimeoutSec}`,
+      `  hard_timeout_sec: ${DEFAULT_CHANNEL_CONFIG.hardTimeoutSec}`,
+      `  idle_timeout_sec: ${idleSec}`,
+      `  max_live_workers: ${maxWorkers}`,
+    ].join("\n"),
+  };
+}
+
 /**
  * 捕获目标项目 `.trellis/config.yaml` 中需要在 update 后保留的本地配置块。
  *
  * @param {string} target 目标项目根目录
- * @param {{keys?:readonly string[]}} [options] 可选保留键白名单（默认兼容 0.6/1.0 全部保留键）
- * @returns {{entries: Array<{key: string, text: string}>}} 配置保护快照
+ * @param {{keys?:readonly string[],normalizeLegacyChannel?:boolean}} [options] 可选保留键白名单与旧 `channel.worker_guard` 规整开关
+ * @returns {{entries: Array<{key: string, text: string}>, migratedKeys: string[]}} 配置保护快照
  */
 export function captureConfigPreserveSnapshot(target, options = {}) {
   const file = configPath(target);
-  if (!fs.existsSync(file)) return { entries: [] };
+  if (!fs.existsSync(file)) return { entries: [], migratedKeys: [] };
 
   const keys = Array.isArray(options.keys) && options.keys.length > 0
     ? options.keys
     : PRESERVED_TOP_LEVEL_KEYS;
   try {
     const content = fs.readFileSync(file, "utf8");
+    const migratedKeys = [];
     const entries = keys
-      .map((key) => extractTopLevelBlock(content, key))
+      .map((key) => {
+        const extracted = extractTopLevelBlock(content, key);
+        if (!extracted) return null;
+        if (options.normalizeLegacyChannel === true && key === "channel") {
+          const normalized = normalizeLegacyChannelBlock(extracted.text);
+          if (normalized.normalized) {
+            migratedKeys.push("channel.worker_guard");
+            return { key, text: normalized.text };
+          }
+        }
+        return extracted;
+      })
       .filter(Boolean);
-    return { entries };
+    return { entries, migratedKeys };
   } catch {
-    return { entries: [] };
+    return { entries: [], migratedKeys: [] };
   }
 }
 

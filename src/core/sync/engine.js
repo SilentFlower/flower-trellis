@@ -962,6 +962,7 @@ export function updateProject(projectRoot, options = {}) {
     platforms: rendered.platforms,
     agentsBlock: rendered.agentsBlock,
     cleanLegacy: migration.isLegacy,
+    baseline,
   });
   warnings.push(...hostPlan.warnings);
 
@@ -1079,8 +1080,12 @@ export function updateProject(projectRoot, options = {}) {
     archives.push(a);
   }
 
-  // 捕获 .trellis/config.yaml 用户保留配置段（1.0 白名单）；若旧配置含白名单外顶层字段，先无损归档原文件再重写。
-  const configSnapshot = captureConfigPreserveSnapshot(realRoot, { keys: V1_PRESERVED_TOP_LEVEL_KEYS });
+  // 捕获 .trellis/config.yaml 用户保留配置段（1.0 白名单）；0.6 迁移时自动将纯旧版 `channel.worker_guard`
+  // 规整为 1.0 格式，并在存在白名单外顶层字段或发生格式规整时先无损归档原文件再重写。
+  const configSnapshot = captureConfigPreserveSnapshot(realRoot, {
+    keys: V1_PRESERVED_TOP_LEVEL_KEYS,
+    normalizeLegacyChannel: migration.isLegacy,
+  });
   const configAbs = resolveSafeProjectPath(realRoot, ".trellis/config.yaml", { expectKind: "file" });
   let shouldWriteConfig = false;
   if (!fs.existsSync(configAbs) || migration.isLegacy) {
@@ -1090,10 +1095,15 @@ export function updateProject(projectRoot, options = {}) {
       const rawConfigBuf = fs.readFileSync(configAbs);
       const droppedKeys = listTopLevelKeys(rawConfigBuf.toString("utf8"))
         .filter((k) => !V1_PRESERVED_TOP_LEVEL_KEYS.includes(k));
-      if (droppedKeys.length > 0) {
+      const migratedChannelKeys = configSnapshot.migratedKeys || [];
+      if (droppedKeys.length > 0 || migratedChannelKeys.length > 0) {
         const archiveTo = resolveArchiveDestination(realRoot, ".trellis/config.yaml", rawConfigBuf, reservedArchivePaths);
         archives.push({ from: ".trellis/config.yaml", to: archiveTo, content: rawConfigBuf, removeSource: false });
-        warnings.push(`.trellis/config.yaml 含白名单外顶层配置（${droppedKeys.join(", ")}），原配置已归档至 ${archiveTo}`);
+        if (droppedKeys.length > 0) {
+          warnings.push(`.trellis/config.yaml 含白名单外顶层配置（${droppedKeys.join(", ")}），原配置已归档至 ${archiveTo}`);
+        } else {
+          warnings.push(`.trellis/config.yaml 旧版 ${migratedChannelKeys.join(", ")} 已规整为 1.0 格式，原配置已归档至 ${archiveTo}`);
+        }
       }
     }
   }

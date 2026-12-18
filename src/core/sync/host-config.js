@@ -14,7 +14,7 @@ import {
   parseTomlSectionHeader,
   scanTomlStatements,
 } from "../../lib/toml-default-adapter.js";
-import { resolveSafeProjectPath } from "./hash.js";
+import { hashFileBuffer, resolveSafeProjectPath } from "./hash.js";
 import { loadLegacyBaseline } from "./managed-scopes.js";
 
 const V1_HOOK_MATCHER = "startup|resume|clear|compact";
@@ -480,7 +480,9 @@ export function updateManagedMarkdownBlock(currentText, blockStart, blockEnd, re
  */
 export function planHostConfigSync(realRoot, options) {
   const { platforms, agentsBlock, cleanLegacy = false } = options;
-  const rules = loadLegacyBaseline().hostConfigCleanupRules;
+  const baseline = options.baseline || loadLegacyBaseline();
+  const rules = baseline.hostConfigCleanupRules;
+  const legacyCodexTomlHashes = new Set(baseline?.files?.[".codex/config.toml"]?.hashes || []);
   const writes = [];
   const warnings = [];
   const matchedMcpServers = [];
@@ -580,11 +582,22 @@ export function planHostConfigSync(realRoot, options) {
       }
     }
     if (codexEnabled && !cleanupFailed) {
-      const defaultsRes = ensureCodexTomlDefaults(workingToml);
-      if (defaultsRes.warnings.length > 0) warnings.push(...defaultsRes.warnings);
-      if (defaultsRes.nextContent !== null && defaultsRes.added.length > 0) {
-        workingToml = defaultsRes.nextContent;
-        added.push(...defaultsRes.added);
+      // 若 `.codex/config.toml`（含剥离旧确认 MCP 后规整末尾空行）逐字命中历代纯默认 0.6 模板哈希，
+      // 说明用户未做任何自定义，直接焕新为极简 1.0 默认配置，消除旧注释与已失效的 `[agents] max_depth = 1`。
+      const trimmedToml = `${workingToml.replace(/\r\n/g, "\n").trimEnd()}\n`;
+      const matchesLegacyCodexTemplate = legacyCodexTomlHashes.has(hashFileBuffer(workingToml).prefixed)
+        || legacyCodexTomlHashes.has(hashFileBuffer(trimmedToml).prefixed);
+      if (matchesLegacyCodexTemplate) {
+        workingToml = DEFAULT_CODEX_CONFIG_TOML;
+        removed.push("legacy-0.6-codex-config-template");
+        added.push("project_doc_fallback_filenames", "features.default_mode_request_user_input");
+      } else {
+        const defaultsRes = ensureCodexTomlDefaults(workingToml);
+        if (defaultsRes.warnings.length > 0) warnings.push(...defaultsRes.warnings);
+        if (defaultsRes.nextContent !== null && defaultsRes.added.length > 0) {
+          workingToml = defaultsRes.nextContent;
+          added.push(...defaultsRes.added);
+        }
       }
     }
     if ((removed.length > 0 || added.length > 0) && workingToml !== tomlRaw) {

@@ -4044,12 +4044,16 @@
       "actionOnUnmodified": "surgical-clean",
       "actionOnModified": "surgical-clean",
       "sources": [
+        "flower-0.6-legacy",
         "flower-0.6.14",
         "upstream-0.6.14"
       ],
       "hashes": [
         "sha256:9a598cc36bbddf79d32dea14e2d526f2bffc14f620ee8160400d488ed63b0fd6",
-        "sha256:9f2d20e28f0bc9c886312eca3ad3bba41533ef4615aaaafe25e98152302267bb"
+        "sha256:941fdedb7112dce1bb558dc580141003b582e12f9fe1cf7099d6f70ab2444a1d",
+        "sha256:9f2d20e28f0bc9c886312eca3ad3bba41533ef4615aaaafe25e98152302267bb",
+        "sha256:4224eb7df6802a623cb1bee522aed0a23ba6be862b90f1b597a313fc16864b06",
+        "sha256:d5017be9bc2938b9ee79c1023d5af75b4d61a9bf9483706cf8d36ffe187cbf3b"
       ]
     },
     ".codex/hooks.json": {
@@ -6863,6 +6867,17 @@
         "sha256:cd1db871cd97bc7871a7c20a2bba36dd5f33c40566b02bbe736746d1743fa698"
       ]
     },
+    ".trellis/scripts/confirmation_process.py": {
+      "category": "script",
+      "actionOnUnmodified": "delete",
+      "actionOnModified": "preserve-to-legacy",
+      "sources": [
+        "retired-confirmation"
+      ],
+      "hashes": [
+        "sha256:40fec240a0501ffd1de6b7847da44534d4389392042e38e60924f74673489397"
+      ]
+    },
     ".trellis/scripts/decision_log.py": {
       "category": "script",
       "actionOnUnmodified": "delete",
@@ -7147,6 +7162,17 @@
       ],
       "hashes": [
         "sha256:6ed3876c29903ba3535d475e8b0ebe042c699aa33c98e2d0d72e5b9c1ddb5b43"
+      ]
+    },
+    ".trellis/scripts/push_snapshot.py": {
+      "category": "script",
+      "actionOnUnmodified": "delete",
+      "actionOnModified": "preserve-to-legacy",
+      "sources": [
+        "retired-0.6-script"
+      ],
+      "hashes": [
+        "sha256:e9982a88712df8384a52070e7e9e8ee6b5a39866710a502513b9f3b43fdbd141"
       ]
     },
     ".trellis/scripts/spec_router.py": {
