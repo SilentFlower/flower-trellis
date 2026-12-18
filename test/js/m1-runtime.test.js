@@ -477,7 +477,7 @@ test("M1 ftl spec lint 覆盖死链、死路径、预算、腐烂味、applies_t
   const repoLint = runCli(["spec", "lint", "--target", ROOT, "--strict", "--json"]);
   assert.equal(repoLint.status, 0, `本仓库 1.0 .trellis/spec/ 必须通过 --strict 门禁: ${repoLint.stdout}`);
   const repoReport = JSON.parse(repoLint.stdout);
-  assert.ok(repoReport.scannedFiles >= 8);
+  assert.ok(repoReport.scannedFiles >= 7);
   assert.equal(repoReport.errors, 0, JSON.stringify(repoReport.findings));
   assert.equal(repoReport.warnings, 0, JSON.stringify(repoReport.findings));
 });
@@ -638,6 +638,17 @@ test("M1 ftl spec find / route 覆盖 SOP 触发词、index 描述、applies_to�
     0,
     "无标题/路径/索引锚点时，单个连续中文正文词不应因 n-gram 膨胀被误召回",
   );
+
+  // 2e. guides/ 下无 frontmatter 文档默认归类为 guide（而非 0.6 旧标签 thinking-guide）。
+  fs.mkdirSync(path.join(target, ".trellis", "spec", "guides"), { recursive: true });
+  fs.writeFileSync(
+    path.join(target, ".trellis", "spec", "guides", "cross-repo-debug.md"),
+    "# Cross-Repo Debug Guide\n\nUse trace_id correlation across services when debugging federated RPC failures.\n",
+    "utf8",
+  );
+  const guideHit = findProjectSpecs(target, { query: "cross repo debug federated rpc" });
+  assert.equal(guideHit.candidates[0]?.path, ".trellis/spec/guides/cross-repo-debug.md");
+  assert.equal(guideHit.candidates[0]?.kind, "guide");
 
   // 验证 archive/ 与软链绝不被扫描。
   assert.equal(findProjectSpecs(target, { query: "archived_secret_token" }).candidates.length, 0);

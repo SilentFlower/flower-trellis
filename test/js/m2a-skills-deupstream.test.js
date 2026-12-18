@@ -76,6 +76,8 @@ test("M2a 14 个核心 ftl-* Skill 预算、触发词与零 .trellis/scripts/ �
   assert.match(ftSpec, /严禁复制粘贴造成双份漂移/, "ftl-spec 多仓初始化必须声明子仓自带 spec 时的真源边界");
   assert.match(ftSpec, /可替代性/, "ftl-spec prune 模式必须以可替代性作为删除判据防止静默删丢有效约束");
   assert.match(ftSpec, /条款去向对照/, "ftl-spec prune 模式对无代码替代的实质删减必须先列去向对照确认再落盘");
+  assert.match(ftSpec, /落点分工.*guides\//, "ftl-spec 自主更新必须明示跨仓/跨模块文档落 guides/ 的分工");
+  assert.match(ftSpec, /guides\/code-reuse-thinking-guide\.md/, "ftl-spec prune 必须明确 0.6 遗留通用思考模板可按可替代性清理");
 
   const ftMem = rendered.files.get(".claude/skills/ftl-mem/SKILL.md").toString("utf8");
   assert.match(ftMem, /何时该查 \/ 何时别查/, "ftl-mem 必须提供主动调用与避免滥用场景准则");

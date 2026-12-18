@@ -749,7 +749,7 @@ function scoreSingleSpec({ file, query, queryTokens, targetFiles, indexDescripti
   if (score < MIN_SCORE) return null;
 
   const loadPlan = buildLoadPlan(text, sections, queryTokens);
-  const kind = metadata.kind || (file.specRel.startsWith("guides/") ? "thinking-guide" : "spec");
+  const kind = metadata.kind || (file.specRel.startsWith("guides/") ? "guide" : "spec");
 
   return {
     candidate: {
