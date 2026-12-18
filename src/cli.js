@@ -4,7 +4,7 @@ import chalk from "chalk";
 import { DEFAULT_UPDATE_BACKUP_RETENTION, LEGACY_SKILL_GARDEN_PLUGIN_ID } from "./constants.js";
 import { parseCliArgs } from "./lib/cli-args.js";
 import { readManifest } from "./lib/manifest.js";
-import { flowerVersion, trellisVersion } from "./lib/versions.js";
+import { flowerVersion } from "./lib/versions.js";
 import { ProjectStore } from "./plugin/state/project-store.js";
 
 /**
@@ -21,6 +21,11 @@ function versionLine(label, version, options = {}) {
   return `${prefix}${styledLabel}${version}`;
 }
 
+/**
+ * 打印 CLI 与当前工作目录的项目版本信息。
+ *
+ * @param {string} cwd 当前工作目录
+ */
 function printVersion(cwd) {
   console.log(versionLine("flower-trellis", flowerVersion()));
 
@@ -28,14 +33,21 @@ function printVersion(cwd) {
   try {
     const versionFile = path.join(cwd, ".trellis", ".version");
     const projectTrellis = fs.existsSync(versionFile) ? fs.readFileSync(versionFile, "utf8").trim() : null;
-    if (projectTrellis) projectRows.push([".trellis", projectTrellis]);
     const lockedSkillGarden = new ProjectStore(cwd).readLock()?.plugins
       .find(({ id }) => id === LEGACY_SKILL_GARDEN_PLUGIN_ID);
     const mf = readManifest(cwd);
-    const projectFlower = lockedSkillGarden?.version
-      || mf?.flowerVersion
-      || (projectTrellis && Number.parseInt(projectTrellis.split(".")[0], 10) >= 1 ? projectTrellis : null);
-    if (projectFlower) projectRows.unshift(["flower", projectFlower]);
+    const legacyFlower = (typeof lockedSkillGarden?.version === "string" ? lockedSkillGarden.version.trim() : "")
+      || (typeof mf?.flowerVersion === "string" ? mf.flowerVersion.trim() : "")
+      || null;
+    const isV1Project = Boolean(projectTrellis && Number.parseInt(projectTrellis.split(".")[0], 10) >= 1);
+
+    // 1.0 项目已收口为单一版本号；仅待迁移的 0.5/0.6 项目或存在版本差异时才同时展示 flower 与 .trellis。
+    if (legacyFlower && (!isV1Project || legacyFlower !== projectTrellis)) {
+      projectRows.push(["flower", legacyFlower]);
+    }
+    if (projectTrellis) {
+      projectRows.push([".trellis", projectTrellis]);
+    }
   } catch {
     // 版本读取失败不影响 -v 输出。
   }
@@ -47,10 +59,6 @@ function printVersion(cwd) {
       console.log(versionLine(label, version, { indent: true, muted: true }));
     }
   }
-
-  console.log("");
-  console.log(chalk.gray("core"));
-  console.log(versionLine("trellis", trellisVersion(), { indent: true, muted: true }));
 }
 
 function printHelp() {

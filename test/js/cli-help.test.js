@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { flowerVersion } from "../../src/lib/versions.js";
+import { writeLegacyManifest } from "./plugin-test-helpers.js";
 
 
 const ROOT = path.resolve(".");
@@ -116,5 +118,62 @@ test("已下线的 flower-trellis worktree 命令输出迁移引导且零写入�
     }
   } finally {
     fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test("CLI -v/--version 不再打印遗留 core/trellis 区块，且按 1.0 与 0.6 项目合理展示 project 版本", () => {
+  const expectedCliVersion = flowerVersion();
+
+  const runVersion = (cwd, flag = "-v") => {
+    const result = spawnSync(process.execPath, [CLI, flag], {
+      cwd,
+      env: { ...process.env, NO_COLOR: "1" },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.equal(result.stderr, "");
+    return result.stdout.trimEnd();
+  };
+
+  const plainDir = fs.mkdtempSync(path.join(os.tmpdir(), "flower-cli-ver-plain-"));
+  const v1Dir = fs.mkdtempSync(path.join(os.tmpdir(), "flower-cli-ver-v1-"));
+  const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), "flower-cli-ver-legacy-"));
+  try {
+    // 1. 非项目目录：仅输出 flower-trellis 单行，无 core/trellis 或 project 区块。
+    for (const flag of ["-v", "--version"]) {
+      const out = runVersion(plainDir, flag);
+      assert.equal(out, `flower-trellis  ${expectedCliVersion}`);
+      assert.doesNotMatch(out, /^core$|^\s+trellis\b|^project$/m);
+      assert.deepEqual(fs.readdirSync(plainDir), []);
+    }
+
+    // 2. 1.0 项目目录：project 下只输出单行 .trellis，不重复打印 flower 也不含 core。
+    fs.mkdirSync(path.join(v1Dir, ".trellis"), { recursive: true });
+    fs.writeFileSync(path.join(v1Dir, ".trellis", ".version"), "1.0.0-next.6\n", "utf8");
+    const v1Out = runVersion(v1Dir);
+    assert.equal(
+      v1Out,
+      `flower-trellis  ${expectedCliVersion}\n\nproject\n  .trellis      1.0.0-next.6`,
+    );
+
+    // 3. 待迁移 0.6 老项目目录：保留 flower 与 .trellis 两行版本差异，但同样不含 core/trellis。
+    fs.mkdirSync(path.join(legacyDir, ".trellis"), { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, ".trellis", ".version"), "0.3.20\n", "utf8");
+    writeLegacyManifest(legacyDir, {
+      flowerVersion: "0.6.14",
+      variant: "0.6",
+      version: "0.3.20",
+      skills: [],
+      paths: [],
+    });
+    const legacyOut = runVersion(legacyDir);
+    assert.equal(
+      legacyOut,
+      `flower-trellis  ${expectedCliVersion}\n\nproject\n  flower        0.6.14\n  .trellis      0.3.20`,
+    );
+  } finally {
+    fs.rmSync(plainDir, { recursive: true, force: true });
+    fs.rmSync(v1Dir, { recursive: true, force: true });
+    fs.rmSync(legacyDir, { recursive: true, force: true });
   }
 });
