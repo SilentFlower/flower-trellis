@@ -4,6 +4,19 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.8](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.7...v1.0.0-next.8) (2026-12-18)
+
+
+### ✨ 新功能 Features
+
+* **loop,red-team,templates:** 接入 ftl loop 异步红队观测流，收口门禁二分与单任务无卡点联动 ([71a85a4](https://github.com/SilentFlower/flower-trellis/commit/71a85a4a12961a5702537d813f3b5b40895d4181))
+* **red-team,channel:** 消除 Codex 只读 TUI 弹窗、放宽默认静默超时至 300s 并补齐三端 --split 分屏围观 ([50be7e5](https://github.com/SilentFlower/flower-trellis/commit/50be7e54d7f561b24fda8ff945bd90ef8834f288))
+
+
+### 🧰 维护 Maintenance
+
+* **trellis:** 同步本仓框架版本至 1.0.0-next.7 ([c2f0127](https://github.com/SilentFlower/flower-trellis/commit/c2f0127ce1dc0365c5cbe061496c99df0b8b8175))
+
 ## [1.0.0-next.7](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.6...v1.0.0-next.7) (2026-12-18)
 
 

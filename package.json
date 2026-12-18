@@ -1,6 +1,6 @@
 {
   "name": "flower-trellis",
-  "version": "1.0.0-next.7",
+  "version": "1.0.0-next.8",
   "description": "100% MIT 净室 AI 工程协作框架（零上游、零原生编译、核心零 Python）",
   "type": "module",
   "bin": {
@@ -66,9 +66,9 @@
     "commit-and-tag-version": "^12.7.3"
   },
   "flowerReleaseNotes": {
-    "version": "1.0.0-next.7",
+    "version": "1.0.0-next.8",
     "source": "CHANGELOG.md",
-    "body": "### 🐛 修复 Bug Fixes\n\n* **cli:** 移除 ftl -v 输出中遗留的 core/trellis 区块并收敛 1.0 项目重复版本行 ([3796bd0](https://github.com/SilentFlower/flower-trellis/commit/3796bd0318ed238b6c8524705bd9aba5efa1ca6a))\n\n\n### 🧰 维护 Maintenance\n\n* **trellis:** 同步本仓框架版本至 1.0.0-next.6 ([bfa181c](https://github.com/SilentFlower/flower-trellis/commit/bfa181c7389878f08a5da1df653200a42c241889))",
+    "body": "### ✨ 新功能 Features\n\n* **loop,red-team,templates:** 接入 ftl loop 异步红队观测流，收口门禁二分与单任务无卡点联动 ([71a85a4](https://github.com/SilentFlower/flower-trellis/commit/71a85a4a12961a5702537d813f3b5b40895d4181))\n* **red-team,channel:** 消除 Codex 只读 TUI 弹窗、放宽默认静默超时至 300s 并补齐三端 --split 分屏围观 ([50be7e5](https://github.com/SilentFlower/flower-trellis/commit/50be7e54d7f561b24fda8ff945bd90ef8834f288))\n\n\n### 🧰 维护 Maintenance\n\n* **trellis:** 同步本仓框架版本至 1.0.0-next.7 ([c2f0127](https://github.com/SilentFlower/flower-trellis/commit/c2f0127ce1dc0365c5cbe061496c99df0b8b8175))",
     "truncated": false
   },
   "optionalDependencies": {
