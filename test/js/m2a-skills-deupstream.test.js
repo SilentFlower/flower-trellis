@@ -311,7 +311,10 @@ test("M2a Codex #9/#10 与工作流/发布/文档一致性守卫", () => {
   );
   assert.match(workflow, /动第一行代码前必须重新发一次 3~5 行对齐并等拍板/);
   assert.match(workflow, /必须实际加载对应 Skill 执行，不得凭记忆口头手操替代/);
+  assert.match(workflow, /跨层契约\/迁移\/并发\/大批量改动独立触发 `ftl red-team --mode diff`/);
+  assert.match(workflow, /实际\/预估改动超过 150 行生产代码/);
   assert.match(workflow, /写后 Diff 闸口.*可独立触发/);
+  assert.match(ftCheck, /触及高风险阈值且尚未跑过 `ftl red-team --mode diff`，不得直接滑入 `ftl-push`/);
   const ftRedTeam = fs.readFileSync(path.join(ROOT, "templates/skills/ftl-red-team/SKILL.md"), "utf8");
   assert.match(ftRedTeam, /ftl red-team wait <jobId> --timeout <sec>/);
   assert.match(ftRedTeam, /ftl channel attach <name> --split/);

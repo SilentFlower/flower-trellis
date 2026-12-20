@@ -3,7 +3,7 @@
   "hashes": {
     ".agents/skills/ftl-break-loop/SKILL.md": "c8f150ddaac7ed6ad3b44fc57fbb3c2e19e0685162813d761f0990b9519a03c9",
     ".agents/skills/ftl-channel/SKILL.md": "c79fcacedc5917ece55be7d1ac05735aac7d658fbe71981a1fab4b46518e2087",
-    ".agents/skills/ftl-check/SKILL.md": "ee63c0de091067dd566382a4033684a6d3a475742df9ddffd0fd1fe6c7013d62",
+    ".agents/skills/ftl-check/SKILL.md": "f96c1840ee816813c309a3f401a4dd8e2668decfd3b3b489da8049cc70c9d57b",
     ".agents/skills/ftl-design/SKILL.md": "a6e167251b7f8c78f9b8830c89e5ea8e35f4fefe859e397b357d99234e30fe77",
     ".agents/skills/ftl-diff-brief/SKILL.md": "9811a43430ba258b2fb9dfdc19f004b78915d175b412f7d833925ec76a8dbd1b",
     ".agents/skills/ftl-full-chain/SKILL.md": "f2d6cd831edab6b3f85513c4772f096befc8ac06a1e76ea0083f482eef94f771",
@@ -18,7 +18,7 @@
     ".agents/skills/ftl-visualize/templates/template.html": "d17a1631a14f108dd469ad16c83d667d917565ebe780f42fad7321be327de442",
     ".claude/skills/ftl-break-loop/SKILL.md": "c8f150ddaac7ed6ad3b44fc57fbb3c2e19e0685162813d761f0990b9519a03c9",
     ".claude/skills/ftl-channel/SKILL.md": "c79fcacedc5917ece55be7d1ac05735aac7d658fbe71981a1fab4b46518e2087",
-    ".claude/skills/ftl-check/SKILL.md": "ee63c0de091067dd566382a4033684a6d3a475742df9ddffd0fd1fe6c7013d62",
+    ".claude/skills/ftl-check/SKILL.md": "f96c1840ee816813c309a3f401a4dd8e2668decfd3b3b489da8049cc70c9d57b",
     ".claude/skills/ftl-design/SKILL.md": "a6e167251b7f8c78f9b8830c89e5ea8e35f4fefe859e397b357d99234e30fe77",
     ".claude/skills/ftl-diff-brief/SKILL.md": "9811a43430ba258b2fb9dfdc19f004b78915d175b412f7d833925ec76a8dbd1b",
     ".claude/skills/ftl-full-chain/SKILL.md": "f2d6cd831edab6b3f85513c4772f096befc8ac06a1e76ea0083f482eef94f771",
@@ -33,6 +33,6 @@
     ".claude/skills/ftl-visualize/templates/template.html": "d17a1631a14f108dd469ad16c83d667d917565ebe780f42fad7321be327de442",
     ".trellis/agents/red-team.md": "f6da764a1a39da5a0c748399ae888eb3c310336d42d2d6a3165d84b49a58652b",
     ".trellis/config.yaml": "220af6f73db2ac23bd8c1f6ef9267d92075d487a354f0f146bc3a73b9b002ab3",
-    ".trellis/workflow.md": "e241f8e72934871447f66e54e883566fb5a6bd16f534a58dd9b244e30dcc37e1"
+    ".trellis/workflow.md": "91a6bd3027a445e1fc85de5c06727dc844c9c5c0e8a9e1df527641e9537e1f0e"
   }
 }
