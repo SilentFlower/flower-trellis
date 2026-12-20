@@ -1128,6 +1128,41 @@ test("M2b Diff 红队 Round 1 回归：stop 保留已完成 REVISE、交错 wait
     /最近一次 diff 红队结果为 未通过/,
   );
   assert.equal(getLoopStatus(repo).activeRedTeamJob, null);
+
+  // 5. Loop red-team `--effort` 透传验证（start / recover 与 CLI 拒绝非支持子命令参数）。
+  const receivedEfforts = [];
+  const effortApi = {
+    startRedTeamJob: async (root, opts) => {
+      receivedEfforts.push({ action: "start", effort: opts.effort });
+      return { jobId: "rt-eff-1", projectRoot: root, status: "running", mode: opts.mode, done: false, result: null };
+    },
+    recoverRedTeamJob: async (root, jobId, opts) => {
+      receivedEfforts.push({ action: "recover", jobId, effort: opts.effort });
+      return {
+        strategy: opts.strategy || "headless",
+        previousJobId: jobId,
+        snapshot: { jobId: "rt-eff-2", projectRoot: root, status: "running", mode: "diff", done: false, result: null },
+      };
+    },
+    stopRedTeamJob: (_root, jobId) => ({ jobId, status: "stopped", done: true }),
+    getRedTeamJobStatus: (_root, jobId) => ({ jobId, status: "running", done: false, result: null }),
+  };
+  await startLoopRedTeamJob(repo, { mode: "diff", effort: "xhigh", force: true, redTeamJobsImpl: effortApi });
+  await recoverLoopRedTeamJob(repo, { strategy: "headless", effort: "high", force: true, redTeamJobsImpl: effortApi });
+  assert.deepEqual(receivedEfforts, [
+    { action: "start", effort: "xhigh" },
+    { action: "recover", jobId: "rt-eff-1", effort: "high" },
+  ]);
+  const badLoopSendEffort = spawnSync(
+    process.execPath,
+    [CLI, "loop", "red-team", "send", "--target", repo, "--effort", "high", "继续"],
+    {
+      encoding: "utf8",
+      env: { ...process.env, FLOWER_NO_TELEMETRY: "1", FLOWER_NO_UPDATE_CHECK: "1" },
+    },
+  );
+  assert.equal(badLoopSendEffort.status, 1);
+  assert.match(badLoopSendEffort.stderr, /未知 loop red-team send 参数:--effort/);
 });
 
 

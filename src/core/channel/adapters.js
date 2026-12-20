@@ -312,7 +312,7 @@ function buildCodexReadOnlySuppressionArgs(resolvedBin, { interactive, env, plat
 /**
  * 构造原版交互式 TUI 的 Provider 调用命令与参数（供 `hc run --bg`、`ftl channel open` 与 `ftl red-team -i`）。
  *
- * @param {{provider:"codex"|"claude",cwd:string,readOnly?:boolean,model?:string|null,sessionId?:string|null,resumeSessionId?:string|null,prompt?:string,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function,codexFeatures?:string[]|Set<string>|null,codexDisableUpdateCheck?:boolean}} spec 启动规格
+ * @param {{provider:"codex"|"claude",cwd:string,readOnly?:boolean,model?:string|null,effort?:string|null,sessionId?:string|null,resumeSessionId?:string|null,prompt?:string,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function,codexFeatures?:string[]|Set<string>|null,codexDisableUpdateCheck?:boolean}} spec 启动规格
  * @returns {{command:string,args:string[],isBatch:boolean}} 调用规格
  */
 export function buildInteractiveProviderInvocation(spec) {
@@ -321,6 +321,7 @@ export function buildInteractiveProviderInvocation(spec) {
     cwd,
     readOnly = false,
     model = null,
+    effort = null,
     sessionId = null,
     resumeSessionId = null,
     prompt = "",
@@ -333,6 +334,7 @@ export function buildInteractiveProviderInvocation(spec) {
   const rawBin = resolveProviderBinary(provider, env);
   const resolvedBin = findExecutableInPath(rawBin, env, platform) || rawBin;
   const cleanPrompt = typeof prompt === "string" ? prompt.trim() : "";
+  const cleanEffort = typeof effort === "string" && effort.trim() ? effort.trim() : null;
   let args;
 
   if (provider === "codex") {
@@ -354,6 +356,7 @@ export function buildInteractiveProviderInvocation(spec) {
     }
     args.push("-C", cwd);
     if (model) args.push("-m", model);
+    if (cleanEffort) args.push("-c", `model_reasoning_effort=${cleanEffort}`);
     if (resumeSessionId || cleanPrompt) {
       // 显式 `--` 防止以 `---` 开头的 YAML frontmatter 角色卡被误解析为未知选项。
       args.push("--");
@@ -376,6 +379,7 @@ export function buildInteractiveProviderInvocation(spec) {
       );
     }
     if (model) args.push("--model", model);
+    if (cleanEffort) args.push("--effort", cleanEffort);
     if (resumeSessionId) args.push("--resume", resumeSessionId);
     else if (sessionId) args.push("--session-id", sessionId);
     if (cleanPrompt) args.push("--", cleanPrompt);
@@ -389,7 +393,7 @@ export function buildInteractiveProviderInvocation(spec) {
 /**
  * 构造无头单轮 Provider 子进程调用命令与参数（Prompt 统一经 stdin 传入）。
  *
- * @param {{provider:"codex"|"claude",cwd:string,readOnly?:boolean,model?:string|null,resumeSessionId?:string|null,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function,codexFeatures?:string[]|Set<string>|null,codexDisableUpdateCheck?:boolean}} spec 启动规格
+ * @param {{provider:"codex"|"claude",cwd:string,readOnly?:boolean,model?:string|null,effort?:string|null,resumeSessionId?:string|null,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function,codexFeatures?:string[]|Set<string>|null,codexDisableUpdateCheck?:boolean}} spec 启动规格
  * @returns {{command:string,args:string[],isBatch:boolean}} `spawn` 调用规格
  */
 export function buildProviderInvocation(spec) {
@@ -398,6 +402,7 @@ export function buildProviderInvocation(spec) {
     cwd,
     readOnly = false,
     model = null,
+    effort = null,
     resumeSessionId = null,
     env = process.env,
     platform = process.platform,
@@ -407,6 +412,7 @@ export function buildProviderInvocation(spec) {
   } = spec;
   const rawBin = resolveProviderBinary(provider, env);
   const resolvedBin = findExecutableInPath(rawBin, env, platform) || rawBin;
+  const cleanEffort = typeof effort === "string" && effort.trim() ? effort.trim() : null;
   let args;
 
   if (provider === "codex") {
@@ -431,6 +437,7 @@ export function buildProviderInvocation(spec) {
       args.push("--json", "--skip-git-repo-check");
     }
     if (model) args.push("--model", model);
+    if (cleanEffort) args.push("-c", `model_reasoning_effort=${cleanEffort}`);
     args.push("-");
   } else if (provider === "claude") {
     args = ["-p", "--output-format", "stream-json", "--verbose"];
@@ -446,6 +453,7 @@ export function buildProviderInvocation(spec) {
       );
     }
     if (model) args.push("--model", model);
+    if (cleanEffort) args.push("--effort", cleanEffort);
     if (resumeSessionId) args.push("--resume", resumeSessionId);
   } else {
     throw new Error(`不支持的 Provider:${provider}`);

@@ -1096,6 +1096,7 @@ export async function startLoopRedTeamJob(projectRoot, options = {}) {
       host: options.host || undefined,
       provider: options.provider || undefined,
       model: options.model || undefined,
+      effort: options.effort || undefined,
       resumeSessionId: options.resumeSessionId || undefined,
       roleFile: options.roleFile || undefined,
       context: options.context || undefined,
@@ -1457,6 +1458,7 @@ export async function recoverLoopRedTeamJob(projectRoot, options = {}) {
     recovered = await jobs.recoverRedTeamJob(realRoot, targetJobId, {
       strategy: options.strategy || "auto",
       model: options.model ?? null,
+      effort: options.effort ?? null,
       hardTimeoutSec: options.hardTimeoutSec,
       env: options.env,
       platform: options.platform,
@@ -1629,6 +1631,7 @@ export async function runLoopRedTeam(projectRoot, options = {}) {
       open: Boolean(options.open),
       provider: options.provider || undefined,
       model: options.model || undefined,
+      effort: options.effort || undefined,
       context: options.context || undefined,
       prompt: promptText,
       env: options.env,

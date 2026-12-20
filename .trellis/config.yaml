@@ -5,7 +5,7 @@
 session_auto_commit: false
 
 red_team:
-  # auto = 默认自动安装并使用 herdr-core (hc) 后台零弹窗跑原版只读 TUI（随时 ft channel attach --last 实时围观，Ctrl+\ 退围观），
+  # auto = 默认自动安装并使用 herdr-core (hc) 后台零弹窗跑原版只读 TUI（随时 ftl channel attach --last 实时围观，Ctrl+\ 退围观），
   #        离线/未安装 hc 时自动平滑降级为 headless（-p / codex exec + stdin）；也可显式改为 hc 或 headless
   transport: auto
   max_rounds: 2
@@ -13,9 +13,13 @@ red_team:
     claude:
       primary: codex
       fallback: claude
+      # model: gpt-6.3-astra    # 可选：指定异构主选模型；留空/注释则使用目标 CLI 默认
+      # effort: xhigh           # 可选：指定异构主选思考强度（如 low/medium/high/xhigh/max）；留空/注释则使用目标 CLI 默认
     codex:
       primary: claude
       fallback: codex
+      # model: gemini-4-neon[1m]
+      # effort: xhigh
 
 channel:
   stall_timeout_sec: 300

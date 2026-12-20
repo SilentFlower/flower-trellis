@@ -25,12 +25,12 @@ function printRedTeamHelp(output = console) {
   ftl red-team status [<jobId|last>] [--target <dir>] [--screen] [--lines <n>] [--json]
   ftl red-team wait [<jobId|last>] [--target <dir>] [--timeout <sec>] [--attention-idle <sec>] [--attention-tools <n>] [--json]
   ftl red-team send [<jobId|last>] "<消息>" [--target <dir>] [--hard-timeout <sec>] [--json]
-  ftl red-team recover [<jobId|last>] [--headless | --homogenous] [--model <m>] [--target <dir>] [--json]
+  ftl red-team recover [<jobId|last>] [--headless | --homogenous] [--model <m>] [--effort <level>] [--target <dir>] [--json]
   ftl red-team stop [<jobId|last>] [--target <dir>] [--json]
 
 同步直跑（兼容既有脚本与单次调用）:
   ftl red-team [--mode <design|diff>] [--target <dir>]
-              [--provider <codex|claude>] [--model <model>] [--host <claude|codex>]
+              [--provider <codex|claude>] [--model <model>] [--effort <level>] [--host <claude|codex>]
               [--resume <session-id|last>] [--role <file>] [--context <text-or-file>]
               [--file <path>...] [--jsonl <path>...]
               [--stall-timeout <sec>] [--hard-timeout <sec>]
@@ -40,6 +40,7 @@ function printRedTeamHelp(output = console) {
 说明:
   • 已信任目录默认在 hc 后台零弹窗运行原版只读 TUI，随时可用 \`ftl channel attach --last --observe\` 实时围观；
   • 未信任目录在 auto 模式下 0 秒预判切 headless 防卡死并给出信任指引；显式 --hc 时 3~5 秒保活提醒人工确认；
+  • 异构主选模型与思考强度可在项目 \`.trellis/config.yaml\` 的 \`red_team.by_host.<host>.{model,effort}\` 配置（不配则沿用目标 CLI 默认）；
   • 异构红队遇到模型不可用/鉴权失败/限流/额度耗尽时自动降级为同构同模型，或输出精确自愈命令；
   • 异步 wait 默认每 45s 返回进度心跳，遇卡住/阻塞屏/临近硬超时立即提前唤醒主 Agent 介入通信。
 
@@ -62,6 +63,7 @@ function parseRedTeamArgs(argv) {
     host: null,
     provider: null,
     model: null,
+    effort: null,
     resumeSessionId: null,
     roleFile: null,
     context: null,
@@ -84,6 +86,11 @@ function parseRedTeamArgs(argv) {
     else if (arg === "--host") opts.host = argv[++i];
     else if (arg === "--provider") opts.provider = argv[++i];
     else if (arg === "--model") opts.model = argv[++i];
+    else if (arg === "--effort") {
+      const val = argv[++i];
+      if (!val || val.startsWith("-")) throw new Error("参数 --effort 缺少必填值");
+      opts.effort = val;
+    }
     else if (arg === "--resume") opts.resumeSessionId = argv[++i];
     else if (arg === "--role") opts.roleFile = argv[++i];
     else if (arg === "--context") opts.context = argv[++i];
@@ -106,7 +113,7 @@ function parseRedTeamArgs(argv) {
   return opts;
 }
 
-function parseAsyncControlArgs(argv) {
+function parseAsyncControlArgs(sub, argv) {
   const opts = {
     target: process.cwd(),
     json: false,
@@ -118,6 +125,7 @@ function parseAsyncControlArgs(argv) {
     hardTimeoutSec: undefined,
     strategy: "auto",
     model: null,
+    effort: null,
     positionals: [],
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -132,8 +140,15 @@ function parseAsyncControlArgs(argv) {
     else if (arg === "--hard-timeout") opts.hardTimeoutSec = Number(argv[++i]);
     else if (arg === "--headless") opts.strategy = "headless";
     else if (arg === "--homogenous" || arg === "--same-provider") opts.strategy = "homogenous";
-    else if (arg === "--model") opts.model = argv[++i];
-    else if (arg.startsWith("-")) throw new Error(`未知参数:${arg}`);
+    else if (arg === "--model") {
+      if (sub !== "recover") throw new Error(`子命令 ${sub} 不支持参数 --model`);
+      opts.model = argv[++i];
+    } else if (arg === "--effort") {
+      if (sub !== "recover") throw new Error(`子命令 ${sub} 不支持参数 --effort`);
+      const val = argv[++i];
+      if (!val || val.startsWith("-")) throw new Error("参数 --effort 缺少必填值");
+      opts.effort = val;
+    } else if (arg.startsWith("-")) throw new Error(`未知参数:${arg}`);
     else opts.positionals.push(arg);
   }
   return opts;
@@ -166,6 +181,13 @@ export function printRecoveryHint(hint) {
   if (hint.trustHint) console.error(`[red-team] 信任说明: ${hint.trustHint}`);
 }
 
+function formatModelEffortTag(model, effort) {
+  const parts = [];
+  if (model) parts.push(model);
+  if (effort) parts.push(`effort=${effort}`);
+  return parts.length > 0 ? ` (${parts.join(", ")})` : "";
+}
+
 /**
  * 格式化输出异步红队作业实时快照（供 `ftl red-team` 与 `ftl loop red-team` 复用）。
  *
@@ -178,7 +200,7 @@ export function printJobSnapshot(snap, options = {}) {
   const stateLabel = snap.done
     ? snap.status.toUpperCase()
     : (snap.attention ? "ATTENTION_NEEDED" : snap.status.toUpperCase());
-  const modelTag = snap.model ? ` (${snap.model})` : "";
+  const modelTag = formatModelEffortTag(snap.model, snap.effort);
   const fallbackTag = snap.fallbackUsed ? " [已降级同构]" : "";
   console.log(
     `${prefix} STATE=${stateLabel} job=${snap.jobId} provider=${snap.provider || "-"}${modelTag}${fallbackTag} transport=${snap.transport || "-"} elapsed=${snap.elapsedSec}s/${snap.hardTimeoutSec}s tools=${snap.toolCount || 0}`,
@@ -256,7 +278,7 @@ async function handleAsyncSubcommand(sub, rest) {
     return;
   }
 
-  const ctrl = parseAsyncControlArgs(rest);
+  const ctrl = parseAsyncControlArgs(sub, rest);
 
   if (sub === "status") {
     const jobRef = ctrl.positionals[0] || "last";
@@ -338,6 +360,7 @@ async function handleAsyncSubcommand(sub, rest) {
     const recovered = await recoverRedTeamJob(ctrl.target, jobRef, {
       strategy: ctrl.strategy,
       model: ctrl.model,
+      effort: ctrl.effort,
       hardTimeoutSec: ctrl.hardTimeoutSec,
     });
     if (ctrl.json) {
@@ -402,13 +425,13 @@ export async function redTeam(argv = []) {
         ? undefined
         : (ev) => {
           if (ev.type === "tui_started") {
-            const modelTag = ev.model ? ` (${ev.model})` : "";
+            const modelTag = formatModelEffortTag(ev.model, ev.effort);
             const viewHint = ev.openedWindow
               ? `已在 ${ev.openedWindow} 右侧分屏挂载围观`
               : `随时执行 ftl channel attach ${ev.terminalName} --observe 实时围观（Ctrl+\\ 退围观不杀后台）`;
             console.error(`[red-team] 已在 hc 后台启动原版 ${ev.provider}${modelTag} [read-only] TUI（${ev.terminalName}；${viewHint}）...`);
           } else if (ev.type === "worker_started") {
-            console.error(`[red-team] 启动 ${ev.provider}${ev.model ? ` (${ev.model})` : ""} [read-only, headless]...`);
+            console.error(`[red-team] 启动 ${ev.provider}${formatModelEffortTag(ev.model, ev.effort)} [read-only, headless]...`);
           } else if (ev.type === "transport_fallback" || ev.type === "provider_fallback" || ev.type === "trust_warning") {
             console.error(`[red-team] ${ev.reason}`);
           } else if (ev.type === "tool_use") {

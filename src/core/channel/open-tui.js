@@ -144,8 +144,8 @@ export function openObserveSplitPane(hcBin, terminalName, cwd, options = {}) {
  * 打开原版交互式 Agent TUI（或优先实时挂接正在运行的 `hc` 红队终端）。
  *
  * @param {string} projectRoot 项目根目录
- * @param {{last?:boolean,provider?:string|null,model?:string|null,inheritHostModel?:boolean,readOnly?:boolean,writable?:boolean,observe?:boolean,resumeSessionId?:string|null,prompt?:string,files?:string[],jsonlFiles?:string[],env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function}} [options] 打开选项
- * @returns {{attachedLive:boolean,terminalName:string|null,provider:string|null,model:string|null,resumeSessionId:string|null,exitCode:number}} 执行结果
+ * @param {{last?:boolean,provider?:string|null,model?:string|null,effort?:string|null,inheritHostModel?:boolean,readOnly?:boolean,writable?:boolean,observe?:boolean,resumeSessionId?:string|null,prompt?:string,files?:string[],jsonlFiles?:string[],env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function}} [options] 打开选项
+ * @returns {{attachedLive:boolean,terminalName:string|null,provider:string|null,model:string|null,effort:string|null,resumeSessionId:string|null,exitCode:number}} 执行结果
  */
 export function openInteractiveAgent(projectRoot, options = {}) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
@@ -157,6 +157,7 @@ export function openInteractiveAgent(projectRoot, options = {}) {
   const wantsExplicitNewOrOverride = Boolean(
     options.provider
     || options.model
+    || options.effort
     || options.resumeSessionId
     || cleanPrompt
     || (options.files && options.files.length > 0)
@@ -175,6 +176,7 @@ export function openInteractiveAgent(projectRoot, options = {}) {
         terminalName: target,
         provider: liveTerm.labels?.ft_provider || liveTerm.agent || null,
         model: null,
+        effort: null,
         resumeSessionId: null,
         exitCode: res.exitCode,
       };
@@ -184,6 +186,7 @@ export function openInteractiveAgent(projectRoot, options = {}) {
   // 2. 无活跃后台终端或显式续接/新开时，直接同步运行原版只读/可写交互 TUI。
   let provider = options.provider || null;
   let model = options.model || null;
+  let effort = options.effort || null;
   let resumeSessionId = options.resumeSessionId || null;
   let readOnly = options.writable ? false : (options.readOnly !== false);
 
@@ -193,8 +196,12 @@ export function openInteractiveAgent(projectRoot, options = {}) {
       throw new Error("未找到运行中的红队终端或最近红队记录（请先执行 `ftl red-team` 或显式传入 --provider <codex|claude>）");
     }
     if (last) {
+      if (options.last && provider && last.provider && provider !== last.provider) {
+        throw new Error(`最近一次红队会话属于 ${last.provider}，无法用 --provider ${provider} 续接`);
+      }
       provider = provider || last.provider;
       model = model ?? last.model;
+      effort = effort ?? last.effort ?? null;
       resumeSessionId = resumeSessionId || last.sessionId || null;
     }
   }
@@ -218,6 +225,7 @@ export function openInteractiveAgent(projectRoot, options = {}) {
     cwd: realRoot,
     readOnly,
     model,
+    effort,
     resumeSessionId,
     prompt,
     env,
@@ -242,6 +250,7 @@ export function openInteractiveAgent(projectRoot, options = {}) {
     terminalName: null,
     provider,
     model: model || null,
+    effort: effort || null,
     resumeSessionId,
     exitCode: res.status ?? 0,
   };

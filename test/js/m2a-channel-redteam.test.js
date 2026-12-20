@@ -1841,4 +1841,504 @@ test("M2a Codex 只读防弹窗探测、update_prompt 识别、300s 默认静默
   assert.equal(parsedSplitFail.fallbackCommand, "ftl channel attach ft-rt-demo --observe --history 40");
 });
 
+test("M2a 红队异构 model 与 effort 配置项：默认注释零注入、配置生效、同构与 --provider 防串台及 CLI/recover 透传", async (t) => {
+  const repo = makeTempDir(t, "ft-rt-model-effort-");
+  const stubDir = makeTempDir(t, "ft-rt-model-effort-stubs-");
+  initGitRepo(repo);
+
+  // 1. 默认模板包含被注释的示例模型与思考强度；未取消注释时解析为 null 且不注入任何模型/思考强度参数。
+  const templateConfig = fs.readFileSync(path.join(ROOT, "templates", "config.yaml"), "utf8");
+  assert.match(templateConfig, /^ {6}# model: gpt-6\.3-astra\b/m);
+  assert.match(templateConfig, /^ {6}# model: gemini-4-neon\[1m\]\s*$/m);
+  assert.match(templateConfig, /^ {6}# effort: xhigh\b/m);
+  fs.mkdirSync(path.join(repo, ".trellis"), { recursive: true });
+  fs.writeFileSync(path.join(repo, ".trellis", "config.yaml"), templateConfig, "utf8");
+
+  const cleanEnv = {
+    PATH: process.env.PATH || "",
+    Path: process.env.Path || "",
+    FLOWER_CHANNEL_DISABLE_HC: "1",
+    FLOWER_NO_TELEMETRY: "1",
+    FLOWER_NO_UPDATE_CHECK: "1",
+  };
+  const defaultCfg = readChannelAndRedTeamConfig(repo);
+  assert.equal(defaultCfg.redTeam.byHost.claude.model, null);
+  assert.equal(defaultCfg.redTeam.byHost.claude.effort, null);
+  assert.equal(defaultCfg.redTeam.byHost.codex.model, null);
+  assert.equal(defaultCfg.redTeam.byHost.codex.effort, null);
+
+  const codexDefaultInv = buildProviderInvocation({ provider: "codex", cwd: repo, readOnly: true, env: cleanEnv });
+  assert.equal(codexDefaultInv.args.includes("--model"), false);
+  assert.equal(codexDefaultInv.args.some((a) => a.includes("model_reasoning_effort")), false);
+  const claudeDefaultInv = buildProviderInvocation({ provider: "claude", cwd: repo, readOnly: true, env: cleanEnv });
+  assert.equal(claudeDefaultInv.args.includes("--model"), false);
+  assert.equal(claudeDefaultInv.args.includes("--effort"), false);
+
+  // 2. 启用项目级配置后，精准解析带方括号模型名与行尾注释，且仅作用于对应宿主的异构 primary。
+  fs.writeFileSync(
+    path.join(repo, ".trellis", "config.yaml"),
+    [
+      "red_team:",
+      "  transport: headless",
+      "  max_rounds: 2",
+      "  by_host:",
+      "    claude:",
+      "      primary: codex",
+      "      fallback: claude",
+      "      model: gpt-6.3-astra    # 异构模型",
+      "      effort: xhigh           # 异构思考强度",
+      "    codex:",
+      "      primary: claude",
+      "      fallback: codex",
+      "      model: gemini-4-neon[1m]",
+      "      effort: xhigh",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  const parsedCfg = readChannelAndRedTeamConfig(repo);
+  assert.equal(parsedCfg.redTeam.byHost.claude.model, "gpt-6.3-astra");
+  assert.equal(parsedCfg.redTeam.byHost.claude.effort, "xhigh");
+  assert.equal(parsedCfg.redTeam.byHost.codex.model, "gemini-4-neon[1m]");
+  assert.equal(parsedCfg.redTeam.byHost.codex.effort, "xhigh");
+
+  // 同一测试可能运行在带 `--model` 启动的 Claude/Codex 宿主进程树内，先读取真实宿主继承基准。
+  const inheritedClaude = detectInheritedHostModel("claude", { env: cleanEnv });
+  const inheritedCodex = detectInheritedHostModel("codex", { env: cleanEnv });
+
+  const fromClaude = resolveRedTeamCandidates(repo, { host: "claude", env: cleanEnv });
+  assert.deepEqual(fromClaude.candidates, [
+    { provider: "codex", model: "gpt-6.3-astra", effort: "xhigh", isFallback: false },
+    { provider: "claude", model: inheritedClaude, effort: null, isFallback: true },
+  ]);
+  assert.notEqual(fromClaude.candidates[1].model, "gpt-6.3-astra");
+
+  const fromCodex = resolveRedTeamCandidates(repo, { host: "codex", env: cleanEnv });
+  assert.deepEqual(fromCodex.candidates, [
+    { provider: "claude", model: "gemini-4-neon[1m]", effort: "xhigh", isFallback: false },
+    { provider: "codex", model: inheritedCodex, effort: null, isFallback: true },
+  ]);
+  assert.notEqual(fromCodex.candidates[1].model, "gemini-4-neon[1m]");
+
+  // 回归防串台：显式切同构 --provider 时，绝不能把异构主选的 model/effort 错传给同构 CLI（含宿主未暴露模型为 null 时）。
+  const explicitClaudeHomogenous = resolveRedTeamCandidates(repo, {
+    host: "claude",
+    provider: "claude",
+    env: cleanEnv,
+  });
+  assert.deepEqual(explicitClaudeHomogenous.candidates, [
+    { provider: "claude", model: inheritedClaude, effort: null, isFallback: false },
+  ]);
+  assert.notEqual(explicitClaudeHomogenous.candidates[0].model, "gpt-6.3-astra");
+
+  const explicitCodexHomogenous = resolveRedTeamCandidates(repo, {
+    host: "codex",
+    provider: "codex",
+    env: cleanEnv,
+  });
+  assert.deepEqual(explicitCodexHomogenous.candidates, [
+    { provider: "codex", model: inheritedCodex, effort: null, isFallback: false },
+  ]);
+  assert.notEqual(explicitCodexHomogenous.candidates[0].model, "gemini-4-neon[1m]");
+
+  // 显式指定异构 --provider codex 仍继承 primary 配置；命令行 --model / --effort 覆盖配置项。
+  const explicitHetero = resolveRedTeamCandidates(repo, {
+    host: "claude",
+    provider: "codex",
+    env: cleanEnv,
+  });
+  assert.deepEqual(explicitHetero.candidates, [
+    { provider: "codex", model: "gpt-6.3-astra", effort: "xhigh", isFallback: false },
+  ]);
+  const cliOverride = resolveRedTeamCandidates(repo, {
+    host: "claude",
+    model: "o3",
+    effort: "medium",
+    env: cleanEnv,
+  });
+  assert.equal(cliOverride.candidates[0].model, "o3");
+  assert.equal(cliOverride.candidates[0].effort, "medium");
+  // P1-1 回归：命令行 --model / --effort 仅作用于首选候选，自动降级端绝不串台收到异构模型或思考强度。
+  assert.equal(cliOverride.candidates[1].provider, "claude");
+  assert.equal(cliOverride.candidates[1].model, inheritedClaude);
+  assert.notEqual(cliOverride.candidates[1].model, "o3");
+  assert.equal(cliOverride.candidates[1].effort, null);
+
+  // P1-3 回归：取消注释后删除值仅留行尾中文注释时，必须解析为空值 null 而非把注释传给目标 CLI。
+  const blankCommentRepo = makeTempDir(t, "ft-rt-blank-comment-");
+  fs.mkdirSync(path.join(blankCommentRepo, ".trellis"), { recursive: true });
+  fs.writeFileSync(
+    path.join(blankCommentRepo, ".trellis", "config.yaml"),
+    [
+      "red_team:",
+      "  by_host:",
+      "    claude:",
+      "      primary: codex",
+      "      fallback: claude",
+      "      model:    # 可选：指定异构主选模型；留空/注释则使用目标 CLI 默认",
+      "      effort:   # 可选：指定异构主选思考强度",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  const blankCommentCfg = readChannelAndRedTeamConfig(blankCommentRepo);
+  assert.equal(blankCommentCfg.redTeam.byHost.claude.model, null);
+  assert.equal(blankCommentCfg.redTeam.byHost.claude.effort, null);
+
+  // 3. 双端交互 TUI 与无头参数拼装验证（含 resume）。
+  const codexTui = buildInteractiveProviderInvocation({
+    provider: "codex",
+    cwd: repo,
+    readOnly: true,
+    model: "gpt-6.3-astra",
+    effort: "xhigh",
+    prompt: "Audit",
+    codexFeatures: new Set(),
+    codexDisableUpdateCheck: false,
+  });
+  assert.ok(codexTui.args.includes("-m") && codexTui.args.includes("gpt-6.3-astra"));
+  assert.ok(codexTui.args.includes("-c") && codexTui.args.includes("model_reasoning_effort=xhigh"));
+
+  const codexExecResume = buildProviderInvocation({
+    provider: "codex",
+    cwd: repo,
+    readOnly: true,
+    model: "gpt-6.3-astra",
+    effort: "xhigh",
+    resumeSessionId: "th-1",
+    codexFeatures: new Set(),
+    codexDisableUpdateCheck: false,
+  });
+  assert.ok(codexExecResume.args.includes("--model") && codexExecResume.args.includes("gpt-6.3-astra"));
+  assert.ok(codexExecResume.args.includes("model_reasoning_effort=xhigh"));
+
+  const claudeTui = buildInteractiveProviderInvocation({
+    provider: "claude",
+    cwd: repo,
+    readOnly: true,
+    model: "gemini-4-neon[1m]",
+    effort: "xhigh",
+    prompt: "Audit",
+  });
+  assert.ok(claudeTui.args.includes("--model") && claudeTui.args.includes("gemini-4-neon[1m]"));
+  assert.ok(claudeTui.args.includes("--effort") && claudeTui.args.includes("xhigh"));
+
+  const claudeHeadless = buildProviderInvocation({
+    provider: "claude",
+    cwd: repo,
+    readOnly: true,
+    model: "gemini-4-neon[1m]",
+    effort: "xhigh",
+  });
+  assert.ok(claudeHeadless.args.includes("--model") && claudeHeadless.args.includes("gemini-4-neon[1m]"));
+  assert.ok(claudeHeadless.args.includes("--effort") && claudeHeadless.args.includes("xhigh"));
+
+  // 4. 真实子进程桩验证：异构收到真实 model/effort 参数，失败自动降级同构时不泄露异构 model/effort。
+  const argvLogFile = path.join(stubDir, "invocations.jsonl");
+  const codexProbeStub = path.join(stubDir, "codex-probe.mjs");
+  fs.writeFileSync(
+    codexProbeStub,
+    `import fs from "node:fs";
+fs.appendFileSync(${JSON.stringify(argvLogFile)}, JSON.stringify({ provider: "codex", argv: process.argv.slice(2) }) + "\\n");
+if (process.env.STUB_CODEX_MODEL_FAIL === "1") {
+  console.error("Error: model gpt-6.3-astra not found");
+  process.exit(1);
+}
+console.log(JSON.stringify({ type: "thread.started", thread_id: "cx-me-1" }));
+console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "OK\\nVERDICT: PASS" } }));
+`,
+    "utf8",
+  );
+  const claudeProbeStub = path.join(stubDir, "claude-probe.mjs");
+  fs.writeFileSync(
+    claudeProbeStub,
+    `import fs from "node:fs";
+fs.appendFileSync(${JSON.stringify(argvLogFile)}, JSON.stringify({ provider: "claude", argv: process.argv.slice(2) }) + "\\n");
+console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "cl-me-1" }));
+console.log(JSON.stringify({ type: "result", subtype: "success", session_id: "cl-me-1", result: "OK\\nVERDICT: PASS" }));
+`,
+    "utf8",
+  );
+
+  const stubEnv = {
+    ...cleanEnv,
+    FLOWER_CHANNEL_CODEX_BIN: codexProbeStub,
+    FLOWER_CHANNEL_CLAUDE_BIN: claudeProbeStub,
+  };
+
+  // 4a. claude 宿主 → codex 异构
+  const resFromClaude = await runRedTeam(repo, {
+    host: "claude",
+    transport: "headless",
+    env: stubEnv,
+    prompt: "Audit config",
+  });
+  assert.equal(resFromClaude.exitCode, 0);
+  assert.equal(resFromClaude.provider, "codex");
+  assert.equal(resFromClaude.model, "gpt-6.3-astra");
+  assert.equal(resFromClaude.effort, "xhigh");
+
+  // 4b. codex 宿主 → claude 异构
+  const resFromCodex = await runRedTeam(repo, {
+    host: "codex",
+    transport: "headless",
+    env: stubEnv,
+    prompt: "Audit config",
+  });
+  assert.equal(resFromCodex.exitCode, 0);
+  assert.equal(resFromCodex.provider, "claude");
+  assert.equal(resFromCodex.model, "gemini-4-neon[1m]");
+  assert.equal(resFromCodex.effort, "xhigh");
+
+  // 4c. 异构模型不可用自动降级同构：降级端绝不收到异构 model/effort，且 provider_fallback 事件清零 toEffort。
+  const fbEvents = [];
+  const resFallback = await runRedTeam(repo, {
+    host: "claude",
+    transport: "headless",
+    env: { ...stubEnv, STUB_CODEX_MODEL_FAIL: "1" },
+    prompt: "Audit fallback",
+    onEvent: (ev) => fbEvents.push(ev),
+  });
+  assert.equal(resFallback.exitCode, 0);
+  assert.equal(resFallback.provider, "claude");
+  assert.equal(resFallback.fallbackUsed, true);
+  assert.equal(resFallback.model, inheritedClaude);
+  assert.notEqual(resFallback.model, "gpt-6.3-astra");
+  assert.equal(resFallback.effort, null);
+  const pfEvent = fbEvents.find((ev) => ev.type === "provider_fallback");
+  assert.ok(pfEvent);
+  assert.equal(pfEvent.toEffort, null);
+
+  const recorded = fs.readFileSync(argvLogFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  // 4a codex
+  assert.ok(recorded[0].argv.includes("gpt-6.3-astra") && recorded[0].argv.includes("model_reasoning_effort=xhigh"));
+  // 4b claude
+  assert.ok(recorded[1].argv.includes("gemini-4-neon[1m]") && recorded[1].argv.includes("--effort") && recorded[1].argv.includes("xhigh"));
+  // 4c fallback claude (recorded[2] is failed codex, recorded[3] is fallback claude)
+  assert.equal(recorded[3].provider, "claude");
+  assert.equal(recorded[3].argv.includes("gpt-6.3-astra"), false);
+  assert.equal(recorded[3].argv.includes("--effort"), false);
+
+  // 5. recoverRedTeamJob：headless 保留原 model/effort，homogenous 清空 effort 且不串台异构模型。
+  let spawnedSpecs = [];
+  const startedJob = await startRedTeamJob(repo, {
+    host: "claude",
+    model: "gpt-6.3-astra",
+    effort: "xhigh",
+    prompt: "Audit async",
+    env: stubEnv,
+    bootWaitMs: 0,
+    spawnWorker: async ({ spec }) => {
+      spawnedSpecs.push(spec);
+      return { pid: process.pid };
+    },
+  });
+  const recHeadless = await recoverRedTeamJob(repo, startedJob.jobId, {
+    strategy: "headless",
+    env: stubEnv,
+    bootWaitMs: 0,
+    spawnWorker: async ({ spec }) => {
+      spawnedSpecs.push(spec);
+      return { pid: process.pid };
+    },
+  });
+  assert.equal(spawnedSpecs[1].model, "gpt-6.3-astra");
+  assert.equal(spawnedSpecs[1].effort, "xhigh");
+  assert.equal(recHeadless.strategy, "headless");
+
+  await recoverRedTeamJob(repo, recHeadless.snapshot.jobId, {
+    strategy: "homogenous",
+    env: stubEnv,
+    bootWaitMs: 0,
+    spawnWorker: async ({ spec }) => {
+      spawnedSpecs.push(spec);
+      return { pid: process.pid };
+    },
+  });
+  assert.equal(spawnedSpecs[2].provider, "claude");
+  assert.equal(spawnedSpecs[2].model, inheritedClaude);
+  assert.notEqual(spawnedSpecs[2].model, "gpt-6.3-astra");
+  assert.equal(spawnedSpecs[2].effort, null);
+
+  // 5b. P1-2 回归：--resume last 与 open --last 在显式 --provider 与最近会话所属 Provider 冲突时必须 fail-closed 报错。
+  saveLastRedTeamSession(repo, {
+    provider: "codex",
+    model: "gpt-6.3-astra",
+    effort: "xhigh",
+    sessionId: "cx-last-1",
+    mode: "diff",
+    verdict: "PASS",
+  });
+  await assert.rejects(
+    () => runRedTeam(repo, {
+      host: "claude",
+      provider: "claude",
+      resumeSessionId: "last",
+      transport: "headless",
+      env: stubEnv,
+      prompt: "Wrong provider resume",
+    }),
+    /最近一次红队会话属于 codex，无法用 --provider claude 续接/,
+  );
+  assert.throws(
+    () => openInteractiveAgent(repo, {
+      last: true,
+      provider: "claude",
+      env: stubEnv,
+      spawnSyncImpl: () => {
+        throw new Error("should not spawn conflicting provider");
+      },
+    }),
+    /最近一次红队会话属于 codex，无法用 --provider claude 续接/,
+  );
+
+  // 5c. P2 回归：send 无头续接继承原作业 effort，且不支持覆盖的子命令（send/status/wait/stop）拒绝 --effort。
+  const jobWithSid = await startRedTeamJob(repo, {
+    host: "claude",
+    provider: "codex",
+    model: "gpt-6.3-astra",
+    effort: "xhigh",
+    prompt: "Audit send resume",
+    env: stubEnv,
+    bootWaitMs: 0,
+    spawnWorker: async () => ({ pid: process.pid }),
+  });
+  const jobJsonPath = path.join(repo, ".trellis", ".runtime", "red-team", "jobs", jobWithSid.jobId, "job.json");
+  const curJob = JSON.parse(fs.readFileSync(jobJsonPath, "utf8"));
+  fs.writeFileSync(
+    jobJsonPath,
+    `${JSON.stringify({ ...curJob, status: "failed", sessionId: "cx-send-sid-1" }, null, 2)}\n`,
+    "utf8",
+  );
+  const sendSpecs = [];
+  const sentRes = await sendRedTeamJobMessage(repo, jobWithSid.jobId, "请直接输出最终 VERDICT", {
+    env: stubEnv,
+    bootWaitMs: 0,
+    spawnWorker: async ({ spec }) => {
+      sendSpecs.push(spec);
+      return { pid: process.pid };
+    },
+  });
+  assert.equal(sentRes.mode, "headless_resume");
+  assert.equal(sendSpecs[0].model, "gpt-6.3-astra");
+  assert.equal(sendSpecs[0].effort, "xhigh");
+
+  const rejectSendEffort = spawnSync(
+    process.execPath,
+    [CLI, "red-team", "send", "last", "--effort", "high", "--target", repo, "继续"],
+    { encoding: "utf8", env: stubEnv },
+  );
+  assert.equal(rejectSendEffort.status, 1);
+  assert.match(rejectSendEffort.stderr, /子命令 send 不支持参数 --effort/);
+
+  // 5d. Round 2 P1 回归：带 --model o3 --effort medium 启动并自动降级同构后，
+  //     再执行 send 或 recover --headless 均不得回退读取旧 spec 中的异构 model/effort。
+  const fbOriginJob = await startRedTeamJob(repo, {
+    host: "claude",
+    model: "o3",
+    effort: "medium",
+    prompt: "Audit fallback send and recover",
+    env: stubEnv,
+    bootWaitMs: 0,
+    spawnWorker: async () => ({ pid: process.pid }),
+  });
+  const fbJobJsonPath = path.join(repo, ".trellis", ".runtime", "red-team", "jobs", fbOriginJob.jobId, "job.json");
+  const fbOriginRecord = JSON.parse(fs.readFileSync(fbJobJsonPath, "utf8"));
+  fs.writeFileSync(
+    fbJobJsonPath,
+    `${JSON.stringify({
+      ...fbOriginRecord,
+      status: "failed",
+      fallbackUsed: true,
+      provider: "claude",
+      model: null,
+      effort: null,
+      sessionId: "cl-fb-sid-1",
+    }, null, 2)}\n`,
+    "utf8",
+  );
+  const fbFollowSpecs = [];
+  await sendRedTeamJobMessage(repo, fbOriginJob.jobId, "继续收口", {
+    env: stubEnv,
+    bootWaitMs: 0,
+    spawnWorker: async ({ spec }) => {
+      fbFollowSpecs.push({ kind: "send", spec });
+      return { pid: process.pid };
+    },
+  });
+  await recoverRedTeamJob(repo, fbOriginJob.jobId, {
+    strategy: "headless",
+    env: stubEnv,
+    bootWaitMs: 0,
+    spawnWorker: async ({ spec }) => {
+      fbFollowSpecs.push({ kind: "recover", spec });
+      return { pid: process.pid };
+    },
+  });
+  assert.equal(fbFollowSpecs.length, 2);
+  for (const item of fbFollowSpecs) {
+    assert.equal(item.spec.provider, "claude");
+    assert.equal(item.spec.model, null, `${item.kind} 不得在降级后重新带入旧 spec.model`);
+    assert.equal(item.spec.effort, null, `${item.kind} 不得在降级后重新带入旧 spec.effort`);
+    const resolved = resolveRedTeamCandidates(repo, {
+      host: item.spec.host,
+      provider: item.spec.provider,
+      model: item.spec.model || undefined,
+      effort: item.spec.effort || undefined,
+      env: cleanEnv,
+    });
+    assert.notEqual(resolved.candidates[0].model, "o3");
+    assert.notEqual(resolved.candidates[0].model, "gpt-6.3-astra");
+    assert.equal(resolved.candidates[0].effort, null);
+  }
+
+  // 6. CLI `--help` 与 `--effort` 命令行覆写验证（含 P1-1 真子进程降级不串台与 loop --help）
+  const helpOut = spawnSync(process.execPath, [CLI, "red-team", "--help"], { encoding: "utf8", env: stubEnv });
+  assert.equal(helpOut.status, 0);
+  assert.match(helpOut.stdout, /--effort <level>/);
+  assert.match(helpOut.stdout, /red_team\.by_host\.<host>\.\{model,effort\}/);
+
+  const loopHelpOut = spawnSync(process.execPath, [CLI, "loop", "--help"], { encoding: "utf8", env: stubEnv });
+  assert.equal(loopHelpOut.status, 0);
+  assert.match(loopHelpOut.stdout, /--effort <level>/);
+
+  const cliRes = spawnSync(
+    process.execPath,
+    [CLI, "red-team", "--target", repo, "--host", "claude", "--headless", "--effort", "high", "--json", "CLI effort override"],
+    { encoding: "utf8", env: stubEnv },
+  );
+  assert.equal(cliRes.status, 0, cliRes.stderr);
+  const cliJson = JSON.parse(cliRes.stdout);
+  assert.equal(cliJson.model, "gpt-6.3-astra");
+  assert.equal(cliJson.effort, "high");
+
+  const cliFallbackRes = spawnSync(
+    process.execPath,
+    [
+      CLI,
+      "red-team",
+      "--target",
+      repo,
+      "--host",
+      "claude",
+      "--headless",
+      "--model",
+      "o3",
+      "--effort",
+      "medium",
+      "--json",
+      "CLI fallback isolation",
+    ],
+    { encoding: "utf8", env: { ...stubEnv, STUB_CODEX_MODEL_FAIL: "1" } },
+  );
+  assert.equal(cliFallbackRes.status, 0, cliFallbackRes.stderr);
+  const cliFallbackJson = JSON.parse(cliFallbackRes.stdout);
+  assert.equal(cliFallbackJson.provider, "claude");
+  assert.equal(cliFallbackJson.fallbackUsed, true);
+  assert.notEqual(cliFallbackJson.model, "o3");
+  assert.equal(cliFallbackJson.effort, null);
+});
+
+
 

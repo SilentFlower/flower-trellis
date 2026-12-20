@@ -22,13 +22,16 @@ export const DEFAULT_RED_TEAM_CONFIG = Object.freeze({
   transport: "auto",
   maxRounds: 2,
   byHost: Object.freeze({
-    claude: Object.freeze({ primary: "codex", fallback: "claude", model: null }),
-    codex: Object.freeze({ primary: "claude", fallback: "codex", model: null }),
+    claude: Object.freeze({ primary: "codex", fallback: "claude", model: null, effort: null }),
+    codex: Object.freeze({ primary: "claude", fallback: "codex", model: null, effort: null }),
   }),
 });
 
 function parseScalar(raw) {
-  const cleaned = raw.replace(/\s+#.*$/, "").trim();
+  const trimmed = String(raw ?? "").trim();
+  // 留空仅剩行尾注释（如 `effort:   # 可选：...`）时，主正则已吃掉冒号后空白，必须先拦截 `#` 开头整段注释。
+  if (!trimmed || trimmed.startsWith("#")) return null;
+  const cleaned = trimmed.replace(/\s+#.*$/, "").trim();
   if (!cleaned || cleaned === "null" || cleaned === "~") return null;
   if (cleaned === "true") return true;
   if (cleaned === "false") return false;
@@ -140,13 +143,14 @@ export function readChannelAndRedTeamConfig(projectRoot) {
       } else if (subSection === "by_host" && indent === 4) {
         hostKey = key;
         if (!redTeam.byHost[hostKey]) {
-          redTeam.byHost[hostKey] = { primary: null, fallback: null, model: null };
+          redTeam.byHost[hostKey] = { primary: null, fallback: null, model: null, effort: null };
         }
       } else if (subSection === "by_host" && hostKey && indent >= 6) {
         const val = parseScalar(rawVal);
         if (key === "primary" && typeof val === "string") redTeam.byHost[hostKey].primary = val;
         if (key === "fallback" && typeof val === "string") redTeam.byHost[hostKey].fallback = val;
-        if (key === "model") redTeam.byHost[hostKey].model = typeof val === "string" && val ? val : null;
+        if (key === "model") redTeam.byHost[hostKey].model = typeof val === "string" && val.trim() ? val.trim() : null;
+        if (key === "effort") redTeam.byHost[hostKey].effort = typeof val === "string" && val.trim() ? val.trim() : null;
       }
     }
   }
@@ -162,7 +166,7 @@ function getLastRedTeamPath(realRoot) {
  * 持久化最近一次红队审查的会话记录（供 `ftl red-team --resume last` 与 `ftl channel open --last` 使用）。
  *
  * @param {string} projectRoot 项目根目录
- * @param {{provider:string,model?:string|null,sessionId?:string|null,mode?:string,verdict?:string|null,terminalName?:string|null}} record 会话记录
+ * @param {{provider:string,model?:string|null,effort?:string|null,sessionId?:string|null,mode?:string,verdict?:string|null,terminalName?:string|null}} record 会话记录
  */
 export function saveLastRedTeamSession(projectRoot, record) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
@@ -170,6 +174,7 @@ export function saveLastRedTeamSession(projectRoot, record) {
   const payload = {
     provider: record.provider,
     model: record.model || null,
+    effort: record.effort || null,
     sessionId: record.sessionId || null,
     mode: record.mode || "diff",
     verdict: record.verdict || null,
@@ -183,7 +188,7 @@ export function saveLastRedTeamSession(projectRoot, record) {
  * 读取最近一次红队审查记录。
  *
  * @param {string} projectRoot 项目根目录
- * @returns {{provider:string,model:string|null,sessionId:string|null,mode:string,verdict:string|null,terminalName:string|null,recordedAt:string}|null} 最近记录
+ * @returns {{provider:string,model:string|null,effort?:string|null,sessionId:string|null,mode:string,verdict:string|null,terminalName:string|null,recordedAt:string}|null} 最近记录
  */
 export function loadLastRedTeamSession(projectRoot) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);

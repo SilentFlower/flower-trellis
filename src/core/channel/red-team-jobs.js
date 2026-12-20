@@ -261,6 +261,7 @@ export async function startRedTeamJob(projectRoot, options = {}) {
     host,
     provider: options.provider || null,
     model: options.model || null,
+    effort: options.effort || null,
     resumeSessionId: options.resumeSessionId || null,
     roleFile: options.roleFile || null,
     context: options.context || null,
@@ -288,6 +289,7 @@ export async function startRedTeamJob(projectRoot, options = {}) {
     host,
     provider: options.provider || null,
     model: options.model || null,
+    effort: options.effort || null,
     transport: options.transport || redTeamCfg.transport || "auto",
     fallbackUsed: false,
     pid: null,
@@ -321,6 +323,7 @@ export async function startRedTeamJob(projectRoot, options = {}) {
       host,
       provider: options.provider || undefined,
       model: options.model || undefined,
+      effort: options.effort || undefined,
       env,
     }).candidates;
     const available = resolvedCandidates.filter((item) => probeProviderAvailability(item.provider, env));
@@ -347,6 +350,7 @@ export async function startRedTeamJob(projectRoot, options = {}) {
         status: "failed",
         provider: primary?.provider || initialJob.provider,
         model: primary?.model ?? initialJob.model,
+        effort: primary?.effort ?? initialJob.effort,
         finishedAt,
         lastActivityAt: finishedAt,
         recoveryHint,
@@ -359,6 +363,7 @@ export async function startRedTeamJob(projectRoot, options = {}) {
           host,
           provider: primary?.provider || null,
           model: primary?.model || null,
+          effort: primary?.effort || null,
           fallbackUsed: false,
           sessionId: null,
           terminalName: null,
@@ -475,6 +480,7 @@ export function getRedTeamJobStatus(projectRoot, jobRef = "last", options = {}) 
           host: job.host,
           provider: job.provider,
           model: job.model,
+          effort: job.effort ?? null,
           fallbackUsed: Boolean(job.fallbackUsed),
           sessionId: job.sessionId,
           terminalName: null,
@@ -708,11 +714,15 @@ export async function sendRedTeamJobMessage(projectRoot, jobRef, message, option
     });
   }
 
+  // 若作业已自动降级到另一厂商，续接时严格以实际运行态 job.{provider,model,effort} 为准，
+  // 绝不经 `??` 回退读取初始 spec 里属于异构首选的 model/effort。
+  const fallbackToOther = Boolean(job.fallbackUsed);
   const resumed = await startRedTeamJob(realRoot, {
     mode: spec.mode || job.mode || "diff",
     host: spec.host || job.host,
     provider: job.provider || spec.provider,
-    model: job.model ?? spec.model,
+    model: fallbackToOther ? (job.model ?? null) : (job.model ?? spec.model ?? null),
+    effort: fallbackToOther ? (job.effort ?? null) : (job.effort ?? spec.effort ?? null),
     resumeSessionId: sessionId,
     roleFile: spec.roleFile || null,
     context: null,
@@ -744,7 +754,7 @@ export async function sendRedTeamJobMessage(projectRoot, jobRef, message, option
  *
  * @param {string} projectRoot 项目根目录
  * @param {string|null|undefined} jobRef 原作业 ID 或 `"last"`
- * @param {{strategy?:"auto"|"headless"|"homogenous",model?:string|null,hardTimeoutSec?:number,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnWorker?:Function}} [options] 自愈选项
+ * @param {{strategy?:"auto"|"headless"|"homogenous",model?:string|null,effort?:string|null,hardTimeoutSec?:number,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnWorker?:Function}} [options] 自愈选项
  * @returns {Promise<{strategy:string,previousJobId:string,snapshot:object}>} 新作业状态
  */
 export async function recoverRedTeamJob(projectRoot, jobRef = "last", options = {}) {
@@ -794,12 +804,15 @@ export async function recoverRedTeamJob(projectRoot, jobRef = "last", options = 
   };
 
   if (strategy === "headless") {
-    nextOpts.provider = spec.provider || job.provider || null;
-    nextOpts.model = options.model ?? spec.model ?? job.model ?? null;
+    const fallbackToOther = Boolean(job.fallbackUsed);
+    nextOpts.provider = fallbackToOther ? (job.provider || spec.provider || null) : (spec.provider || job.provider || null);
+    nextOpts.model = options.model ?? (fallbackToOther ? (job.model ?? null) : (spec.model ?? job.model ?? null));
+    nextOpts.effort = options.effort ?? (fallbackToOther ? (job.effort ?? null) : (spec.effort ?? job.effort ?? null));
     nextOpts.transport = "headless";
   } else if (strategy === "homogenous") {
     nextOpts.provider = host;
     nextOpts.model = options.model ?? detectInheritedHostModel(host, { env });
+    nextOpts.effort = options.effort ?? null;
     nextOpts.transport = spec.transport === "headless" ? "headless" : "auto";
   } else {
     throw new Error(`不支持的自愈策略:${strategy}（支持 auto / headless / homogenous）`);

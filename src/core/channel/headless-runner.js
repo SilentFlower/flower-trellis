@@ -53,7 +53,7 @@ function buildCleanChildEnv(baseEnv) {
 /**
  * 以无头流式协议执行单轮 Provider 调用，并可选核验工作区物理只读指纹。
  *
- * @param {{provider:"codex"|"claude",cwd:string,prompt:string,readOnly?:boolean,model?:string|null,resumeSessionId?:string|null,stallTimeoutSec?:number,hardTimeoutSec?:number,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,onEvent?:(ev:object)=>void}} options 执行选项
+ * @param {{provider:"codex"|"claude",cwd:string,prompt:string,readOnly?:boolean,model?:string|null,effort?:string|null,resumeSessionId?:string|null,stallTimeoutSec?:number,hardTimeoutSec?:number,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,onEvent?:(ev:object)=>void}} options 执行选项
  * @returns {Promise<{exitCode:number,sessionId:string|null,output:string,error:string|null,errorKind:"rate_limit"|"auth_failed"|null,currentTool:string|null,stderrTail:string,driftedFiles:string[]}>} 本轮执行结果
  */
 export async function runHeadlessTurn(options) {
@@ -63,6 +63,7 @@ export async function runHeadlessTurn(options) {
     prompt,
     readOnly = false,
     model = null,
+    effort = null,
     resumeSessionId = null,
     stallTimeoutSec = 300,
     hardTimeoutSec = 600,
@@ -76,6 +77,7 @@ export async function runHeadlessTurn(options) {
     cwd,
     readOnly,
     model,
+    effort,
     resumeSessionId,
     env,
     platform,

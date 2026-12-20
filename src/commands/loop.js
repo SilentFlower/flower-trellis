@@ -34,17 +34,17 @@ function printLoopHelp(output = console) {
   ftl loop next [--target <dir>] [--json]
   ftl loop status [--target <dir>] [--json]
   ftl loop red-team start [id] [--task <id>] [--mode <design|diff>] [--hc|--tui [--open]|--headless]
-                          [--provider <codex|claude>] [--model <m>] [--host <claude|codex>]
+                          [--provider <codex|claude>] [--model <m>] [--effort <level>] [--host <claude|codex>]
                           [--resume <sid|last>] [--role <file>] [--context <text-or-file>]
                           [--file <path>...] [--jsonl <path>...]
                           [--stall-timeout <sec>] [--hard-timeout <sec>] [--force] [--target <dir>] [--json] [<prompt>]
   ftl loop red-team wait [id] [--task <id>] [--timeout <sec>] [--attention-idle <sec>] [--attention-tools <n>] [--target <dir>] [--json]
   ftl loop red-team status [id] [--task <id>] [--screen] [--lines <n>] [--attention-idle <sec>] [--attention-tools <n>] [--target <dir>] [--json]
   ftl loop red-team send [id] [--task <id>] "<消息>" [--hard-timeout <sec>] [--target <dir>] [--json]
-  ftl loop red-team recover [id] [--task <id>] [--headless|--homogenous] [--model <m>] [--hard-timeout <sec>] [--force] [--target <dir>] [--json]
+  ftl loop red-team recover [id] [--task <id>] [--headless|--homogenous] [--model <m>] [--effort <level>] [--hard-timeout <sec>] [--force] [--target <dir>] [--json]
   ftl loop red-team stop [id] [--task <id>] [--reason <text>] [--target <dir>] [--json]
   ftl loop red-team [id] [--task <id>] [--mode <design|diff>] [--hc|--tui [--open]|--headless] [--provider <codex|claude>]
-                        [--model <m>] [--context <text-or-file>] [--force] [--target <dir>] [--json] [<prompt>]
+                        [--model <m>] [--effort <level>] [--context <text-or-file>] [--force] [--target <dir>] [--json] [<prompt>]
   ftl loop commit [id] [-m <msg>] [--files <p1,p2>...] [--force] [--allow-no-red-team] [--target <dir>] [--json]
   ftl loop fail [id] [--reason <text>] [--retry] [--target <dir>] [--json]
   ftl loop stop [--reset] [--target <dir>] [--json]`);
@@ -130,6 +130,7 @@ function parseLoopRedTeamAsyncArgs(action, argv) {
     host: null,
     provider: null,
     model: null,
+    effort: null,
     resumeSessionId: null,
     roleFile: null,
     context: null,
@@ -179,6 +180,9 @@ function parseLoopRedTeamAsyncArgs(action, argv) {
       i += 1;
     } else if ((action === "start" || action === "recover") && arg === "--model") {
       opts.model = requireOptionValue(argv, i, arg);
+      i += 1;
+    } else if ((action === "start" || action === "recover") && arg === "--effort") {
+      opts.effort = requireOptionValue(argv, i, arg);
       i += 1;
     } else if (action === "start" && arg === "--resume") {
       opts.resumeSessionId = requireOptionValue(argv, i, arg);
@@ -248,6 +252,7 @@ function parseLoopArgs(argv) {
     open: false,
     provider: null,
     model: null,
+    effort: null,
     context: null,
     force: false,
     message: null,
@@ -293,6 +298,9 @@ function parseLoopArgs(argv) {
       i += 1;
     } else if (arg === "--model") {
       opts.model = requireOptionValue(argv, i, arg);
+      i += 1;
+    } else if (arg === "--effort") {
+      opts.effort = requireOptionValue(argv, i, arg);
       i += 1;
     } else if (arg === "--context") {
       opts.context = requireOptionValue(argv, i, arg);
@@ -350,6 +358,7 @@ async function handleLoopRedTeamAsync(action, rest) {
       host: opts.host,
       provider: opts.provider,
       model: opts.model,
+      effort: opts.effort,
       resumeSessionId: opts.resumeSessionId,
       roleFile: opts.roleFile,
       context: opts.context,
@@ -470,6 +479,7 @@ async function handleLoopRedTeamAsync(action, rest) {
       id: taskId,
       strategy: opts.strategy,
       model: opts.model,
+      effort: opts.effort,
       hardTimeoutSec: opts.hardTimeoutSec,
       force: opts.force,
     });
@@ -632,6 +642,7 @@ export async function loop(argv = []) {
         open: opts.open,
         provider: opts.provider,
         model: opts.model,
+        effort: opts.effort,
         context: opts.context,
         prompt: text || undefined,
         force: opts.force,

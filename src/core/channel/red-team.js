@@ -171,8 +171,8 @@ function buildRedTeamPrompt(realRoot, options) {
  * 解析红队候选 Provider 顺序（优先异构主选，再降级同厂商独立只读上下文）。
  *
  * @param {string} realRoot 项目根规范路径
- * @param {{host?:string,provider?:string,model?:string,env?:NodeJS.ProcessEnv}} [options] 选项
- * @returns {{host:string,candidates:Array<{provider:string,model:string|null,isFallback:boolean}>,maxRounds:number}} 路由方案
+ * @param {{host?:string,provider?:string,model?:string,effort?:string,env?:NodeJS.ProcessEnv}} [options] 选项
+ * @returns {{host:string,candidates:Array<{provider:string,model:string|null,effort:string|null,isFallback:boolean}>,maxRounds:number}} 路由方案
  */
 export function resolveRedTeamCandidates(realRoot, options = {}) {
   const env = options.env || process.env;
@@ -180,10 +180,21 @@ export function resolveRedTeamCandidates(realRoot, options = {}) {
   const host = detectCurrentHost(options.host, env);
   const hostCfg = redTeam.byHost[host] || redTeam.byHost.claude;
 
+  // 配置项 `by_host.<host>.{model,effort}` 归属于该宿主对应的主选 Provider（`hostCfg.primary`），
+  // 命令行显式 `--model` / `--effort` 也仅作用于首选候选；降级同构或显式 `--provider` 切非主选端时绝不串台。
   const resolveModelFor = (provider, isFallback) => {
-    const configured = options.model ?? (isFallback ? null : (hostCfg?.model ?? null));
+    const usePrimaryCfg = !isFallback && provider === hostCfg?.primary;
+    const cliModel = isFallback ? null : options.model;
+    const raw = cliModel ?? (usePrimaryCfg ? (hostCfg?.model ?? null) : null);
+    const configured = typeof raw === "string" && raw.trim() ? raw.trim() : null;
     if (configured) return configured;
     return provider === host ? detectInheritedHostModel(provider, { env }) : null;
+  };
+  const resolveEffortFor = (provider, isFallback) => {
+    const usePrimaryCfg = !isFallback && provider === hostCfg?.primary;
+    const cliEffort = isFallback ? null : options.effort;
+    const raw = cliEffort ?? (usePrimaryCfg ? (hostCfg?.effort ?? null) : null);
+    return typeof raw === "string" && raw.trim() ? raw.trim() : null;
   };
 
   if (options.provider) {
@@ -193,7 +204,12 @@ export function resolveRedTeamCandidates(realRoot, options = {}) {
     return {
       host,
       maxRounds: redTeam.maxRounds,
-      candidates: [{ provider: options.provider, model: resolveModelFor(options.provider, false), isFallback: false }],
+      candidates: [{
+        provider: options.provider,
+        model: resolveModelFor(options.provider, false),
+        effort: resolveEffortFor(options.provider, false),
+        isFallback: false,
+      }],
     };
   }
 
@@ -202,7 +218,12 @@ export function resolveRedTeamCandidates(realRoot, options = {}) {
   const pushCandidate = (provider, isFallback) => {
     if (!provider || !SUPPORTED_PROVIDERS.includes(provider) || seen.has(provider)) return;
     seen.add(provider);
-    ordered.push({ provider, model: resolveModelFor(provider, isFallback), isFallback });
+    ordered.push({
+      provider,
+      model: resolveModelFor(provider, isFallback),
+      effort: resolveEffortFor(provider, isFallback),
+      isFallback,
+    });
   };
   pushCandidate(hostCfg?.primary, false);
   pushCandidate(hostCfg?.fallback, true);
@@ -242,6 +263,7 @@ function buildResult(fields) {
     host: "claude",
     provider: null,
     model: null,
+    effort: null,
     fallbackUsed: false,
     sessionId: null,
     terminalName: null,
@@ -455,6 +477,7 @@ async function runRedTeamViaHc({
     cwd: realRoot,
     readOnly: true,
     model: candidate.model,
+    effort: candidate.effort,
     sessionId: newClaudeSessionId,
     resumeSessionId,
     prompt: assembledPrompt,
@@ -482,6 +505,7 @@ async function runRedTeamViaHc({
       host,
       provider,
       model: candidate.model,
+      effort: candidate.effort,
       fallbackUsed: candidate.isFallback,
       error: "红队总执行时间已耗尽（hard_timeout）",
       durationMs: Date.now() - startedMs,
@@ -529,6 +553,7 @@ async function runRedTeamViaHc({
         terminalName,
         provider,
         model: candidate.model,
+        effort: candidate.effort,
         cwd: realRoot,
         sessionId: newClaudeSessionId,
         resumeSessionId,
@@ -567,6 +592,7 @@ async function runRedTeamViaHc({
       type: "tui_started",
       provider,
       model: candidate.model,
+      effort: candidate.effort,
       backend: "hc",
       terminalName,
       openedWindow,
@@ -682,6 +708,7 @@ async function runRedTeamViaHc({
         host,
         provider,
         model: candidate.model,
+        effort: candidate.effort,
         fallbackUsed: candidate.isFallback,
         sessionId: currentSid,
         terminalName: null,
@@ -722,6 +749,7 @@ async function runRedTeamViaHc({
         saveLastRedTeamSession(realRoot, {
           provider,
           model: candidate.model,
+          effort: candidate.effort,
           sessionId: watchRes.sessionId,
           mode,
           verdict: null,
@@ -737,6 +765,7 @@ async function runRedTeamViaHc({
         host,
         provider,
         model: candidate.model,
+        effort: candidate.effort,
         fallbackUsed: candidate.isFallback,
         sessionId: effectiveSid,
         terminalName: effectiveTerminal,
@@ -777,6 +806,7 @@ async function runRedTeamViaHc({
           host,
           provider,
           model: candidate.model,
+          effort: candidate.effort,
           fallbackUsed: candidate.isFallback,
           sessionId: sid,
           output,
@@ -793,6 +823,7 @@ async function runRedTeamViaHc({
         prompt: FOLLOW_UP_VERDICT_PROMPT,
         readOnly: true,
         model: candidate.model,
+        effort: candidate.effort,
         resumeSessionId: sid,
         stallTimeoutSec,
         hardTimeoutSec: Math.max(0.1, remSec),
@@ -817,6 +848,7 @@ async function runRedTeamViaHc({
           host,
           provider,
           model: candidate.model,
+          effort: candidate.effort,
           fallbackUsed: candidate.isFallback,
           sessionId: sid,
           terminalName: keepTerminalAlive ? terminalName : null,
@@ -834,6 +866,7 @@ async function runRedTeamViaHc({
       saveLastRedTeamSession(realRoot, {
         provider,
         model: candidate.model,
+        effort: candidate.effort,
         sessionId: sid,
         mode,
         verdict,
@@ -849,6 +882,7 @@ async function runRedTeamViaHc({
         host,
         provider,
         model: candidate.model,
+        effort: candidate.effort,
         fallbackUsed: candidate.isFallback,
         sessionId: sid,
         output,
@@ -867,6 +901,7 @@ async function runRedTeamViaHc({
       host,
       provider,
       model: candidate.model,
+      effort: candidate.effort,
       fallbackUsed: candidate.isFallback,
       sessionId: sid,
       terminalName: keepTerminalAlive ? terminalName : null,
@@ -883,7 +918,7 @@ async function runRedTeamViaHc({
  * 执行一次完整的物理只读红队审查（`hc` 后台原版 TUI 优先 → 无 `hc` 平滑降级 `headless`）。
  *
  * @param {string} projectRoot 项目根目录
- * @param {{mode?:"design"|"diff",host?:string,provider?:string,model?:string,transport?:string,open?:boolean,interactive?:boolean,resumeSessionId?:string,roleFile?:string,prompt?:string,context?:string,files?:string[],jsonlFiles?:string[],stallTimeoutSec?:number,hardTimeoutSec?:number,retryDelayMs?:number,allowRevise?:boolean,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,onEvent?:(ev:object)=>void,hcLauncher?:Function,hcAliveChecker?:Function,hcCleaner?:Function,maxHcPromptBytes?:number,pollMs?:number,softEndTurnQuietMs?:number,spawnSyncImpl?:Function}} [options] 审查选项
+ * @param {{mode?:"design"|"diff",host?:string,provider?:string,model?:string,effort?:string,transport?:string,open?:boolean,interactive?:boolean,resumeSessionId?:string,roleFile?:string,prompt?:string,context?:string,files?:string[],jsonlFiles?:string[],stallTimeoutSec?:number,hardTimeoutSec?:number,retryDelayMs?:number,allowRevise?:boolean,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,onEvent?:(ev:object)=>void,hcLauncher?:Function,hcAliveChecker?:Function,hcCleaner?:Function,maxHcPromptBytes?:number,pollMs?:number,softEndTurnQuietMs?:number,spawnSyncImpl?:Function}} [options] 审查选项
  * @returns {Promise<object>} 结构化红队审查报告
  */
 export async function runRedTeam(projectRoot, options = {}) {
@@ -900,11 +935,15 @@ export async function runRedTeam(projectRoot, options = {}) {
     if (!last?.sessionId) {
       throw new Error("暂无可续接的最近一次红队会话（请先运行一次 ftl red-team，或显式传入 --resume <session-id>）");
     }
+    if (options.provider && last.provider && options.provider !== last.provider) {
+      throw new Error(`最近一次红队会话属于 ${last.provider}，无法用 --provider ${options.provider} 续接`);
+    }
     effectiveOptions = {
       ...options,
       resumeSessionId: last.sessionId,
       provider: options.provider || last.provider,
       model: options.model ?? last.model,
+      effort: options.effort ?? last.effort,
     };
   }
 
@@ -919,6 +958,7 @@ export async function runRedTeam(projectRoot, options = {}) {
       host,
       provider: candidates[0]?.provider || null,
       model: candidates[0]?.model || null,
+      effort: candidates[0]?.effort || null,
       error: `未检测到可用红队 Provider（尚未安装或不在 PATH 中，已探测: ${missingNames}）`,
       errorKind: "provider_not_installed",
       recoveryHint: buildRecoveryHint({
@@ -949,6 +989,7 @@ export async function runRedTeam(projectRoot, options = {}) {
       fromProvider: missingPrimary.provider,
       toProvider: chosen.provider,
       toModel: chosen.model,
+      toEffort: chosen.effort,
       errorKind: "provider_not_installed",
       reason: `本机未检测到异构 ${missingPrimary.provider} CLI（尚未安装或不在 PATH 中），已自动降级为同构${chosen.model ? "同模型" : ""} ${chosen.provider}${modelLabel} 独立只读审查（如需异构互审请安装 ${missingPrimary.provider}）`,
     });
@@ -962,6 +1003,7 @@ export async function runRedTeam(projectRoot, options = {}) {
     const opened = openInteractiveAgent(realRoot, {
       provider: primary.provider,
       model: primary.model,
+      effort: primary.effort,
       inheritHostModel: false,
       readOnly: true,
       resumeSessionId: effectiveOptions.resumeSessionId || null,
@@ -980,6 +1022,7 @@ export async function runRedTeam(projectRoot, options = {}) {
       host,
       provider: primary.provider,
       model: primary.model,
+      effort: primary.effort,
       fallbackUsed: primary.isFallback,
       sessionId: opened.resumeSessionId,
       durationMs: Date.now() - startedMs,
@@ -1112,6 +1155,7 @@ export async function runRedTeam(projectRoot, options = {}) {
           fromProvider: candidate.provider,
           toProvider: nextCandidate.provider,
           toModel: nextCandidate.model,
+          toEffort: nextCandidate.effort,
           errorKind: failedRes?.errorKind || null,
           reason: `异构 ${candidate.provider} 不可用（${reason}），已自动降级为同构${nextCandidate.model ? "同模型" : ""} ${nextCandidate.provider}${modelLabel} 独立只读审查...`,
         });
@@ -1126,6 +1170,7 @@ export async function runRedTeam(projectRoot, options = {}) {
             host,
             provider: candidate.provider,
             model: candidate.model,
+            effort: candidate.effort,
             fallbackUsed: candidate.isFallback || idx > 0,
             error: `红队总超时已耗尽（hard_timeout=${hardTimeoutSec}s）`,
             recoveryHint: buildRecoveryHint({
@@ -1203,6 +1248,7 @@ export async function runRedTeam(projectRoot, options = {}) {
           type: "worker_started",
           provider: candidate.provider,
           model: candidate.model,
+          effort: candidate.effort,
           transport: "headless",
         });
 
@@ -1219,6 +1265,7 @@ export async function runRedTeam(projectRoot, options = {}) {
           prompt: fullPrompt,
           readOnly: true,
           model: candidate.model,
+          effort: candidate.effort,
           resumeSessionId: attemptResumeId,
           stallTimeoutSec,
           hardTimeoutSec: remHeadlessSec,
@@ -1233,6 +1280,7 @@ export async function runRedTeam(projectRoot, options = {}) {
             saveLastRedTeamSession(realRoot, {
               provider: candidate.provider,
               model: candidate.model,
+              effort: candidate.effort,
               sessionId: res.sessionId,
               mode,
               verdict: null,
@@ -1254,6 +1302,7 @@ export async function runRedTeam(projectRoot, options = {}) {
             host,
             provider: candidate.provider,
             model: candidate.model,
+            effort: candidate.effort,
             fallbackUsed: candidate.isFallback || idx > 0,
             sessionId: res.sessionId,
             output: res.output,
@@ -1290,6 +1339,7 @@ export async function runRedTeam(projectRoot, options = {}) {
               host,
               provider: candidate.provider,
               model: candidate.model,
+              effort: candidate.effort,
               fallbackUsed: candidate.isFallback || idx > 0,
               sessionId: res.sessionId,
               output,
@@ -1304,6 +1354,7 @@ export async function runRedTeam(projectRoot, options = {}) {
             prompt: FOLLOW_UP_VERDICT_PROMPT,
             readOnly: true,
             model: candidate.model,
+            effort: candidate.effort,
             resumeSessionId: res.sessionId,
             stallTimeoutSec,
             hardTimeoutSec: Math.max(0.05, remFollowMs / 1000),
@@ -1318,6 +1369,7 @@ export async function runRedTeam(projectRoot, options = {}) {
               host,
               provider: candidate.provider,
               model: candidate.model,
+              effort: candidate.effort,
               fallbackUsed: candidate.isFallback || idx > 0,
               sessionId: followRes.sessionId || res.sessionId,
               output: followRes.output || output,
@@ -1336,6 +1388,7 @@ export async function runRedTeam(projectRoot, options = {}) {
           saveLastRedTeamSession(realRoot, {
             provider: candidate.provider,
             model: candidate.model,
+            effort: candidate.effort,
             sessionId: res.sessionId,
             mode,
             verdict,
@@ -1350,6 +1403,7 @@ export async function runRedTeam(projectRoot, options = {}) {
             host,
             provider: candidate.provider,
             model: candidate.model,
+            effort: candidate.effort,
             fallbackUsed: candidate.isFallback || idx > 0,
             sessionId: res.sessionId,
             output,
@@ -1369,6 +1423,7 @@ export async function runRedTeam(projectRoot, options = {}) {
           host,
           provider: candidate.provider,
           model: candidate.model,
+          effort: candidate.effort,
           fallbackUsed: candidate.isFallback || idx > 0,
           sessionId: res.sessionId,
           output,
