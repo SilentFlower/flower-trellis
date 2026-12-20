@@ -1848,6 +1848,7 @@ test("M2a 红队异构 model 与 effort 配置项：默认注释零注入、配�
 
   // 1. 默认模板包含被注释的示例模型与思考强度；未取消注释时解析为 null 且不注入任何模型/思考强度参数。
   const templateConfig = fs.readFileSync(path.join(ROOT, "templates", "config.yaml"), "utf8");
+  assert.doesNotMatch(templateConfig, /^\s*session_auto_commit\s*:/m, "1.0 默认 config.yaml 模板不再写入已废弃的 0.6 空壳键 session_auto_commit");
   assert.match(templateConfig, /^ {6}# model: gpt-6\.3-astra\b/m);
   assert.match(templateConfig, /^ {6}# model: gemini-4-neon\[1m\]\s*$/m);
   assert.match(templateConfig, /^ {6}# effort: xhigh\b/m);

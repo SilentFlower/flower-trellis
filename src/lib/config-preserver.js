@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_CHANNEL_CONFIG } from "../core/channel/config.js";
 
-/** 1.0 `.trellis/config.yaml` 用户本地配置保留白名单。 */
+/** 1.0 `.trellis/config.yaml` 用户本地配置保留白名单（保留 `session_auto_commit` 仅用于 0.6 迁移无损兼容，避免误报未知顶层键归档告警）。 */
 export const V1_PRESERVED_TOP_LEVEL_KEYS = Object.freeze([
   "packages",
   "default_package",

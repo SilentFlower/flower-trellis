@@ -1,8 +1,6 @@
-# Flower Trellis 1.0 Project Configuration
-# User-owned sections (packages, default_package, red_team, channel, session_auto_commit)
-# are preserved automatically across upgrades.
-
-session_auto_commit: false
+# Flower Trellis 1.0 项目配置
+# 用户配置段（packages、default_package、red_team、channel）
+# 在 ftl update 升级时自动无损保留。
 
 red_team:
   # auto = 默认自动安装并使用 herdr-core (hc) 后台零弹窗跑原版只读 TUI（随时 ftl channel attach --last 实时围观，Ctrl+\ 退围观），
