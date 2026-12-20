@@ -4,6 +4,18 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.10](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.9...v1.0.0-next.10) (2026-12-20)
+
+
+### 🐛 修复 Bug Fixes
+
+* **templates:** 收口工作流与 ftl-check 高风险写后红队触发口径 ([07828b6](https://github.com/SilentFlower/flower-trellis/commit/07828b6ce1adc67a7a1b2fd8296c54a58dd4a198))
+
+
+### 🧰 维护 Maintenance
+
+* **trellis:** 同步本仓框架版本至 1.0.0-next.9 ([09c47f0](https://github.com/SilentFlower/flower-trellis/commit/09c47f0e4992bd859b3e8572a96c371c2562c18f))
+
 ## [1.0.0-next.9](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.8...v1.0.0-next.9) (2026-12-18)
 
 

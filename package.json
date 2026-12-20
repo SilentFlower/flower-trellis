@@ -1,6 +1,6 @@
 {
   "name": "flower-trellis",
-  "version": "1.0.0-next.9",
+  "version": "1.0.0-next.10",
   "description": "100% MIT 净室 AI 工程协作框架（零上游、零原生编译、核心零 Python）",
   "type": "module",
   "bin": {
@@ -66,9 +66,9 @@
     "commit-and-tag-version": "^12.7.3"
   },
   "flowerReleaseNotes": {
-    "version": "1.0.0-next.9",
+    "version": "1.0.0-next.10",
     "source": "CHANGELOG.md",
-    "body": "### 🐛 修复 Bug Fixes\n\n* **migration:** 补齐 0.6 早期退役脚本基线、规整旧 channel.worker_guard 并自动焕新纯默认 .codex/config.toml ([fec906a](https://github.com/SilentFlower/flower-trellis/commit/fec906a8eab4cbc61067e17847ad55b57b915f77))\n\n\n### ♻️ 重构 Refactor\n\n* **spec,templates:** 明晰 guides/ 跨仓与排障定位、收口 spec find 默认分类并清理本仓旧思考指南 ([53583d7](https://github.com/SilentFlower/flower-trellis/commit/53583d7ddd05fad509039d858122c6f15cf91e3a))\n\n\n### 🧰 维护 Maintenance\n\n* **trellis:** 同步本仓框架版本至 1.0.0-next.8 ([2ff000c](https://github.com/SilentFlower/flower-trellis/commit/2ff000c9744cf7b737b7f84af9e05c94543de6e8))",
+    "body": "### 🐛 修复 Bug Fixes\n\n* **templates:** 收口工作流与 ftl-check 高风险写后红队触发口径 ([07828b6](https://github.com/SilentFlower/flower-trellis/commit/07828b6ce1adc67a7a1b2fd8296c54a58dd4a198))\n\n\n### 🧰 维护 Maintenance\n\n* **trellis:** 同步本仓框架版本至 1.0.0-next.9 ([09c47f0](https://github.com/SilentFlower/flower-trellis/commit/09c47f0e4992bd859b3e8572a96c371c2562c18f))",
     "truncated": false
   },
   "optionalDependencies": {
