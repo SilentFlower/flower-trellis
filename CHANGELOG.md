@@ -4,6 +4,13 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.11](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.10...v1.0.0-next.11) (2026-12-20)
+
+
+### ✨ 新功能 Features
+
+* **red-team:** 支持项目级异构模型与思考强度配置并修复跨 Provider 串台 ([a3b132f](https://github.com/SilentFlower/flower-trellis/commit/a3b132fa12e59b21cf1252a19a287aaed6e85b14))
+
 ## [1.0.0-next.10](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.9...v1.0.0-next.10) (2026-12-20)
 
 

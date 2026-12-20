@@ -1,6 +1,6 @@
 {
   "name": "flower-trellis",
-  "version": "1.0.0-next.10",
+  "version": "1.0.0-next.11",
   "description": "100% MIT 净室 AI 工程协作框架（零上游、零原生编译、核心零 Python）",
   "type": "module",
   "bin": {
@@ -66,9 +66,9 @@
     "commit-and-tag-version": "^12.7.3"
   },
   "flowerReleaseNotes": {
-    "version": "1.0.0-next.10",
+    "version": "1.0.0-next.11",
     "source": "CHANGELOG.md",
-    "body": "### 🐛 修复 Bug Fixes\n\n* **templates:** 收口工作流与 ftl-check 高风险写后红队触发口径 ([07828b6](https://github.com/SilentFlower/flower-trellis/commit/07828b6ce1adc67a7a1b2fd8296c54a58dd4a198))\n\n\n### 🧰 维护 Maintenance\n\n* **trellis:** 同步本仓框架版本至 1.0.0-next.9 ([09c47f0](https://github.com/SilentFlower/flower-trellis/commit/09c47f0e4992bd859b3e8572a96c371c2562c18f))",
+    "body": "### ✨ 新功能 Features\n\n* **red-team:** 支持项目级异构模型与思考强度配置并修复跨 Provider 串台 ([a3b132f](https://github.com/SilentFlower/flower-trellis/commit/a3b132fa12e59b21cf1252a19a287aaed6e85b14))",
     "truncated": false
   },
   "optionalDependencies": {
