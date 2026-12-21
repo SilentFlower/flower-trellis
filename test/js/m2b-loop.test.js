@@ -1552,6 +1552,121 @@ test("M2b 循环终态自动归档入库：已追踪/未追踪/A+AM 暂存任务
   }
 });
 
+test("M2b `ftl loop red-team list/ls/help` 与未知子命令防落穿护栏（不误拦真实任务 ID）", async (t) => {
+  const { repo } = makeTempGitRepo(t, "flower-m2b-rt-list-guard-");
+  const t1 = createTask(repo, { slug: "task-alpha", title: "Alpha" });
+  fs.writeFileSync(path.join(repo, t1.path, "prd.md"), "# Alpha\n\n## Goal\n- 实现目标\n", "utf8");
+  startLoop(repo, { tasks: [t1.id] });
+  nextLoopTask(repo);
+
+  const env = {
+    ...process.env,
+    FLOWER_NO_TELEMETRY: "1",
+    FLOWER_NO_UPDATE_CHECK: "1",
+    FLOWER_NO_AUTO_INSTALL_HC: "1",
+    FLOWER_NO_HC: "1",
+  };
+
+  // 1. `ftl loop red-team list` 与 `ls`（含前置 `--target`/`--json` 位于 `red-team` 之前）纯只读返回，且拒绝 `--task`
+  const emptyList = spawnSync(
+    process.execPath,
+    [CLI, "loop", "red-team", "list", "--target", repo, "--json"],
+    { encoding: "utf8", env },
+  );
+  assert.equal(emptyList.status, 0, emptyList.stderr);
+  assert.equal(JSON.parse(emptyList.stdout).total, 0);
+
+  const prefixTargetBeforeRedTeam = spawnSync(
+    process.execPath,
+    [CLI, "loop", "--target", repo, "red-team", "list", "--json"],
+    { encoding: "utf8", env },
+  );
+  assert.equal(prefixTargetBeforeRedTeam.status, 0, prefixTargetBeforeRedTeam.stderr);
+  assert.equal(JSON.parse(prefixTargetBeforeRedTeam.stdout).total, 0);
+
+  const aliasLs = spawnSync(
+    process.execPath,
+    [CLI, "loop", "red-team", "--target", repo, "ls"],
+    { encoding: "utf8", env },
+  );
+  assert.equal(aliasLs.status, 0, aliasLs.stderr);
+  assert.match(aliasLs.stdout, /\[loop:red-team\] 当前项目暂无异步红队作业记录/);
+
+  const badListTask = spawnSync(
+    process.execPath,
+    [CLI, "loop", "red-team", "list", "--task", t1.id, "--target", repo],
+    { encoding: "utf8", env },
+  );
+  assert.equal(badListTask.status, 1);
+  assert.match(badListTask.stderr, /未知 loop red-team list 参数:--task/);
+
+  // 2. `ftl loop red-team help`（含前置 `--json`）正常输出帮助
+  for (const helpArgs of [
+    ["loop", "red-team", "help"],
+    ["loop", "--json", "red-team", "help"],
+  ]) {
+    const helpRes = spawnSync(process.execPath, [CLI, ...helpArgs], { encoding: "utf8", env });
+    assert.equal(helpRes.status, 0, helpRes.stderr);
+    assert.match(helpRes.stdout, /ftl loop red-team list/);
+  }
+
+  // 3. 未知子命令词（含后接真实任务 ID 的拼写错误如 `staus <taskId>` 与前置 `--target`）被直接拦截，不落穿启动审查
+  for (const args of [
+    ["loop", "red-team", "jobs", "--target", repo],
+    ["loop", "red-team", "staus", "--target", repo],
+    ["loop", "red-team", "staus", t1.id, "--target", repo],
+    ["loop", "--target", repo, "red-team", "staus", t1.id],
+    ["loop", "red-team", "recvoer", "--headless", "--target", repo],
+    ["loop", "red-team", "recvoer", t1.id, "--headless", "--target", repo],
+    ["loop", "red-team", "--target", repo, "cancel", "rt-1"],
+  ]) {
+    const res = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", env });
+    assert.equal(res.status, 1, args.join(" "));
+    assert.match(res.stderr, /未知 loop red-team 子命令或任务 ID/, args.join(" "));
+  }
+
+  const badJson = spawnSync(
+    process.execPath,
+    [CLI, "loop", "red-team", "jobs", "--all", "--target", repo, "--json"],
+    { encoding: "utf8", env },
+  );
+  assert.equal(badJson.status, 1);
+  const badJsonParsed = JSON.parse(badJson.stdout);
+  assert.equal(badJsonParsed.ok, false);
+  assert.match(badJsonParsed.error, /未知 loop red-team 子命令或任务 ID:jobs/);
+
+  // 4. 传入当前循环队列真实任务 ID 不得被防落穿护栏误拦（应正常进入同步红队路径并跑通桩 Provider）
+  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), "flower-m2b-rt-stub-"));
+  t.after(() => fs.rmSync(stubDir, { recursive: true, force: true }));
+  const codexStub = path.join(stubDir, "codex-stub.mjs");
+  fs.writeFileSync(
+    codexStub,
+    [
+      "process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'loop-guard-sid' }) + '\\n');",
+      "process.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'VERDICT: PASS' } }) + '\\n');",
+    ].join("\n"),
+    "utf8",
+  );
+  const validTaskRes = spawnSync(
+    process.execPath,
+    [CLI, "loop", "red-team", t1.id, "--target", repo, "--headless", "--provider", "codex", "--json"],
+    {
+      encoding: "utf8",
+      env: {
+        ...env,
+        FLOWER_CHANNEL_DISABLE_HC: "1",
+        FLOWER_CHANNEL_CODEX_BIN: codexStub,
+      },
+    },
+  );
+  assert.equal(validTaskRes.status, 0, validTaskRes.stderr);
+  assert.doesNotMatch(validTaskRes.stderr, /未知 loop red-team 子命令/);
+  const payload = JSON.parse(validTaskRes.stdout);
+  assert.equal(payload.taskId, t1.id);
+  assert.equal(payload.result?.verdict, "PASS");
+});
+
+
 
 
 

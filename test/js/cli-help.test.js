@@ -35,7 +35,12 @@ const HELP_CASES = [
   { args: ["spec", "--help"], expected: /flower-trellis spec/ },
   { args: ["channel", "--help"], expected: /flower-trellis channel/ },
   { args: ["red-team", "--help"], expected: /flower-trellis red-team/ },
+  { args: ["red-team", "help"], expected: /flower-trellis red-team/ },
+  { args: ["red-team", "list", "--help"], expected: /ftl red-team list/ },
+  { args: ["red-team", "ls", "--help"], expected: /ftl red-team list/ },
   { args: ["loop", "--help"], expected: /flower-trellis loop/ },
+  { args: ["loop", "red-team", "help"], expected: /ftl loop red-team list/ },
+  { args: ["loop", "red-team", "list", "--help"], expected: /ftl loop red-team list/ },
   { args: ["mem", "--help"], expected: /flower-trellis mem/ },
 ];
 

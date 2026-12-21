@@ -1,5 +1,5 @@
 /**
- * 异步可观测红队作业编排器（`ftl red-team start | status | wait | send | recover | stop`）。
+ * 异步可观测红队作业编排器（`ftl red-team start | list | status | wait | send | recover | stop`）。
  *
  * 为什么在原有同步 `runRedTeam` 之上提供极简异步原语：
  * 1. 前台同步 `Bash(ftl red-team ...)` 在宿主 UI 中会被折叠成静止灰框，用户体感“像卡死”，
@@ -28,6 +28,8 @@ const TERMINAL_JOB_STATUSES = new Set(["completed", "failed", "stopped", "supers
 const DEFAULT_WAIT_TIMEOUT_SEC = 45;
 const DEFAULT_ATTENTION_IDLE_SEC = 45;
 const DEFAULT_ATTENTION_TOOL_THRESHOLD = 40;
+const DEFAULT_LIST_LIMIT = 20;
+const STARTUP_NO_PID_GRACE_MS = 5000;
 const WORKER_SCRIPT = fileURLToPath(new URL("./red-team-worker.js", import.meta.url));
 
 function readJsonSafe(absPath) {
@@ -242,6 +244,14 @@ export async function startRedTeamJob(projectRoot, options = {}) {
   const mode = options.mode === "design" ? "design" : "diff";
   const host = detectCurrentHost(options.host, env);
   const { channel: channelCfg, redTeam: redTeamCfg } = readChannelAndRedTeamConfig(realRoot);
+  // 写盘前先校验 Provider 与候选列表，避免非法 `--provider` 提前落盘 `status=starting, pid=null` 孤儿记录或覆盖 last 指针。
+  const resolvedCandidates = resolveRedTeamCandidates(realRoot, {
+    host,
+    provider: options.provider || undefined,
+    model: options.model || undefined,
+    effort: options.effort || undefined,
+    env,
+  }).candidates;
   const stallTimeoutSec = options.stallTimeoutSec ?? channelCfg.stallTimeoutSec;
   const hardTimeoutSec = options.hardTimeoutSec ?? channelCfg.hardTimeoutSec;
   const jobId = options.jobId || `rt-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
@@ -319,13 +329,6 @@ export async function startRedTeamJob(projectRoot, options = {}) {
   // 非测试替身且非 --resume last 时，启动前 0ms 预检候选 Provider 是否已安装，
   // 避免在缺失 CLI 时白白拉起后台进程或让调用方在 1.5s 内读到误导性的 STARTING 状态。
   if (typeof options.spawnWorker !== "function" && options.resumeSessionId !== "last") {
-    const resolvedCandidates = resolveRedTeamCandidates(realRoot, {
-      host,
-      provider: options.provider || undefined,
-      model: options.model || undefined,
-      effort: options.effort || undefined,
-      env,
-    }).candidates;
     const available = resolvedCandidates.filter((item) => probeProviderAvailability(item.provider, env));
     if (available.length === 0) {
       const missingNames = resolvedCandidates.map((c) => c.provider).join(", ");
@@ -538,6 +541,158 @@ export function getRedTeamJobStatus(projectRoot, jobRef = "last", options = {}) 
     attachCommand: job.terminalName && terminalAlive
       ? `ftl channel attach ${job.terminalName} --observe`
       : null,
+  };
+}
+
+/**
+ * 纯只读列出当前项目的异步红队作业（按“活跃优先 + 启动时间倒序”排列，零写盘副作用）。
+ *
+ * 为什么不复用 `getRedTeamJobStatus` 逐条落盘回收僵尸进程：
+ * 1. 列表查询属于纯观测操作，绝不应改写 `.trellis/.runtime/red-team/jobs/` 磁盘状态；
+ * 2. 对已退出但磁盘仍标活跃的进程仅在内存中推演为 `failed`（`staleWorker=true`），既防误导又保只读；
+ * 3. 仅对真正活跃且带 `terminalName` 的作业探测 `hc`，历史终态记录零子进程开销。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {{activeOnly?:boolean,all?:boolean,limit?:number,nowMs?:number,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform}} [options] 查询与筛选选项
+ * @returns {{projectRoot:string,lastJobId:string|null,total:number,activeCount:number,showing:number,truncated:boolean,jobs:object[]}} 作业列表结果
+ */
+export function listRedTeamJobs(projectRoot, options = {}) {
+  const realRoot = assertOrdinaryProjectRoot(projectRoot);
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const nowMs = options.nowMs ?? Date.now();
+  const activeOnly = Boolean(options.activeOnly);
+  const all = Boolean(options.all);
+  const hasExplicitLimit = options.limit !== undefined && options.limit !== null;
+  const limit = hasExplicitLimit ? Number(options.limit) : (all ? Infinity : DEFAULT_LIST_LIMIT);
+  if (hasExplicitLimit && (!Number.isInteger(limit) || limit <= 0)) {
+    throw new Error(`limit 必须为正整数:${options.limit}`);
+  }
+
+  const jobsRoot = resolveSafeProjectPath(realRoot, JOBS_ROOT_REL, { expectKind: "directory" });
+  const lastAbs = resolveSafeProjectPath(realRoot, LAST_JOB_REL, { expectKind: "file" });
+  const lastRecord = readJsonSafe(lastAbs);
+  const lastJobId = lastRecord?.jobId ? String(lastRecord.jobId) : null;
+
+  if (!fs.existsSync(jobsRoot)) {
+    return {
+      projectRoot: realRoot,
+      lastJobId,
+      total: 0,
+      activeCount: 0,
+      showing: 0,
+      truncated: false,
+      jobs: [],
+    };
+  }
+
+  const entries = fs.readdirSync(jobsRoot, { withFileTypes: true });
+  const allItems = [];
+
+  for (const entry of entries) {
+    // 跳过软链、普通文件及非法命名目录，防止异常残留目录干扰查询或越界读取。
+    if (!entry.isDirectory() || !JOB_ID_RE.test(entry.name)) continue;
+    const jobFile = path.join(jobsRoot, entry.name, "job.json");
+    const stat = fs.lstatSync(jobFile, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink()) continue;
+    // 复用 readJobRecordOrThrow：仅跳过并发删除引起的 ENOENT，权限/EISDIR/JSON 损坏等真实异常 fail-closed 透传。
+    let job;
+    try {
+      job = readJobRecordOrThrow(jobFile, entry.name);
+    } catch (error) {
+      if (error?.code === "RED_TEAM_JOB_NOT_FOUND") continue;
+      throw error;
+    }
+
+    const jobId = typeof job.jobId === "string" && JOB_ID_RE.test(job.jobId) ? job.jobId : entry.name;
+    const startedMs = Date.parse(job.startedAt || "") || nowMs;
+    let effectiveStatus = typeof job.status === "string" ? job.status : "failed";
+    const rawActive = !TERMINAL_JOB_STATUSES.has(effectiveStatus);
+    const workerAlive = job.pid ? isPidAlive(job.pid) : false;
+    let staleWorker = false;
+    if (rawActive && job.pid && !workerAlive) {
+      const isGracePeriod = (nowMs - startedMs) < 1500 && effectiveStatus === "starting";
+      if (!isGracePeriod) {
+        effectiveStatus = "failed";
+        staleWorker = true;
+      }
+    } else if (rawActive && !job.pid && effectiveStatus === "starting" && (nowMs - startedMs) >= STARTUP_NO_PID_GRACE_MS) {
+      // 兜底历史遗留或启动期异常中断造成的无 PID 僵尸 starting 记录，纯内存判失效且不写盘。
+      effectiveStatus = "failed";
+      staleWorker = true;
+    }
+    const done = TERMINAL_JOB_STATUSES.has(effectiveStatus);
+
+    let terminalAlive = false;
+    if (!done && job.terminalName) {
+      try {
+        terminalAlive = hcProbeTerminal(job.terminalName, { env, platform }).kind === "live";
+      } catch {
+        terminalAlive = false;
+      }
+    }
+
+    const endMs = job.finishedAt ? (Date.parse(job.finishedAt) || nowMs) : nowMs;
+    const elapsedSec = Math.max(0, Math.floor((endMs - startedMs) / 1000));
+    const lastActMs = Date.parse(job.lastActivityAt || job.startedAt || "") || startedMs;
+    const idleSec = done ? 0 : Math.max(0, Math.floor((nowMs - lastActMs) / 1000));
+    const remainingSec = done ? 0 : Math.max(0, (Number(job.hardTimeoutSec) || 600) - elapsedSec);
+    const attention = done ? null : computeJobAttention({ ...job, status: effectiveStatus }, { nowMs });
+
+    allItems.push({
+      jobId,
+      isLast: Boolean(lastJobId && jobId === lastJobId),
+      status: effectiveStatus,
+      done,
+      staleWorker,
+      mode: job.mode || "diff",
+      provider: job.provider || null,
+      model: job.model || null,
+      effort: job.effort || null,
+      transport: job.transport || null,
+      fallbackUsed: Boolean(job.fallbackUsed),
+      verdict: job.result?.verdict || null,
+      exitCode: job.result?.exitCode ?? (staleWorker ? 11 : null),
+      toolCount: job.toolCount || 0,
+      elapsedSec,
+      idleSec,
+      remainingSec,
+      startedAt: job.startedAt || null,
+      updatedAt: job.updatedAt || null,
+      finishedAt: job.finishedAt || null,
+      workerAlive,
+      terminalName: job.terminalName || null,
+      terminalAlive,
+      attachCommand: !done && job.terminalName && terminalAlive
+        ? `ftl channel attach ${job.terminalName} --observe`
+        : null,
+      attention,
+      sessionId: job.sessionId || job.result?.sessionId || null,
+      parentJobId: job.parentJobId || null,
+    });
+  }
+
+  // 活跃作业始终置顶，确保 --limit 截断时也不会遗漏正在运行的审查作业。
+  allItems.sort((a, b) => {
+    if (a.done !== b.done) return a.done ? 1 : -1;
+    const aMs = Date.parse(a.startedAt || a.updatedAt || "") || 0;
+    const bMs = Date.parse(b.startedAt || b.updatedAt || "") || 0;
+    if (aMs !== bMs) return bMs - aMs;
+    return b.jobId.localeCompare(a.jobId);
+  });
+
+  const activeCount = allItems.filter((item) => !item.done).length;
+  const filtered = activeOnly ? allItems.filter((item) => !item.done) : allItems;
+  const sliced = Number.isFinite(limit) ? filtered.slice(0, limit) : filtered;
+
+  return {
+    projectRoot: realRoot,
+    lastJobId,
+    total: allItems.length,
+    activeCount,
+    showing: sliced.length,
+    truncated: sliced.length < filtered.length,
+    jobs: sliced,
   };
 }
 

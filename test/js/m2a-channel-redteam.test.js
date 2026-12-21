@@ -56,11 +56,13 @@ import {
 import {
   computeJobAttention,
   getRedTeamJobStatus,
+  listRedTeamJobs,
   recoverRedTeamJob,
   sendRedTeamJobMessage,
   startRedTeamJob,
   stopRedTeamJob,
   waitRedTeamJob,
+  writeRedTeamJobRecord,
 } from "../../src/core/channel/red-team-jobs.js";
 import { executeRedTeamWorkerJob } from "../../src/core/channel/red-team-worker.js";
 import { summarizeToolAction } from "../../src/core/channel/tool-summary.js";
@@ -2340,6 +2342,311 @@ console.log(JSON.stringify({ type: "result", subtype: "success", session_id: "cl
   assert.notEqual(cliFallbackJson.model, "o3");
   assert.equal(cliFallbackJson.effort, null);
 });
+
+test("M2a 异步红队 `list`/`ls`/`help` 纯只读查询与未知子命令防落穿护栏", async (t) => {
+  const repo = makeTempDir(t, "flower-m2a-rt-list-guard-");
+  initGitRepo(repo);
+  const stubDir = makeTempDir(t, "flower-m2a-rt-guard-stubs-");
+  const { codexStub, claudeStub, recordFile } = createProviderStubs(stubDir);
+  const baseEnv = {
+    ...process.env,
+    FLOWER_NO_TELEMETRY: "1",
+    FLOWER_NO_UPDATE_CHECK: "1",
+    FLOWER_NO_AUTO_INSTALL_HC: "1",
+    FLOWER_CHANNEL_DISABLE_HC: "1",
+  };
+
+  // 1. 空仓库只读查询：返回空列表且绝不创建 .trellis/.runtime/
+  const emptyList = listRedTeamJobs(repo);
+  assert.equal(emptyList.total, 0);
+  assert.equal(emptyList.activeCount, 0);
+  assert.deepEqual(emptyList.jobs, []);
+  assert.equal(fs.existsSync(path.join(repo, ".trellis", ".runtime")), false);
+
+  const emptyCli = spawnSync(
+    process.execPath,
+    [CLI, "red-team", "list", "--target", repo],
+    { encoding: "utf8", env: baseEnv },
+  );
+  assert.equal(emptyCli.status, 0, emptyCli.stderr);
+  assert.match(emptyCli.stdout, /暂无异步红队作业记录/);
+  assert.equal(fs.existsSync(path.join(repo, ".trellis", ".runtime")), false);
+
+  // 2. 构造多条作业：活跃作业（当前进程 PID）、已完结作业、僵尸运行态（已退出的 PID）与非法软链目录
+  const nowMs = Date.now();
+  const doneJob = await startRedTeamJob(repo, {
+    jobId: "rt-list-done",
+    mode: "diff",
+    host: "claude",
+    provider: "codex",
+    prompt: "done job",
+    env: baseEnv,
+    bootWaitMs: 0,
+    spawnWorker: async () => ({ pid: process.pid }),
+  });
+  const doneFile = path.join(repo, ".trellis", ".runtime", "red-team", "jobs", doneJob.jobId, "job.json");
+  const doneRaw = JSON.parse(fs.readFileSync(doneFile, "utf8"));
+  writeRedTeamJobRecord(doneFile, {
+    ...doneRaw,
+    status: "completed",
+    startedAt: new Date(nowMs - 300_000).toISOString(),
+    finishedAt: new Date(nowMs - 225_000).toISOString(),
+    toolCount: 8,
+    result: { ok: true, exitCode: 0, verdict: "PASS", output: "VERDICT: PASS" },
+  });
+
+  const staleJob = await startRedTeamJob(repo, {
+    jobId: "rt-list-stale",
+    mode: "design",
+    host: "claude",
+    provider: "codex",
+    prompt: "stale job",
+    env: baseEnv,
+    bootWaitMs: 0,
+    spawnWorker: async () => ({ pid: process.pid }),
+  });
+  const staleFile = path.join(repo, ".trellis", ".runtime", "red-team", "jobs", staleJob.jobId, "job.json");
+  const staleRaw = JSON.parse(fs.readFileSync(staleFile, "utf8"));
+  writeRedTeamJobRecord(staleFile, {
+    ...staleRaw,
+    status: "running",
+    pid: 99999999,
+    startedAt: new Date(nowMs - 20_000).toISOString(),
+    lastActivityAt: new Date(nowMs - 15_000).toISOString(),
+  });
+  const staleDiskBefore = fs.readFileSync(staleFile, "utf8");
+
+  const liveJob = await startRedTeamJob(repo, {
+    jobId: "rt-list-live",
+    mode: "diff",
+    host: "claude",
+    provider: "codex",
+    model: "gpt-5.4",
+    effort: "high",
+    prompt: "live job",
+    env: baseEnv,
+    bootWaitMs: 0,
+    spawnWorker: async () => ({ pid: process.pid }),
+  });
+  const liveFile = path.join(repo, ".trellis", ".runtime", "red-team", "jobs", liveJob.jobId, "job.json");
+  const liveRaw = JSON.parse(fs.readFileSync(liveFile, "utf8"));
+  writeRedTeamJobRecord(liveFile, {
+    ...liveRaw,
+    status: "running",
+    pid: process.pid,
+    startedAt: new Date(nowMs - 50_000).toISOString(),
+    lastActivityAt: new Date(nowMs - 1_000).toISOString(),
+    toolCount: 3,
+  });
+
+  // 植入软链目录（Windows 无 symlink 权限时容错跳过）
+  const jobsRoot = path.join(repo, ".trellis", ".runtime", "red-team", "jobs");
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "flower-m2a-outside-job-"));
+  t.after(() => fs.rmSync(outsideDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(outsideDir, "job.json"), JSON.stringify({ jobId: "rt-evil", status: "running" }), "utf8");
+  try {
+    fs.symlinkSync(outsideDir, path.join(jobsRoot, "rt-symlink-escape"), process.platform === "win32" ? "junction" : "dir");
+  } catch {
+    // 无软链权限的环境跳过软链注入
+  }
+
+  // 3. 排序、僵尸纯内存推演（零写盘）与筛选参数验证
+  const listed = listRedTeamJobs(repo);
+  assert.equal(listed.total, 3);
+  assert.equal(listed.activeCount, 1);
+  assert.equal(listed.lastJobId, "rt-list-live");
+  assert.deepEqual(
+    listed.jobs.map((j) => j.jobId),
+    ["rt-list-live", "rt-list-stale", "rt-list-done"],
+    "活跃作业应置顶，其余按启动时间倒序，并跳过软链目录",
+  );
+  assert.equal(listed.jobs[0].isLast, true);
+  assert.equal(listed.jobs[0].done, false);
+  assert.equal(listed.jobs[1].status, "failed");
+  assert.equal(listed.jobs[1].staleWorker, true);
+  assert.equal(listed.jobs[1].done, true);
+  assert.equal(fs.readFileSync(staleFile, "utf8"), staleDiskBefore, "listRedTeamJobs 必须纯只读，不得改写磁盘 job.json");
+
+  const activeOnly = listRedTeamJobs(repo, { activeOnly: true });
+  assert.deepEqual(activeOnly.jobs.map((j) => j.jobId), ["rt-list-live"]);
+
+  const limited = listRedTeamJobs(repo, { limit: 2 });
+  assert.equal(limited.showing, 2);
+  assert.equal(limited.truncated, true);
+
+  // 4. CLI `list` / `ls` / 前置 `--target` / 参数校验
+  const cliListJson = spawnSync(
+    process.execPath,
+    [CLI, "red-team", "--target", repo, "ls", "--json"],
+    { encoding: "utf8", env: baseEnv },
+  );
+  assert.equal(cliListJson.status, 0, cliListJson.stderr);
+  const parsedList = JSON.parse(cliListJson.stdout);
+  assert.equal(parsedList.total, 3);
+  assert.equal(parsedList.activeCount, 1);
+
+  const cliListText = spawnSync(
+    process.execPath,
+    [CLI, "red-team", "list", "--target", repo, "--limit", "1"],
+    { encoding: "utf8", env: baseEnv },
+  );
+  assert.equal(cliListText.status, 0, cliListText.stderr);
+  assert.match(cliListText.stdout, /作业列表（共 3 条，活跃 1 条，仅显示前 1 条，去掉 --limit 并使用 --all 查看全部/);
+  assert.match(cliListText.stdout, /\* rt-list-live\s+\[RUNNING\]/);
+
+  const badListPos = spawnSync(
+    process.execPath,
+    [CLI, "red-team", "list", "extra-arg", "--target", repo],
+    { encoding: "utf8", env: baseEnv },
+  );
+  assert.equal(badListPos.status, 1);
+  assert.match(badListPos.stderr, /子命令 list 不接受位置参数/);
+
+  const badListLimit = spawnSync(
+    process.execPath,
+    [CLI, "red-team", "list", "--limit", "0", "--target", repo],
+    { encoding: "utf8", env: baseEnv },
+  );
+  assert.equal(badListLimit.status, 1);
+  assert.match(badListLimit.stderr, /--limit 必须为正整数/);
+
+  for (const badListFlags of [
+    ["red-team", "list", "--screen", "--target", repo],
+    ["red-team", "list", "--timeout", "30", "--target", repo],
+    ["red-team", "list", "--target", repo, "--lines", "--json"],
+  ]) {
+    const res = spawnSync(process.execPath, [CLI, ...badListFlags], { encoding: "utf8", env: baseEnv });
+    assert.equal(res.status, 1, badListFlags.join(" "));
+    assert.match(res.stderr, /子命令 list 不支持参数/, badListFlags.join(" "));
+  }
+
+  const badStatusActive = spawnSync(
+    process.execPath,
+    [CLI, "red-team", "status", "--active", "--target", repo],
+    { encoding: "utf8", env: baseEnv },
+  );
+  assert.equal(badStatusActive.status, 1);
+  assert.match(badStatusActive.stderr, /子命令 status 不支持参数 --active/);
+
+  // 4b. P1-5 回归：非法 --provider 启动前即拦截，不遗留 starting/pid=null 孤儿目录也不覆写 last-job.json；
+  //     历史遗留超宽限期的无 PID starting 记录由 listRedTeamJobs 纯内存判失效且不写盘。
+  const jobsBeforeInvalidStart = fs.readdirSync(jobsRoot).sort();
+  await assert.rejects(
+    () => startRedTeamJob(repo, { provider: "codxe", prompt: "invalid provider", env: baseEnv }),
+    /不支持的红队 Provider:codxe/,
+  );
+  assert.deepEqual(fs.readdirSync(jobsRoot).sort(), jobsBeforeInvalidStart, "非法 provider 失败绝不可遗留孤儿作业目录");
+  assert.equal(listRedTeamJobs(repo).lastJobId, "rt-list-live", "非法 provider 失败绝不可覆写 last-job.json");
+
+  const orphanNoPidDir = path.join(jobsRoot, "rt-orphan-nopid");
+  fs.mkdirSync(orphanNoPidDir, { recursive: true });
+  const orphanNoPidFile = path.join(orphanNoPidDir, "job.json");
+  const orphanPayload = `${JSON.stringify({
+    schemaVersion: 1,
+    jobId: "rt-orphan-nopid",
+    projectRoot: repo,
+    status: "starting",
+    mode: "diff",
+    host: "claude",
+    provider: "codex",
+    pid: null,
+    startedAt: new Date(Date.now() - 15_000).toISOString(),
+    lastActivityAt: new Date(Date.now() - 15_000).toISOString(),
+  }, null, 2)}\n`;
+  fs.writeFileSync(orphanNoPidFile, orphanPayload, "utf8");
+  const listWithOrphan = listRedTeamJobs(repo);
+  assert.equal(listWithOrphan.activeCount, 1, "超宽限期无 PID 的 starting 记录不得计入 activeCount");
+  const orphanEntry = listWithOrphan.jobs.find((j) => j.jobId === "rt-orphan-nopid");
+  assert.equal(orphanEntry?.status, "failed");
+  assert.equal(orphanEntry?.staleWorker, true);
+  assert.equal(orphanEntry?.done, true);
+  assert.equal(fs.readFileSync(orphanNoPidFile, "utf8"), orphanPayload, "无 PID 孤儿判失效必须纯只读零写盘");
+  fs.rmSync(orphanNoPidDir, { recursive: true, force: true });
+
+  // 4c. P1-4 回归：损坏的 job.json 必须 fail-closed 抛错，绝不静默吞掉并返回 exit 0。
+  const corruptDir = path.join(jobsRoot, "rt-corrupt-json");
+  fs.mkdirSync(corruptDir, { recursive: true });
+  fs.writeFileSync(path.join(corruptDir, "job.json"), "{broken json", "utf8");
+  assert.throws(() => listRedTeamJobs(repo), SyntaxError);
+  const corruptCli = spawnSync(
+    process.execPath,
+    [CLI, "red-team", "list", "--target", repo],
+    { encoding: "utf8", env: baseEnv },
+  );
+  assert.equal(corruptCli.status, 1);
+  fs.rmSync(corruptDir, { recursive: true, force: true });
+
+  // 5. 防落穿护栏：使用离线 Provider 替身，验证未知子命令绝不拉起底层红队进程（recordFile 零写入）
+  const guardEnv = {
+    ...baseEnv,
+    FLOWER_CHANNEL_CODEX_BIN: codexStub,
+    FLOWER_CHANNEL_CLAUDE_BIN: claudeStub,
+    STUB_RECORD_FILE: recordFile,
+  };
+
+  for (const badArgs of [
+    ["red-team", "jobs"],
+    ["red-team", "cancel", "rt-1"],
+    ["red-team", "staus"],
+    ["red-team", "staus", "--json"],
+    ["red-team", "recvoer", "last", "--headless"],
+    ["red-team", "recvoer", "--headless"],
+    ["red-team", "recvoer", "--model", "o3"],
+    ["red-team", "--target", repo, "jobs"],
+    ["red-team", "design"],
+    ["red-team", "diff", "Audit auth"],
+  ]) {
+    const res = spawnSync(process.execPath, [CLI, ...badArgs], {
+      cwd: repo,
+      encoding: "utf8",
+      env: guardEnv,
+    });
+    assert.equal(res.status, 1, `${badArgs.join(" ")} 必须拒绝而非当成 prompt 启动审查`);
+    assert.match(res.stderr, /未知 red-team 子命令/, badArgs.join(" "));
+    if (badArgs.includes("design") || badArgs.includes("diff")) {
+      assert.match(res.stderr, /--mode (design|diff)/, badArgs.join(" "));
+    }
+    assert.equal(fs.existsSync(recordFile), false, `${badArgs.join(" ")} 绝不能真正拉起底层红队进程`);
+  }
+
+  // `ftl red-team help` 同样退出 0 且不拉起底层进程
+  const helpCmd = spawnSync(process.execPath, [CLI, "red-team", "help"], {
+    cwd: repo,
+    encoding: "utf8",
+    env: guardEnv,
+  });
+  assert.equal(helpCmd.status, 0, helpCmd.stderr);
+  assert.match(helpCmd.stdout, /ftl red-team list/);
+  assert.equal(fs.existsSync(recordFile), false);
+
+  // 5b. P1-3 回归：显式携带同步选项的单词提示词、普通英文多词提示词与 `--` 分隔均正常放行
+  const auditWithFlag = spawnSync(
+    process.execPath,
+    [CLI, "red-team", "Audit", "--mode", "diff", "--target", repo, "--host", "claude", "--headless", "--json"],
+    { cwd: repo, encoding: "utf8", env: guardEnv },
+  );
+  assert.equal(auditWithFlag.status, 0, auditWithFlag.stderr);
+  assert.equal(JSON.parse(auditWithFlag.stdout).verdict, "PASS");
+
+  const multiWordPrompt = spawnSync(
+    process.execPath,
+    [CLI, "red-team", "Check", "authentication", "changes"],
+    { cwd: repo, encoding: "utf8", env: guardEnv },
+  );
+  assert.equal(multiWordPrompt.status, 0, multiWordPrompt.stderr);
+  assert.match(multiWordPrompt.stdout, /VERDICT: PASS/);
+
+  // 显式使用 `--` 分隔单词提示词仍可正常同步直跑（保持向后兼容与逃生通道）
+  const escapedRun = spawnSync(
+    process.execPath,
+    [CLI, "red-team", "--target", repo, "--host", "claude", "--headless", "--json", "--", "list"],
+    { cwd: repo, encoding: "utf8", env: guardEnv },
+  );
+  assert.equal(escapedRun.status, 0, escapedRun.stderr);
+  assert.equal(JSON.parse(escapedRun.stdout).verdict, "PASS");
+  assert.equal(fs.existsSync(recordFile), true);
+});
+
 
 
 

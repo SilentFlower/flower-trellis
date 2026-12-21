@@ -1,11 +1,12 @@
 /**
- * `ftl red-team` 一等公民物理只读红队审查命令入口（支持异步可观测通信 `start/status/wait/send/recover/stop` 与同步直跑）。
+ * `ftl red-team` 一等公民物理只读红队审查命令入口（支持异步可观测通信 `start/list/status/wait/send/recover/stop` 与同步直跑）。
  */
 import fs from "node:fs";
 import { hasHelpFlag } from "../lib/cli-args.js";
 import { runRedTeam } from "../core/channel/red-team.js";
 import {
   getRedTeamJobStatus,
+  listRedTeamJobs,
   recoverRedTeamJob,
   sendRedTeamJobMessage,
   startRedTeamJob,
@@ -14,19 +15,135 @@ import {
 } from "../core/channel/red-team-jobs.js";
 import { summarizeToolAction } from "../core/channel/tool-summary.js";
 
-const ASYNC_SUBCOMMANDS = new Set(["start", "status", "wait", "send", "recover", "stop"]);
+const ASYNC_SUBCOMMANDS = new Set(["start", "list", "ls", "status", "wait", "send", "recover", "stop"]);
 const JOB_REF_RE = /^(?:last|rt-[a-z0-9_-]+)$/;
+const SUBCOMMAND_LIKE_TOKEN_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/;
+// 仅包含真正专属同步审查、绝不与 `recover`/`send`/`wait`/`status` 共享的选项；
+// 排除 `--headless`/`--model`/`--effort`/`--hard-timeout`，防止 `recvoer --headless` 等拼错被误放行。
+const SYNC_ONLY_FLAGS = new Set([
+  "--mode", "--host", "--provider", "--resume",
+  "--role", "--context", "--file", "--jsonl", "--stall-timeout",
+  "--allow-revise", "--hc", "--tui", "--open", "--interactive", "-i",
+]);
+// 仅保留小写且在自然语言提示词中极少作为句首出现的明确作业控制动词/模式名，避免误杀多词英文提示词。
+const UNAMBIGUOUS_SUBCOMMAND_VERBS = new Set([
+  "jobs", "ps", "logs", "log", "attach", "kill", "cancel", "abort",
+  "rm", "remove", "delete", "prune", "inspect", "describe", "diff", "design",
+]);
+
+function hasHelpBeforeDoubleDash(argv) {
+  const sep = argv.indexOf("--");
+  return hasHelpFlag(sep === -1 ? argv : argv.slice(0, sep));
+}
+
+function hasExplicitSyncFlag(rest) {
+  for (const arg of rest) {
+    if (arg === "--") break;
+    if (SYNC_ONLY_FLAGS.has(arg)) return true;
+  }
+  return false;
+}
+
+/**
+ * 在参数开头跳过前置共享选项（`--target <dir>` / `--json`），提取首位子命令候选与剩余参数。
+ * 若遇到 `--` 或其他同步审查选项（如 `--mode` / `--headless`），视为显式同步直跑模式，不提取子命令候选。
+ *
+ * @param {string[]} argv 原始参数列表
+ * @returns {{token:string|null,prefixFlags:string[],rest:string[]}} 前置选项与首位非选项候选
+ */
+export function extractLeadingRedTeamCandidate(argv = []) {
+  const prefixFlags = [];
+  let i = 0;
+  while (i < argv.length) {
+    const arg = argv[i];
+    if (arg === "--") {
+      return { token: null, prefixFlags, rest: argv.slice(i) };
+    }
+    if (arg === "--json") {
+      prefixFlags.push(arg);
+      i += 1;
+      continue;
+    }
+    if (arg === "--target") {
+      const val = argv[i + 1];
+      if (val === undefined || val.startsWith("-")) {
+        return { token: null, prefixFlags: [], rest: argv };
+      }
+      prefixFlags.push(arg, val);
+      i += 2;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      return { token: null, prefixFlags: [], rest: argv };
+    }
+    return {
+      token: arg,
+      prefixFlags,
+      rest: argv.slice(i + 1),
+    };
+  }
+  return { token: null, prefixFlags, rest: [] };
+}
+
+/**
+ * 判定首位位置参数是否疑似误敲的未知子命令，避免静默落入同步直跑被当成审查提示词。
+ *
+ * @param {string|null|undefined} token 候选首位位置参数
+ * @param {string[]} [rest] 该参数之后的参数列表
+ * @param {{isTargetRef?:(arg:string)=>boolean}} [options] 额外引用识别器（如 loop 任务 ID 判定）
+ * @returns {boolean} 是否应按未知子命令拦截
+ */
+export function isSuspectedUnknownSubcommand(token, rest = [], options = {}) {
+  if (!token || token.startsWith("-") || !SUBCOMMAND_LIKE_TOKEN_RE.test(token)) {
+    return false;
+  }
+  const next = rest[0];
+  // 紧跟明确的作业引用（last / rt-*）或 loop 任务 ID 时优先按误拼子命令拦截，绝不被后续选项绕过。
+  if (next && (JOB_REF_RE.test(next) || (typeof options.isTargetRef === "function" && options.isTargetRef(next)))) {
+    return true;
+  }
+  // 已显式传递同步专属审查选项（如 `ftl red-team Audit --mode diff`）时放行，避免误拒既有脚本。
+  if (hasExplicitSyncFlag(rest)) {
+    return false;
+  }
+  if (UNAMBIGUOUS_SUBCOMMAND_VERBS.has(token)) {
+    return true;
+  }
+  if (rest.length === 0) return true;
+  return next.startsWith("-");
+}
+
+/**
+ * 构造未知红队子命令的清晰错误对象，引导用户使用正确子命令或 `--` 分隔自定义提示词。
+ *
+ * @param {string} token 被拦截的未知子命令词
+ * @param {{commandPrefix?:string,includeTaskIdHint?:boolean}} [options] 错误文案上下文
+ * @returns {Error} 带恢复引导的错误对象
+ */
+export function buildUnknownRedTeamSubcommandError(token, options = {}) {
+  const prefix = options.commandPrefix || "red-team";
+  const subject = options.includeTaskIdHint ? `未知 ${prefix} 子命令或任务 ID` : `未知 ${prefix} 子命令`;
+  const lower = String(token || "").toLowerCase();
+  const modeHint = (lower === "diff" || lower === "design")
+    ? `；如需指定审查模式请用 --mode ${lower}`
+    : "";
+  return new Error(
+    `${subject}:${token}（可用子命令: start / list(ls) / status / wait / send / recover / stop / help${modeHint}；如需同步直跑自定义提示词请传 --mode 或使用 -- 分隔）`,
+  );
+}
 
 function printRedTeamHelp(output = console) {
   output.log(`flower-trellis red-team — 物理只读跨端技术红队审查（支持异步观测、双向通信与自愈）
 
 异步观测与通信（主 Agent 推荐，告别黑箱干等）:
-  ftl red-team start [--mode <design|diff>] [--target <dir>] [选项] [<prompt>]
+  ftl red-team start [--mode <design|diff>] [--target <dir>] [选项] [--] [<prompt>]
+  ftl red-team list [--active] [--all] [--limit <n>] [--target <dir>] [--json]   # 别名 ls
   ftl red-team status [<jobId|last>] [--target <dir>] [--screen] [--lines <n>] [--json]
   ftl red-team wait [<jobId|last>] [--target <dir>] [--timeout <sec>] [--attention-idle <sec>] [--attention-tools <n>] [--json]
   ftl red-team send [<jobId|last>] "<消息>" [--target <dir>] [--hard-timeout <sec>] [--json]
   ftl red-team recover [<jobId|last>] [--headless | --homogenous] [--model <m>] [--effort <level>] [--target <dir>] [--json]
   ftl red-team stop [<jobId|last>] [--target <dir>] [--json]
+  ftl red-team help
 
 同步直跑（兼容既有脚本与单次调用）:
   ftl red-team [--mode <design|diff>] [--target <dir>]
@@ -35,7 +152,7 @@ function printRedTeamHelp(output = console) {
               [--file <path>...] [--jsonl <path>...]
               [--stall-timeout <sec>] [--hard-timeout <sec>]
               [--hc [--open] | --headless | --interactive]
-              [--allow-revise] [--json] [<prompt>]
+              [--allow-revise] [--json] [--] [<prompt>]
 
 说明:
   • 已信任目录默认在 hc 后台零弹窗运行原版只读 TUI，随时可用 \`ftl channel attach --last --observe\` 实时围观；
@@ -81,8 +198,16 @@ function parseRedTeamArgs(argv) {
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === "--") {
+      opts.positionals.push(...argv.slice(i + 1));
+      break;
+    }
     if (arg === "--mode") opts.mode = argv[++i];
-    else if (arg === "--target") opts.target = argv[++i];
+    else if (arg === "--target") {
+      const val = argv[++i];
+      if (!val || val.startsWith("-")) throw new Error("参数 --target 缺少必填值");
+      opts.target = val;
+    }
     else if (arg === "--host") opts.host = argv[++i];
     else if (arg === "--provider") opts.provider = argv[++i];
     else if (arg === "--model") opts.model = argv[++i];
@@ -119,6 +244,9 @@ function parseAsyncControlArgs(sub, argv) {
     json: false,
     screen: false,
     lines: 25,
+    activeOnly: false,
+    all: false,
+    limit: undefined,
     timeoutSec: undefined,
     attentionIdleSec: undefined,
     attentionToolThreshold: undefined,
@@ -128,11 +256,30 @@ function parseAsyncControlArgs(sub, argv) {
     effort: null,
     positionals: [],
   };
+  const isListSub = sub === "list" || sub === "ls";
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === "--target") opts.target = argv[++i];
-    else if (arg === "--json") opts.json = true;
-    else if (arg === "--screen") opts.screen = true;
+    if (arg === "--target") {
+      const val = argv[++i];
+      if (!val || val.startsWith("-")) throw new Error("参数 --target 缺少必填值");
+      opts.target = val;
+    } else if (arg === "--json") opts.json = true;
+    else if (arg === "--active") {
+      if (!isListSub) throw new Error(`子命令 ${sub} 不支持参数 --active`);
+      opts.activeOnly = true;
+    } else if (arg === "--all" || arg === "-a") {
+      if (!isListSub) throw new Error(`子命令 ${sub} 不支持参数 ${arg}`);
+      opts.all = true;
+    } else if (arg === "--limit") {
+      if (!isListSub) throw new Error(`子命令 ${sub} 不支持参数 --limit`);
+      const raw = argv[++i];
+      const n = Number.parseInt(String(raw ?? ""), 10);
+      if (!raw || !/^\d+$/.test(raw) || n <= 0) throw new Error(`参数 --limit 必须为正整数:${raw ?? ""}`);
+      opts.limit = n;
+    } else if (isListSub && arg.startsWith("-")) {
+      // list/ls 与 loop red-team list 对齐：严格拒绝其他子命令专属参数，防止静默忽略或误吞 --json。
+      throw new Error(`子命令 ${sub} 不支持参数 ${arg}`);
+    } else if (arg === "--screen") opts.screen = true;
     else if (arg === "--lines") opts.lines = Number(argv[++i]);
     else if (arg === "--timeout") opts.timeoutSec = Number(argv[++i]);
     else if (arg === "--attention-idle") opts.attentionIdleSec = Number(argv[++i]);
@@ -239,8 +386,54 @@ export function printJobSnapshot(snap, options = {}) {
   }
 }
 
+/**
+ * 格式化输出异步红队作业列表（供 `ftl red-team list` 与 `ftl loop red-team list` 复用）。
+ *
+ * @param {object} listResult `listRedTeamJobs()` 返回对象
+ * @param {{prefix?:string,activeOnly?:boolean,hasExplicitLimit?:boolean}} [options] 显示选项
+ * @returns {void}
+ */
+export function printJobList(listResult, options = {}) {
+  const prefix = options.prefix || "[red-team]";
+  if (listResult.total === 0) {
+    console.log(`${prefix} 当前项目暂无异步红队作业记录。`);
+    return;
+  }
+  if (listResult.jobs.length === 0) {
+    const hint = options.activeOnly
+      ? `（历史记录共 ${listResult.total} 条，去掉 --active 查看全部）`
+      : "";
+    console.log(`${prefix} 当前无匹配的红队作业${hint}。`);
+    return;
+  }
+  const truncatedNote = listResult.truncated
+    ? (options.hasExplicitLimit
+      ? `，仅显示前 ${listResult.showing} 条，去掉 --limit 并使用 --all 查看全部`
+      : `，仅显示前 ${listResult.showing} 条，追加 --all 查看全部`)
+    : "";
+  console.log(
+    `${prefix} 作业列表（共 ${listResult.total} 条，活跃 ${listResult.activeCount} 条${truncatedNote}）：`,
+  );
+  for (const item of listResult.jobs) {
+    const mark = item.isLast ? "*" : " ";
+    let stateLabel = !item.done && item.attention
+      ? "ATTENTION_NEEDED"
+      : item.status.toUpperCase();
+    if (item.verdict) stateLabel = `${stateLabel}/${item.verdict}`;
+    const modelTag = formatModelEffortTag(item.model, item.effort);
+    const fallbackTag = item.fallbackUsed ? " [同构降级]" : "";
+    const timeTag = item.startedAt ? `  ${item.startedAt.replace(/\.\d{3}Z$/, "Z")}` : "";
+    console.log(
+      `  ${mark} ${item.jobId}  [${stateLabel}]  mode=${item.mode}  provider=${item.provider || "-"}${modelTag}${fallbackTag}  transport=${item.transport || "-"}  elapsed=${item.elapsedSec}s  tools=${item.toolCount}${timeTag}`,
+    );
+    if (item.attachCommand) {
+      console.log(`      · 实时围观: ${item.attachCommand}`);
+    }
+  }
+}
+
 async function handleAsyncSubcommand(sub, rest) {
-  if (hasHelpFlag(rest)) {
+  if (hasHelpBeforeDoubleDash(rest)) {
     printRedTeamHelp();
     return;
   }
@@ -279,6 +472,23 @@ async function handleAsyncSubcommand(sub, rest) {
   }
 
   const ctrl = parseAsyncControlArgs(sub, rest);
+
+  if (sub === "list" || sub === "ls") {
+    if (ctrl.positionals.length > 0) {
+      throw new Error(`子命令 ${sub} 不接受位置参数:${ctrl.positionals.join(" ")}`);
+    }
+    const listed = listRedTeamJobs(ctrl.target, {
+      activeOnly: ctrl.activeOnly,
+      all: ctrl.all,
+      limit: ctrl.limit,
+    });
+    if (ctrl.json) {
+      console.log(JSON.stringify(listed, null, 2));
+      return;
+    }
+    printJobList(listed, { activeOnly: ctrl.activeOnly, hasExplicitLimit: ctrl.limit !== undefined });
+    return;
+  }
 
   if (sub === "status") {
     const jobRef = ctrl.positionals[0] || "last";
@@ -390,10 +600,14 @@ async function handleAsyncSubcommand(sub, rest) {
  * @returns {Promise<void>}
  */
 export async function redTeam(argv = []) {
-  const first = argv[0];
-  if (first && ASYNC_SUBCOMMANDS.has(first)) {
+  const candidate = extractLeadingRedTeamCandidate(argv);
+  if (candidate.token === "help") {
+    printRedTeamHelp();
+    return;
+  }
+  if (candidate.token && ASYNC_SUBCOMMANDS.has(candidate.token)) {
     try {
-      await handleAsyncSubcommand(first, argv.slice(1));
+      await handleAsyncSubcommand(candidate.token, [...candidate.prefixFlags, ...candidate.rest]);
     } catch (error) {
       console.error(`错误:${error.message}`);
       process.exitCode = 1;
@@ -401,8 +615,16 @@ export async function redTeam(argv = []) {
     return;
   }
 
-  if (hasHelpFlag(argv)) {
+  if (hasHelpBeforeDoubleDash(argv)) {
     printRedTeamHelp();
+    return;
+  }
+
+  // 防落穿护栏：拦截未注册的子命令词或拼写错误，避免静默落入同步直跑被当成审查提示词启动多余作业。
+  if (candidate.token && isSuspectedUnknownSubcommand(candidate.token, candidate.rest)) {
+    const err = buildUnknownRedTeamSubcommandError(candidate.token);
+    console.error(`错误:${err.message}`);
+    process.exitCode = 1;
     return;
   }
 

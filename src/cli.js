@@ -73,7 +73,7 @@ function printHelp() {
   ftl task <new|list|current|switch|clear|complete|archive> 极简任务目录与自动归档管理
   ftl spec <find|lint> [args]                            Spec 活规范发现（SOP 路由）与确定性体检
   ftl channel <setup|doctor|run|ls|attach|read|send|open> herdr-core (hc) 持久终端与协作通道
-  ftl red-team [--mode design|diff]                      物理只读跨端技术红队审查
+  ftl red-team <start|list|status|wait|send|recover|stop> 物理只读跨端技术红队审查
   ftl loop <start|next|status|red-team|commit|fail|stop> 极简显式 DAG 任务循环与本地提交
   ftl mem <search|sessions|show|recent|note>             跨会话记忆检索与决策记录
   ftl plugin [add|update|remove|list|verify|...]         可选内置与外部 Plugin 管理
