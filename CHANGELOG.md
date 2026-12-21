@@ -4,6 +4,18 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.13](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.12...v1.0.0-next.13) (2026-12-21)
+
+
+### ✨ 新功能 Features
+
+* **red-team,loop:** 新增 list/ls/help 只读作业查询并拦截未知子命令落穿误起审查 ([2c728ec](https://github.com/SilentFlower/flower-trellis/commit/2c728ecb91c80bf49b90454cb717912c167ba8de))
+
+
+### 🧰 维护 Maintenance
+
+* **trellis:** 同步本仓框架版本至 1.0.0-next.12 ([e0874c2](https://github.com/SilentFlower/flower-trellis/commit/e0874c294a0e863e0f4778462550585269edabb3))
+
 ## [1.0.0-next.12](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.11...v1.0.0-next.12) (2026-12-21)
 
 

@@ -1,6 +1,6 @@
 {
   "name": "flower-trellis",
-  "version": "1.0.0-next.12",
+  "version": "1.0.0-next.13",
   "description": "100% MIT 净室 AI 工程协作框架（零上游、零原生编译、核心零 Python）",
   "type": "module",
   "bin": {
@@ -66,9 +66,9 @@
     "commit-and-tag-version": "^12.7.3"
   },
   "flowerReleaseNotes": {
-    "version": "1.0.0-next.12",
+    "version": "1.0.0-next.13",
     "source": "CHANGELOG.md",
-    "body": "### ✨ 新功能 Features\n\n* **task,loop,update,templates:** 收口任务归档入库、空 PRD 防护、升级后置治理与 ftl-spec 顺手清理 ([a0402ac](https://github.com/SilentFlower/flower-trellis/commit/a0402ac7aee53ab55e32ae151934d4b8fb8a9f72))\n\n\n### 🧰 维护 Maintenance\n\n* **trellis:** 同步本仓框架版本至 1.0.0-next.11 ([6d0fa36](https://github.com/SilentFlower/flower-trellis/commit/6d0fa36160a9f4c78205c4d93d1ef16136f75436))",
+    "body": "### ✨ 新功能 Features\n\n* **red-team,loop:** 新增 list/ls/help 只读作业查询并拦截未知子命令落穿误起审查 ([2c728ec](https://github.com/SilentFlower/flower-trellis/commit/2c728ecb91c80bf49b90454cb717912c167ba8de))\n\n\n### 🧰 维护 Maintenance\n\n* **trellis:** 同步本仓框架版本至 1.0.0-next.12 ([e0874c2](https://github.com/SilentFlower/flower-trellis/commit/e0874c294a0e863e0f4778462550585269edabb3))",
     "truncated": false
   },
   "optionalDependencies": {
