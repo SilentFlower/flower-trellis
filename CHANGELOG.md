@@ -4,6 +4,18 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.12](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.11...v1.0.0-next.12) (2026-12-21)
+
+
+### ✨ 新功能 Features
+
+* **task,loop,update,templates:** 收口任务归档入库、空 PRD 防护、升级后置治理与 ftl-spec 顺手清理 ([a0402ac](https://github.com/SilentFlower/flower-trellis/commit/a0402ac7aee53ab55e32ae151934d4b8fb8a9f72))
+
+
+### 🧰 维护 Maintenance
+
+* **trellis:** 同步本仓框架版本至 1.0.0-next.11 ([6d0fa36](https://github.com/SilentFlower/flower-trellis/commit/6d0fa36160a9f4c78205c4d93d1ef16136f75436))
+
 ## [1.0.0-next.11](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.10...v1.0.0-next.11) (2026-12-20)
 
 
