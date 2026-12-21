@@ -1,6 +1,7 @@
 import { timeOperation } from "../lib/operation-timing.js";
 import { observeTelemetryOperation, beginTelemetryOperation, completeTelemetryOperation } from "../lib/telemetry-operation.js";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import {
   buildSelfCheck,
   projectUpdateCommand,
@@ -9,6 +10,7 @@ import {
 } from "../lib/self-check.js";
 import { installFlowerVersion } from "../lib/update-check.js";
 import { hasHelpFlag } from "../lib/cli-args.js";
+import { collectPostUpdateHealth } from "./update.js";
 
 /** 打印 self-update 命令帮助。 */
 function printSelfUpdateHelp() {
@@ -33,12 +35,13 @@ function hasFlag(args, name) {
 }
 
 /** 执行命令并在失败时给出统一错误。 */
-function runCommand(command, args, cwd, failureMessage, env = process.env) {
+function runCommand(command, args, cwd, failureMessage, env = process.env, options = {}) {
+  const useShell = options.shell !== undefined ? options.shell : process.platform === "win32";
   const res = spawnSync(command, args, {
     cwd,
     env,
     stdio: "inherit",
-    shell: process.platform === "win32",
+    shell: useShell,
   });
   if (res.status !== 0) {
     const reason = res.error ? res.error.message : `退出码 ${res.status ?? 1}`;
@@ -120,11 +123,49 @@ function printFlowerUpdateResult(fields) {
   console.log("</flower-update-result>");
 }
 
+function quoteCliArg(value) {
+  const text = String(value || "");
+  if (/^[A-Za-z0-9_./:=@+-]+$/.test(text)) return text;
+  return JSON.stringify(text);
+}
+
 /**
- * flower-trellis self-update:执行受控自更新与项目重叠加。
+ * 按升级后 Spec 健康状态与待归档已完成任务两个独立信号，动态组合 AI 后续动作指引；
+ * 传入 `target` 时将 `--target` 显式绑定到归档与治理命令，防止跨目录升级误操作当前目录。
  *
- * 默认项目 update 阶段追加 `--force`,等价 Trellis 交互里的 Apply Overwrite to all。
- * 用户可通过 `--` 透传 `--skip-all` / `--create-new` 等上游冲突策略覆盖默认。
+ * @param {{spec:{errors:number,warnings:number,topFiles?:string[]}|null,unarchivedCompletedTasks:{count:number,ids:string[]}|null}} health 升级后只读健康摘要
+ * @param {string|null} [target] 目标项目根目录
+ * @returns {string} 给宿主 AI 的结构化后续指令
+ */
+export function buildSelfUpdateAiInstruction(health, target = null) {
+  const hasSpecIssues = Boolean(health?.spec && (health.spec.errors > 0 || health.spec.warnings > 0));
+  const hasUnarchived = Boolean(health?.unarchivedCompletedTasks && health.unarchivedCompletedTasks.count > 0);
+  const targetFlag = target ? ` --target ${quoteCliArg(target)}` : "";
+  const scopeNote = target ? `（均限定在目标项目 ${target}）` : "";
+  const actions = [];
+  if (hasSpecIssues) {
+    actions.push(
+      `先加载 \`ftl-spec\` 在目标项目执行 \`prune\` 清理 .trellis/spec/（发现 ${health.spec.errors} 处错误、${health.spec.warnings} 处警告，可先运行 \`ftl spec lint${targetFlag}\`；纯机械病灶直接清理，涉及无替代删减列对照表确认）`,
+    );
+  }
+  if (hasUnarchived) {
+    const sample = health.unarchivedCompletedTasks.ids.slice(0, 3).join(", ");
+    const suffix = health.unarchivedCompletedTasks.count > 3 ? ", ..." : "";
+    actions.push(
+      `执行 \`ftl task archive --completed${targetFlag}\` 归档 ${health.unarchivedCompletedTasks.count} 个已完成未归档任务（${sample}${suffix}）`,
+    );
+  }
+  if (actions.length > 0) {
+    return `升级同步已完成，请同轮完成升级后置治理${scopeNote}：${actions.join("；并")}；完成后再加载并遵循 \`ftl-push\`（兼容 \`trellis-push\`），将目标项目本次受管升级与同轮清理/归档结果分组展示在同一份精确提交计划中等待一次确认。`;
+  }
+  return `必须先加载并遵循 \`ftl-push\`（兼容 \`trellis-push\`）${scopeNote},不得用自行 Git 检查或手写计划替代;以本次升级变动为默认候选,展示文件列表和 commit message 后等待确认。`;
+}
+
+/**
+ * flower-trellis self-update:执行受控自更新与 1.0 项目同步。
+ *
+ * 默认项目 update 阶段追加 `--force`（非交互应用；1.0 同步引擎对任何用户魔改受管文件
+ * 均强制先归档至 `.trellis/.legacy-preserved/`，绝不静默丢弃），亦可通过 `--` 透传参数给 `ftl update`。
  *
  * @param {object} ctx 见 cli-args.js 的 parseCliArgs()
  * @returns {Promise<void>}
@@ -183,8 +224,11 @@ async function executeSelfUpdate(ctx) {
     console.log(`  · 目标:${ctx.target}`);
     console.log(`  · 当前 flower:${check.current?.flowerVersion || "unknown"}`);
     console.log(`  · 项目 flower:${check.project?.flowerVersion || "unknown"}`);
-    console.log(`  · 捆绑 Trellis:${check.current?.bundledTrellisVersion || "unknown"}`);
-    console.log(`  · 项目 Trellis:${check.project?.trellisVersion || "unknown"}`);
+    // 仅在 0.6 遗留项目 Trellis 版本与 Flower 版本不一致时补充展示，避免 1.0 重复输出冗余行。
+    if (check.project?.trellisVersion && check.project.trellisVersion !== check.project?.flowerVersion) {
+      console.log(`  · 捆绑 Trellis:${check.current?.bundledTrellisVersion || "unknown"}`);
+      console.log(`  · 项目 Trellis:${check.project.trellisVersion}`);
+    }
     console.log(
       `  · 安全检查:${effectiveSafety.safe ? "通过" : `需确认(${effectiveSafety.reasons.join(", ") || "无可用结果"})`}`,
     );
@@ -232,16 +276,22 @@ async function executeSelfUpdate(ctx) {
   }
 
   console.log("  · 正在更新目标项目");
+  // 若刚完成全局升级，调用 PATH 上的新版 `flower-trellis`；未触发全局升级（如 --project-only）时直接复用当前 CLI 入口，避免 npx/CI 无全局安装时 ENOENT。
+  const localCliEntry = fileURLToPath(new URL("../../bin/flower-trellis.js", import.meta.url));
+  const updateCmd = shouldInstallFlower ? "flower-trellis" : process.execPath;
+  const updateArgs = shouldInstallFlower ? projectArgs : [localCliEntry, ...projectArgs];
   timeOperation("self-update", "项目更新（含子阶段及交互等待）", () => runCommand(
-    "flower-trellis",
-    projectArgs,
+    updateCmd,
+    updateArgs,
     ctx.target,
     "目标项目重叠加失败,请手动运行:" + projectUpdateCommand(ctx.target, forwarded),
     { ...process.env, FLOWER_TELEMETRY_PARENT_OPERATION: ctx.telemetryOperation?.id || "self_update" },
+    { shell: shouldInstallFlower ? process.platform === "win32" : false },
   ));
 
   completeTelemetryOperation(ctx, "self_update");
   const dirty = gitDirtySummary(ctx.target);
+  const postHealth = collectPostUpdateHealth(ctx.target);
   console.log(`\n🌸 flower-trellis self-update 完成 → ${ctx.target}`);
   console.log("  · 提示: 如曾通过 0.6.x 全局安装过旧上游包，可按需手动清理: npm uninstall -g @mindfoldhq/trellis");
   printFlowerUpdateResult({
@@ -252,9 +302,16 @@ async function executeSelfUpdate(ctx) {
     changed_files_detected: dirty.changedFilesDetected,
     changed_files_sample: dirty.files,
     git_check_reason: dirty.reason,
+    spec_health: postHealth.spec
+      ? {
+        errors: postHealth.spec.errors,
+        warnings: postHealth.spec.warnings,
+        top_files: postHealth.spec.topFiles,
+      }
+      : null,
+    unarchived_completed_tasks: postHealth.unarchivedCompletedTasks,
     post_action: "run_trellis_push_confirmation",
     release_notes: check.releaseNotes || null,
-    ai_instruction:
-      "必须先加载并遵循 `ftl-push`（兼容 `trellis-push`）,不得用自行 Git 检查或手写计划替代;以本次升级变动为默认候选,展示文件列表和 commit message 后等待确认。",
+    ai_instruction: buildSelfUpdateAiInstruction(postHealth, ctx.target),
   });
 }

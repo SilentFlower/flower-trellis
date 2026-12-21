@@ -30,7 +30,7 @@ function printLoopHelp(output = console) {
 
 用法:
   ftl loop start <t1> [t2...] [--depends-on <child:parent>...] [--max-fix-rounds <n>]
-                             [--require-red-team] [--allow-open-questions] [--target <dir>] [--json]
+                             [--require-red-team] [--allow-open-questions] [--allow-empty-prd] [--target <dir>] [--json]
   ftl loop next [--target <dir>] [--json]
   ftl loop status [--target <dir>] [--json]
   ftl loop red-team start [id] [--task <id>] [--mode <design|diff>] [--hc|--tui [--open]|--headless]
@@ -247,6 +247,7 @@ function parseLoopArgs(argv) {
     maxFixRounds: undefined,
     requireRedTeam: false,
     allowOpenQuestions: false,
+    allowEmptyPrd: false,
     mode: "diff",
     transport: null,
     open: false,
@@ -287,6 +288,7 @@ function parseLoopArgs(argv) {
       opts.maxFixRounds = Number.parseInt(raw, 10);
     } else if (arg === "--require-red-team") opts.requireRedTeam = true;
     else if (arg === "--allow-open-questions") opts.allowOpenQuestions = true;
+    else if (arg === "--allow-empty-prd") opts.allowEmptyPrd = true;
     else if (arg === "--mode") {
       opts.mode = requireOptionValue(argv, i, arg);
       i += 1;
@@ -572,6 +574,7 @@ export async function loop(argv = []) {
         maxFixRounds: opts.maxFixRounds,
         requireRedTeam: opts.requireRedTeam,
         allowOpenQuestions: opts.allowOpenQuestions,
+        allowEmptyPrd: opts.allowEmptyPrd,
       });
       if (opts.json) {
         console.log(JSON.stringify(res, null, 2));
@@ -580,6 +583,9 @@ export async function loop(argv = []) {
         for (const item of res.blockedTasks || []) {
           console.error(`  - ${item.id}:`);
           for (const q of item.questions) console.error(`      • ${q}`);
+        }
+        if ((res.emptyPrdTasks || []).length > 0) {
+          console.error(`  - 空骨架/缺失 prd.md: ${res.emptyPrdTasks.join(", ")}`);
         }
       } else {
         const s = res.state;
@@ -609,6 +615,26 @@ export async function loop(argv = []) {
         const s = res.summary;
         console.log(`✓ 循环已收敛（status=${res.status}，完成 ${s.completed}/${s.total}，失败 ${s.failed}，阻塞 ${s.blocked}）`);
         for (const c of s.commits) console.log(`  - ${c.id}: ${c.commitSha.slice(0, 8)}`);
+        const ar = res.archiveResult;
+        if (ar) {
+          const committedCount = Array.isArray(ar.committedTaskIds)
+            ? ar.committedTaskIds.length
+            : (ar.committed ? (ar.archived?.length || 0) : 0);
+          const diskOnlyCount = Math.max(0, (ar.archived?.length || 0) - committedCount);
+          if (ar.committed && committedCount > 0) {
+            console.log(`  · 自动归档并本地提交 ${committedCount} 项已完成任务: ${ar.commitSha.slice(0, 8)}`);
+          }
+          if (diskOnlyCount > 0) {
+            const reasonNote = ar.reason ? `（${ar.reason}）` : "";
+            console.log(`  · 已在磁盘归档 ${diskOnlyCount} 项已完成任务，跳过自动提交${reasonNote}`);
+          }
+          if (ar.rolledBack?.length > 0) {
+            console.error(`  ⚠ 归档自动提交失败并已回滚 ${ar.rolledBack.length} 项（${ar.reason || "commit_failed"}）: ${ar.error || "可手动运行 ftl task archive --completed"}`);
+          }
+          for (const item of ar.skipped || []) {
+            console.log(`  · 跳过归档 ${item.id}: ${item.reason}`);
+          }
+        }
       }
       return;
     }

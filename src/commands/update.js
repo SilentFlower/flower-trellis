@@ -1,3 +1,4 @@
+import path from "node:path";
 import { LEGACY_SKILL_GARDEN_PLUGIN_ID } from "../constants.js";
 import { lintProjectSpecs } from "../core/runtime/spec-lint.js";
 import { countCompletedUnarchivedTasks } from "../core/runtime/task.js";
@@ -42,6 +43,58 @@ function hasExternalPlugins(target) {
   } catch {
     return false;
   }
+}
+
+/**
+ * 采集升级完成后的纯只读项目健康感知摘要（活规范体检、待归档已完成任务与本次魔改归档计数）。
+ *
+ * 为什么在单次升级后同时返回结构化对象而非只打印终端文案：
+ * `ftl update --json` 与 `ftl self-update` 的 `<flower-update-result>` 需将真实健康信号直接透传给
+ * `ftl-update` Skill，以便在同轮自动衔接 `ftl-spec prune` 与 `ftl task archive --completed`。
+ *
+ * @param {string} target 目标项目根目录
+ * @param {object|null} [report] 可选升级引擎报告（用于统计本次魔改归档数量）
+ * @returns {{spec:{scannedFiles:number,errors:number,warnings:number,topFiles:string[]}|null,unarchivedCompletedTasks:{count:number,ids:string[]}|null,legacyPreservedCount:number}} 只读健康摘要
+ */
+export function collectPostUpdateHealth(target, report = null) {
+  let spec = null;
+  try {
+    const specHealth = lintProjectSpecs(target);
+    const topFiles = [...(specHealth.files || [])]
+      .filter((item) => item.errors > 0 || item.warnings > 0)
+      .sort((a, b) => (b.errors - a.errors) || (b.warnings - a.warnings) || a.file.localeCompare(b.file))
+      .slice(0, 3)
+      .map((item) => item.file.replace(/^\.trellis\/spec\//, ""));
+    spec = {
+      scannedFiles: specHealth.scannedFiles,
+      errors: specHealth.errors,
+      warnings: specHealth.warnings,
+      topFiles,
+    };
+  } catch {
+    spec = null;
+  }
+
+  let unarchivedCompletedTasks = null;
+  try {
+    const unarchived = countCompletedUnarchivedTasks(target);
+    unarchivedCompletedTasks = {
+      count: unarchived.count,
+      ids: unarchived.ids,
+    };
+  } catch {
+    unarchivedCompletedTasks = null;
+  }
+
+  const legacyPreservedCount = Array.isArray(report?.preservedOrArchived?.archived)
+    ? report.preservedOrArchived.archived.length
+    : 0;
+
+  return {
+    spec,
+    unarchivedCompletedTasks,
+    legacyPreservedCount,
+  };
 }
 
 /**
@@ -182,23 +235,18 @@ export async function update(ctx) {
 
       completeTelemetryOperation(ctx, "update");
       await reportTelemetry(target, "update_completed", { force: true });
+      // 升级完成后采集只读健康感知并挂入结构化报告（--json 与文本模式保持同一数据源）。
+      const postUpdateHealth = collectPostUpdateHealth(target, report);
+      report.postUpdateHealth = postUpdateHealth;
       if (!isJson) {
-        // 升级完成后顺带输出一次只读健康感知（零写盘，无问题时完全静默），让老仓第一时间看到 Spec 腐烂与堆积任务。
-        try {
-          const specHealth = lintProjectSpecs(target);
-          if (specHealth.errors > 0 || specHealth.warnings > 0) {
-            console.log(`· Spec 体检提示: 发现 ${specHealth.errors} 处错误、${specHealth.warnings} 处警告，建议运行 \`ftl spec lint\` 并按 \`ftl-spec\` 瘦身清理`);
-          }
-        } catch {
-          // 忽略只读体检异常，不干扰升级结果。
+        const isCrossDir = path.resolve(target) !== path.resolve(process.cwd());
+        const quotedTarget = /^[A-Za-z0-9_./:=@+-]+$/.test(target) ? target : JSON.stringify(target);
+        const targetFlag = isCrossDir ? ` --target ${quotedTarget}` : "";
+        if (postUpdateHealth.spec && (postUpdateHealth.spec.errors > 0 || postUpdateHealth.spec.warnings > 0)) {
+          console.log(`· Spec 体检提示: 发现 ${postUpdateHealth.spec.errors} 处错误、${postUpdateHealth.spec.warnings} 处警告，建议运行 \`ftl spec lint${targetFlag}\` 并按 \`ftl-spec\` 瘦身清理`);
         }
-        try {
-          const unarchived = countCompletedUnarchivedTasks(target);
-          if (unarchived.count > 0) {
-            console.log(`· 任务清理提示: 发现 ${unarchived.count} 个已完成未归档任务，可运行 \`ftl task archive --completed\``);
-          }
-        } catch {
-          // 忽略只读统计异常。
+        if (postUpdateHealth.unarchivedCompletedTasks && postUpdateHealth.unarchivedCompletedTasks.count > 0) {
+          console.log(`· 任务清理提示: 发现 ${postUpdateHealth.unarchivedCompletedTasks.count} 个已完成未归档任务，可运行 \`ftl task archive --completed${targetFlag}\``);
         }
         await showCommandCompletion("update", target, { passthrough: effectivePassthrough });
       }

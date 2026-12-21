@@ -9,7 +9,7 @@ applies_to: [src/core/sync/**, src/lib/update-transaction.js, src/lib/config-pre
 - `ftl update --dry-run` 与 `ftl init --dry-run` 必须保持**绝对零写盘**：不仅跳过模板同步，还必须跳过可能创建 `.flower/update-check.tmp` 的 `checkForUpdate` 与遥测入队。
 - 任何真实 `update` / 迁移写盘前，必须通过 `src/lib/update-transaction.js` 对 `.trellis/`、`.claude/`、`.codex/`、`.agents/`、`.flower/`、`AGENTS.md`、`.mcp.json` 建立完整快照，且在落盘前将全部计划触达路径纳入快照；任一步骤抛错立即全量原子回滚。首次 `0.5.x` / `0.6.x` → `1.0` 迁移还会落盘 `.trellis/.backup-<timestamp>/`（受 `--backup-retention` 管控）。
 - **旧内置垂直技能改名与冲突安全归档**：旧 `aliyun-dms-query` / `aliyun-sls-query` → `aliyun-ops` 迁移内置于 `src/core/sync/engine.js` 事务计划中，严格遵守启用平台范围、纳入 `--dry-run` 预览与快照回滚，并通过 `resolveArchiveDestination`（`.1` / `.2` 递增后缀）确保多次自定义归档绝不覆盖既有归档。
-- **版本变化显式计入变更报告**：`updateProject` 当 `.trellis/.version` 与本机 CLI 版本不同时将 `.trellis/.version` 计入 `addedOrUpdated` 与 `changed`，并基于 5 态 `classifyVersionRelation` 输出 `previousVersion` / `versionRelation` 及跨通道/倒退告警。
+- **版本变化与升级后置治理交接**：`updateProject` 当 `.trellis/.version` 与本机 CLI 版本不同时将 `.trellis/.version` 计入 `addedOrUpdated` 与 `changed`，并基于 5 态 `classifyVersionRelation` 输出 `previousVersion` / `versionRelation` 及跨通道/倒退告警。非 `--dry-run` 升级完成后，`src/commands/update.js`（`collectPostUpdateHealth`）与 `src/commands/self-update.js` 均采集只读 `spec` 体检与未归档已完成任务摘要并写入 JSON / `<flower-update-result>`，按两项独立信号组合生成绑定 `--target` 的 `ai_instruction`（引导同轮先 `ftl-spec prune` / `ftl task archive --completed` 再统一 `ftl-push`）；`self-update` 未触发全局安装（如 `--project-only`）时直接复用当前 CLI 入口执行项目同步，避免 `npx`/CI 无全局包时 `ENOENT`。
 
 ## 三方哈希与神圣白名单（P0 数据安全红线）
 

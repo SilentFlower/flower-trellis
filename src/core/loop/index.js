@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { isPidAlive } from "../channel/process-tree.js";
+import { isPidAlive, killProcessTreeSync } from "../channel/process-tree.js";
 import { runRedTeam } from "../channel/red-team.js";
 import {
   getRedTeamJobStatus,
@@ -22,23 +22,79 @@ import {
 } from "../channel/red-team-jobs.js";
 import { readChannelAndRedTeamConfig } from "../channel/config.js";
 import { INTERACTIVE_BLOCKER_KINDS } from "../channel/trust-check.js";
-import { completeTask, normalizeTaskId, resolveSafeTaskDir } from "../runtime/task.js";
+import { archiveTask, completeTask, isEmptyPrdSkeleton, normalizeTaskId, resolveSafeTaskDir } from "../runtime/task.js";
 import { assertOrdinaryProjectRoot, atomicWriteFile, canonicalRealpath, resolveSafeProjectPath } from "../sync/hash.js";
 
 const LOOP_STATE_REL = ".trellis/.runtime/loop/state.json";
+const LOOP_ARCHIVE_LOCK_REL = ".trellis/.runtime/loop/archive.lock";
 const CURRENT_TASK_REL = ".trellis/.current-task";
 const DEFAULT_MAX_FIX_ROUNDS = 2;
+const LOOP_ARCHIVE_COMMIT_MESSAGE = "chore(task): archive completed loop tasks";
+const DEFAULT_ARCHIVE_GIT_OP_TIMEOUT_MS = 10_000;
+const DEFAULT_ARCHIVE_COMMIT_TIMEOUT_MS = 30_000;
 
 const OPEN_Q_HEADING_RE = /^(#{2,3})\s+(.+?)\s*$/;
 const OPEN_Q_TITLE_RE = /(?:open\s+questions|待确认问题|开放问题|未决问题)/i;
 const RESOLVED_ITEM_RE = /^(?:[-*+]\s+\[[xX]\](?:\s|$)|[-*+]?\s*(?:none|n\/a|无|暂无|已全部确认|已确认|（无）|\(none\)|-)\s*[。.!！]?$)/i;
 
-function runGit(cwd, args) {
-  return spawnSync("git", args, {
+function isPosixGroupAlive(pid) {
+  if (process.platform === "win32" || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+/**
+ * 同步等待刚被强杀的超时进程组彻底退出，防止残留钩子子进程与随后的目录回滚产生竞争。
+ *
+ * @param {number|null|undefined} pid 进程组根 PID
+ * @param {number} [maxWaitMs] 最长等待毫秒数
+ * @returns {void}
+ */
+function waitReapedProcessTreeSync(pid, maxWaitMs = 300) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  const deadline = Date.now() + maxWaitMs;
+  const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+  while (Date.now() < deadline) {
+    const alive = process.platform === "win32"
+      ? isPidAlive(pid)
+      : (isPidAlive(pid) || isPosixGroupAlive(pid));
+    if (!alive) return;
+    Atomics.wait(sleepBuf, 0, 0, 20);
+  }
+}
+
+/**
+ * 同步执行 Git 命令，支持可选标准输入、超时预算及超时后整树回收钩子子进程。
+ *
+ * @param {string} cwd 工作目录
+ * @param {string[]} args Git 参数列表
+ * @param {{input?:string,timeoutMs?:number}} [options] 可选 stdin 输入与超时毫秒数
+ * @returns {import("node:child_process").SpawnSyncReturns<string>} 进程执行结果
+ */
+function runGit(cwd, args, options = {}) {
+  const hasInput = options.input !== undefined;
+  const hasTimeout = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0;
+  const spawnOpts = {
     cwd,
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+    stdio: [hasInput ? "pipe" : "ignore", "pipe", "pipe"],
+  };
+  if (hasInput) spawnOpts.input = options.input;
+  if (hasTimeout) {
+    spawnOpts.timeout = options.timeoutMs;
+    // POSIX 独立进程组确保超时后 `killProcessTreeSync(pid)` 能连同 pre-commit 派生的孙进程整组回收。
+    if (process.platform !== "win32") spawnOpts.detached = true;
+  }
+  const res = spawnSync("git", args, spawnOpts);
+  if (hasTimeout && res.error?.code === "ETIMEDOUT" && res.pid) {
+    killProcessTreeSync(res.pid);
+    waitReapedProcessTreeSync(res.pid);
+  }
+  return res;
 }
 
 function resolveGitRoot(realRoot) {
@@ -410,11 +466,11 @@ function clearCurrentTaskPointerIfMatches(realRoot, taskRelPath) {
 }
 
 /**
- * 启动新的显式 DAG 任务循环：校验队列、DAG 无环、Open Questions 门禁并抓拍脏基线。
+ * 启动新的显式 DAG 任务循环：校验队列、DAG 无环、空 PRD / Open Questions 门禁并抓拍脏基线。
  *
  * @param {string} projectRoot 项目根目录
- * @param {{tasks:string[],dependsOn?:string[],maxFixRounds?:number,requireRedTeam?:boolean,allowOpenQuestions?:boolean}} options 启动选项
- * @returns {{ok:boolean,exitCode:number,state?:object,blockedTasks?:Array<{id:string,questions:string[]}>,error?:string}} 启动结果
+ * @param {{tasks:string[],dependsOn?:string[],maxFixRounds?:number,requireRedTeam?:boolean,allowOpenQuestions?:boolean,allowEmptyPrd?:boolean}} options 启动选项
+ * @returns {{ok:boolean,exitCode:number,state?:object,blockedTasks?:Array<{id:string,questions:string[]}>,emptyPrdTasks?:string[],error?:string}} 启动结果
  */
 export function startLoop(projectRoot, options) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
@@ -447,6 +503,8 @@ export function startLoop(projectRoot, options) {
   const depsById = new Map();
   const taskRecords = {};
   const blockedOpenQuestions = [];
+  const emptyPrdTasks = [];
+  const allowEmptyPrd = Boolean(options?.allowEmptyPrd);
 
   for (const id of order) {
     const info = resolveSafeTaskDir(realRoot, id);
@@ -475,9 +533,15 @@ export function startLoop(projectRoot, options) {
     }
     depsById.set(id, mergedDeps);
 
+    const isPreCompleted = meta?.status === "completed";
     const prdAbs = resolveSafeProjectPath(realRoot, `${info.relPath}/prd.md`, { expectKind: "file" });
-    if (!options.allowOpenQuestions && fs.existsSync(prdAbs)) {
-      const questions = scanUnresolvedOpenQuestions(fs.readFileSync(prdAbs, "utf8"));
+    const prdExists = fs.existsSync(prdAbs);
+    const prdRaw = prdExists ? fs.readFileSync(prdAbs, "utf8") : "";
+    if (!isPreCompleted && !allowEmptyPrd && (!prdExists || isEmptyPrdSkeleton(prdRaw))) {
+      emptyPrdTasks.push(id);
+    }
+    if (!isPreCompleted && !options.allowOpenQuestions && prdExists) {
+      const questions = scanUnresolvedOpenQuestions(prdRaw);
       if (questions.length > 0) {
         blockedOpenQuestions.push({ id, questions });
       }
@@ -488,7 +552,7 @@ export function startLoop(projectRoot, options) {
       path: info.relPath,
       title: meta?.title || id,
       dependsOn: mergedDeps,
-      status: meta?.status === "completed" ? "completed" : "pending",
+      status: isPreCompleted ? "completed" : "pending",
       fixRounds: 0,
       redTeamRounds: 0,
       taskBaseline: null,
@@ -506,12 +570,21 @@ export function startLoop(projectRoot, options) {
 
   assertAcyclicDag(order, depsById);
 
-  if (blockedOpenQuestions.length > 0) {
+  if (blockedOpenQuestions.length > 0 || emptyPrdTasks.length > 0) {
+    let error;
+    if (blockedOpenQuestions.length > 0 && emptyPrdTasks.length > 0) {
+      error = "检测到任务 prd.md 存在未决 Open Questions 或仍为空骨架，请先补充/确认（或显式传 --allow-open-questions / --allow-empty-prd）";
+    } else if (blockedOpenQuestions.length > 0) {
+      error = "检测到任务 prd.md 存在未决 Open Questions，请先向用户确认（或显式传 --allow-open-questions）";
+    } else {
+      error = "检测到任务 prd.md 缺失或为空骨架，请先补充目标与验收标准（或显式传 --allow-empty-prd）";
+    }
     return {
       ok: false,
       exitCode: 2,
       blockedTasks: blockedOpenQuestions,
-      error: "检测到任务 prd.md 存在未决 Open Questions，请先向用户确认（或显式传 --allow-open-questions）",
+      emptyPrdTasks,
+      error,
     };
   }
 
@@ -547,6 +620,8 @@ export function startLoop(projectRoot, options) {
     protectedBaseline,
     order,
     tasks: taskRecords,
+    pendingArchive: null,
+    archiveResult: null,
   };
 
   saveLoopState(realRoot, state);
@@ -558,12 +633,739 @@ function isDependencySatisfied(state, depId) {
   return true; // 外部依赖已在 start 阶段验证为 completed。
 }
 
+function computeTerminalLoopStatus(state) {
+  const allCompleted = state.order.every((id) => state.tasks[id].status === "completed");
+  return allCompleted ? "completed" : "finished_with_blocks";
+}
+
+function resolveArchiveMonthForLoop(completedAt, now) {
+  const match = typeof completedAt === "string" ? completedAt.trim().match(/^(\d{4}-\d{2})\b/) : null;
+  if (match) return match[1];
+  return now.toISOString().slice(0, 7);
+}
+
+function listTrackedFilesInHead(gitRoot, dirGitRel) {
+  const res = runGit(
+    gitRoot,
+    ["--literal-pathspecs", "ls-tree", "-r", "--name-only", "-z", "HEAD", "--", dirGitRel],
+    { timeoutMs: DEFAULT_ARCHIVE_GIT_OP_TIMEOUT_MS },
+  );
+  if (res.error || res.status !== 0) {
+    const err = res.error?.message || String(res.stderr || res.stdout || `git ls-tree 退出码 ${res.status}`).trim();
+    return { ok: false, files: [], error: err };
+  }
+  const files = (res.stdout || "")
+    .split("\0")
+    .filter(Boolean)
+    .map((p) => p.replaceAll("\\", "/"))
+    .sort((a, b) => a.localeCompare(b));
+  return { ok: true, files, error: null };
+}
+
+function listIndexFiles(gitRoot, dirGitRel) {
+  const res = runGit(
+    gitRoot,
+    ["--literal-pathspecs", "ls-files", "-z", "--", dirGitRel],
+    { timeoutMs: DEFAULT_ARCHIVE_GIT_OP_TIMEOUT_MS },
+  );
+  if (res.error || res.status !== 0) {
+    const err = res.error?.message || String(res.stderr || res.stdout || `git ls-files 退出码 ${res.status}`).trim();
+    return { ok: false, files: [], error: err };
+  }
+  const files = (res.stdout || "")
+    .split("\0")
+    .filter(Boolean)
+    .map((p) => p.replaceAll("\\", "/"))
+    .sort((a, b) => a.localeCompare(b));
+  return { ok: true, files, error: null };
+}
+
+function checkMergeInProgress(gitRoot) {
+  const res = runGit(gitRoot, ["rev-parse", "--git-path", "MERGE_HEAD"], {
+    timeoutMs: DEFAULT_ARCHIVE_GIT_OP_TIMEOUT_MS,
+  });
+  if (res.error || res.status !== 0 || !res.stdout.trim()) {
+    const err = res.error?.message || String(res.stderr || res.stdout || `git rev-parse MERGE_HEAD 退出码 ${res.status}`).trim();
+    return { ok: false, inMerge: false, error: err };
+  }
+  return { ok: true, inMerge: fs.existsSync(path.resolve(gitRoot, res.stdout.trim())), error: null };
+}
+
+function hasProtectedBaselineCollision(protectedBaseline, dirGitRel) {
+  const keys = Object.keys(protectedBaseline || {});
+  const prefix = `${dirGitRel}/`;
+  return keys.some((key) => key === dirGitRel || key.startsWith(prefix) || dirGitRel.startsWith(`${key}/`));
+}
+
+function collectRegularFilesRecursive(absDir, gitRoot) {
+  const collected = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(dir, entry.name);
+      const stat = fs.lstatSync(full);
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) walk(full);
+      else if (stat.isFile()) collected.push(toPosixRel(gitRoot, full));
+    }
+  };
+  if (fs.existsSync(absDir)) walk(absDir);
+  return collected.sort((a, b) => a.localeCompare(b));
+}
+
 /**
- * 幂等获取下一个可执行任务（若已有 `in_progress` 任务则原样返回以支持上下文压缩断点续跑）。
+ * 通过 `git check-ignore -z --stdin` 精确识别被项目 `.gitignore` 忽略的路径集合。
+ *
+ * 为什么必须显式区分退出码 0、1 与其它错误：
+ * Git 约定退出码 0 表示至少命中一条忽略、1 表示全部未忽略、128/超时表示校验异常；
+ * 异常时必须 fail-safe 放弃自动提交，绝不误判为未忽略进而触发 `git add -N` 报错。
+ *
+ * @param {string} gitRoot Git 仓库根
+ * @param {string[]} relPaths 待检测的仓库相对路径
+ * @returns {{ok:boolean,ignored:Set<string>,error:string|null}} 检测结果
+ */
+function checkGitIgnoredPaths(gitRoot, relPaths) {
+  if (!relPaths || relPaths.length === 0) {
+    return { ok: true, ignored: new Set(), error: null };
+  }
+  const res = runGit(
+    gitRoot,
+    ["check-ignore", "-z", "--stdin"],
+    {
+      input: `${relPaths.join("\0")}\0`,
+      timeoutMs: DEFAULT_ARCHIVE_GIT_OP_TIMEOUT_MS,
+    },
+  );
+  if (res.error) {
+    return { ok: false, ignored: new Set(), error: res.error.message || "git check-ignore 执行异常" };
+  }
+  if (res.status === 1) {
+    return { ok: true, ignored: new Set(), error: null };
+  }
+  if (res.status === 0) {
+    const ignored = new Set(
+      String(res.stdout || "")
+        .split("\0")
+        .filter(Boolean)
+        .map((p) => p.replaceAll("\\", "/")),
+    );
+    return { ok: true, ignored, error: null };
+  }
+  return {
+    ok: false,
+    ignored: new Set(),
+    error: String(res.stderr || res.stdout || `git check-ignore 退出码 ${res.status}`).trim(),
+  };
+}
+
+function matchesPendingArchiveHead(gitRoot, sha, pending) {
+  if (!sha || !pending || !Array.isArray(pending.expectedCommitFiles) || pending.expectedCommitFiles.length === 0) {
+    return false;
+  }
+  const headSubject = getCommitSubject(gitRoot, sha);
+  if (pending.message && headSubject !== pending.message.split(/\r?\n/)[0].trim()) {
+    return false;
+  }
+  const committedInHead = getCommitFiles(gitRoot, sha);
+  const expectedFiles = [...pending.expectedCommitFiles].sort((a, b) => a.localeCompare(b));
+  return committedInHead.length === expectedFiles.length
+    && committedInHead.every((f, idx) => f === expectedFiles[idx]);
+}
+
+function tryRemoveEmptyArchiveParents(realRoot, archivedRelPath) {
+  try {
+    const monthDirAbs = path.dirname(resolveSafeProjectPath(realRoot, archivedRelPath, { expectKind: "directory" }));
+    if (fs.existsSync(monthDirAbs) && fs.readdirSync(monthDirAbs).length === 0) {
+      fs.rmdirSync(monthDirAbs);
+    }
+  } catch {
+    // 非空或已移除时静默跳过，绝不影响主流程。
+  }
+}
+
+/**
+ * 清理归档提交成功后已失效的旧路径暂存新增（`A `）索引项，绝不触碰其他无关暂存文件；
+ * 清理失败时显式返回受影响路径与错误原因，严禁静默吞错。
+ *
+ * @param {string} gitRoot Git 仓库根
+ * @param {string[]} stagedOnlyPaths 原路径仅在 index 而不在 HEAD 的文件路径
+ * @returns {{ok:boolean,failedPaths:string[],error:string|null}} 索引清理结果
+ */
+function cleanupArchivedStagedOnlyIndex(gitRoot, stagedOnlyPaths) {
+  const unique = [...new Set(stagedOnlyPaths || [])];
+  if (unique.length === 0) return { ok: true, failedPaths: [], error: null };
+  const res = runGit(gitRoot, ["--literal-pathspecs", "reset", "-q", "HEAD", "--", ...unique], {
+    timeoutMs: DEFAULT_ARCHIVE_GIT_OP_TIMEOUT_MS,
+  });
+  if (res.error || res.status !== 0) {
+    const err = res.error?.message || String(res.stderr || res.stdout || `git reset HEAD 退出码 ${res.status}`).trim();
+    return { ok: false, failedPaths: unique, error: err };
+  }
+  return { ok: true, failedPaths: [], error: null };
+}
+
+/**
+ * 通过 `O_EXCL` 原子创建 `.trellis/.runtime/loop/archive.lock` 获取终态归档单执行者互斥权；
+ * 若锁文件已存在且持有进程存活则直接拒绝，若持有进程已死则回收陈旧锁后重试一次。
+ *
+ * @param {string} realRoot 项目根规范路径
+ * @returns {() => void} 释放互斥锁回调
+ */
+function acquireArchiveLock(realRoot) {
+  const lockAbs = resolveSafeProjectPath(realRoot, LOOP_ARCHIVE_LOCK_REL, {
+    ensureParents: true,
+    expectKind: "file",
+  });
+  const payload = `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })}\n`;
+
+  const tryCreate = () => {
+    const fd = fs.openSync(lockAbs, "wx", 0o600);
+    try {
+      fs.writeFileSync(fd, payload, "utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
+
+  let acquired = false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      tryCreate();
+      acquired = true;
+      break;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      let holderPid = null;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(lockAbs, "utf8"));
+        if (Number.isInteger(parsed?.pid) && parsed.pid > 0) holderPid = parsed.pid;
+      } catch {
+        holderPid = null;
+      }
+      if (holderPid && holderPid !== process.pid && isPidAlive(holderPid)) {
+        throw new Error(
+          `终态归档正由另一进程执行中（pid=${holderPid}），请等待完成后再运行 ftl loop next`,
+        );
+      }
+      // 锁持有进程已退出或锁文件损坏 → 清理陈旧锁后仅再竞争一次。
+      try {
+        fs.unlinkSync(lockAbs);
+      } catch {
+        // 已被其他竞争者清理时直接进入重试。
+      }
+    }
+  }
+  if (!acquired) {
+    throw new Error("终态归档正由另一进程并发获取执行权，请稍后重试 ftl loop next");
+  }
+
+  return () => {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(lockAbs, "utf8"));
+      if (parsed?.pid === process.pid) fs.unlinkSync(lockAbs);
+    } catch {
+      // 锁已被清理时静默忽略。
+    }
+  };
+}
+
+/**
+ * 在循环收敛至终态时，自动将本轮已完成任务归档至 `.trellis/tasks/archive/<YYYY-MM>/<id>/`
+ * 并执行精确本地提交（支持 `O_EXCL` 单执行者互斥、`state.pendingArchive` 崩溃自愈与 `committedSha` 锚定、
+ * 原路径/新路径忽略防护、原 `A `/`AM` 暂存态无损回滚与 POSIX 超时整树回收）。
+ *
+ * @param {string} realRoot 项目根规范路径
+ * @param {object} initialState 当前循环状态对象
+ * @param {{gitCommitTimeoutMs?:number,onAfterArchiveMove?:Function,onAfterArchiveCommit?:Function}} [options] 可选超时与测试注入点
+ * @returns {object} 终态归档摘要
+ */
+function finalizeLoopArchive(realRoot, initialState, options = {}) {
+  const releaseLock = acquireArchiveLock(realRoot);
+  try {
+    // 获取原子互斥锁后重新读取磁盘最新状态，消除双进程同时越过 `pendingArchive === null` 预检的抢占窗口。
+    const freshState = loadLoopState(realRoot);
+    const state = freshState || initialState;
+    if (state.status !== "running") {
+      Object.assign(initialState, state);
+      return state.archiveResult || null;
+    }
+
+    const finishWithResult = (archiveResult) => {
+      delete state.pendingArchive;
+      state.pendingArchive = null;
+      state.archiveResult = archiveResult;
+      state.currentTaskId = null;
+      state.status = computeTerminalLoopStatus(state);
+      saveLoopState(realRoot, state);
+      Object.assign(initialState, state);
+      return archiveResult;
+    };
+
+    let pending = state.pendingArchive || null;
+
+    // 0. 兼容历史或外部写入的 pendingArchive.ownerPid 存活保护。
+    if (pending) {
+      if (
+        Number.isInteger(pending.ownerPid)
+        && pending.ownerPid !== process.pid
+        && isPidAlive(pending.ownerPid)
+      ) {
+        throw new Error(
+          `终态归档正由另一进程执行中（pid=${pending.ownerPid}），请等待完成后再运行 ftl loop next`,
+        );
+      }
+      pending.ownerPid = process.pid;
+      state.pendingArchive = pending;
+      saveLoopState(realRoot, state);
+    }
+
+    // 1. 首次进入终态归档：预检冲突、受保护基线与原路径忽略规则，搬迁前抓拍旧路径 Git 索引快照并持久化 pendingArchive。
+    if (!pending) {
+      const startedAt = new Date().toISOString();
+      const now = new Date(startedAt);
+      const hasHead = Boolean(getHeadSha(state.gitRoot));
+      const plannedTasks = [];
+      const skipped = [];
+
+      for (const id of state.order) {
+        const taskRecord = state.tasks[id];
+        if (!taskRecord || taskRecord.status !== "completed") continue;
+
+        let info;
+        try {
+          info = resolveSafeTaskDir(realRoot, id);
+        } catch (error) {
+          skipped.push({ id, reason: error.message });
+          continue;
+        }
+        if (!fs.existsSync(info.absPath)) continue;
+
+        const meta = readTaskMeta(realRoot, id);
+        const month = resolveArchiveMonthForLoop(meta?.completedAt, now);
+        const destRel = `.trellis/tasks/archive/${month}/${id}`;
+
+        let destAbs;
+        try {
+          destAbs = resolveSafeProjectPath(realRoot, destRel, { ensureParents: false, expectKind: "directory" });
+        } catch (error) {
+          skipped.push({ id, reason: error.message });
+          continue;
+        }
+        if (fs.existsSync(destAbs)) {
+          skipped.push({ id, reason: `任务归档目标已存在:${destRel}` });
+          continue;
+        }
+
+        const oldDirGitRel = toPosixRel(state.gitRoot, info.absPath);
+        const destDirGitRel = toPosixRel(state.gitRoot, destAbs);
+        if (
+          hasProtectedBaselineCollision(state.protectedBaseline, oldDirGitRel)
+          || hasProtectedBaselineCollision(state.protectedBaseline, destDirGitRel)
+        ) {
+          skipped.push({ id, reason: "与受保护脏基线路径冲突" });
+          continue;
+        }
+
+        const trackedRes = hasHead
+          ? listTrackedFilesInHead(state.gitRoot, oldDirGitRel)
+          : { ok: true, files: [], error: null };
+        if (!trackedRes.ok) {
+          skipped.push({ id, reason: `查询 HEAD 追踪路径失败:${trackedRes.error}` });
+          continue;
+        }
+        const indexRes = listIndexFiles(state.gitRoot, oldDirGitRel);
+        if (!indexRes.ok) {
+          skipped.push({ id, reason: `查询 Git 索引失败:${indexRes.error}` });
+          continue;
+        }
+        // 搬迁前记录原路径的 `.gitignore` 命中态，防止诸如 `.trellis/tasks/*/local.secret` 规则在移入 archive/<YYYY-MM>/ 两级目录后失效。
+        const oldFiles = collectRegularFilesRecursive(info.absPath, state.gitRoot);
+        const oldIgnoreCheck = checkGitIgnoredPaths(state.gitRoot, oldFiles);
+        if (!oldIgnoreCheck.ok) {
+          skipped.push({ id, reason: `检测原路径忽略规则失败:${oldIgnoreCheck.error}` });
+          continue;
+        }
+
+        const oldTracked = trackedRes.files;
+        const oldTrackedSet = new Set(oldTracked);
+        const oldStagedOnly = indexRes.files.filter((p) => !oldTrackedSet.has(p));
+
+        plannedTasks.push({
+          id,
+          from: info.relPath,
+          to: destRel,
+          oldTracked,
+          oldStagedOnly,
+          oldHasIgnored: oldFiles.some((p) => oldIgnoreCheck.ignored.has(p)),
+        });
+      }
+
+      if (plannedTasks.length === 0) {
+        return finishWithResult({
+          archived: [],
+          committedTaskIds: [],
+          rolledBack: [],
+          skipped,
+          committed: false,
+          commitSha: null,
+          reason: skipped.length > 0 ? "all_skipped" : "nothing_to_archive",
+          error: null,
+        });
+      }
+
+      pending = {
+        ownerPid: process.pid,
+        tasks: plannedTasks,
+        skipped,
+        baseHead: getHeadSha(state.gitRoot),
+        committedSha: null,
+        message: LOOP_ARCHIVE_COMMIT_MESSAGE,
+        expectedCommitFiles: null,
+        committableTaskIds: null,
+        ignoredTaskIds: [],
+        cleanupStagedOnly: null,
+        startedAt,
+      };
+      state.pendingArchive = pending;
+      saveLoopState(realRoot, state);
+    }
+
+    // 2. 提交后写盘前/索引清理失败崩溃自愈：
+    //    优先核验已持久化的 `pending.committedSha`（即使另一终端又推进了 HEAD 也能精准命中，绝不重复提交或误回滚），
+    //    否则核验当前 HEAD 是否恰好是本批归档提交；清理时严格按持久化 `pending.cleanupStagedOnly` 操作。
+    const currentHeadBeforeMove = getHeadSha(state.gitRoot);
+    let recoveredCommitSha = null;
+    if (pending.committedSha && matchesPendingArchiveHead(state.gitRoot, pending.committedSha, pending)) {
+      recoveredCommitSha = pending.committedSha;
+    } else if (
+      currentHeadBeforeMove
+      && currentHeadBeforeMove !== pending.baseHead
+      && matchesPendingArchiveHead(state.gitRoot, currentHeadBeforeMove, pending)
+    ) {
+      recoveredCommitSha = currentHeadBeforeMove;
+    }
+    if (recoveredCommitSha) {
+      const committedIdSet = new Set(
+        Array.isArray(pending.committableTaskIds)
+          ? pending.committableTaskIds
+          : pending.tasks.map((item) => item.id),
+      );
+      const cleanupPaths = Array.isArray(pending.cleanupStagedOnly)
+        ? pending.cleanupStagedOnly
+        : pending.tasks.filter((item) => committedIdSet.has(item.id)).flatMap((item) => item.oldStagedOnly || []);
+      const cleanupRes = cleanupArchivedStagedOnlyIndex(state.gitRoot, cleanupPaths);
+      if (!cleanupRes.ok) {
+        // 索引清理失败时持久化 committedSha 与待清路径，供后续重试只做索引收尾而绝不重复提交。
+        pending.ownerPid = null;
+        pending.committedSha = recoveredCommitSha;
+        pending.cleanupStagedOnly = cleanupRes.failedPaths;
+        state.pendingArchive = pending;
+        saveLoopState(realRoot, state);
+        throw new Error(
+          `归档提交 ${recoveredCommitSha.slice(0, 8)} 已落盘，但清理旧暂存索引失败（受影响路径: ${cleanupRes.failedPaths.join(", ")}）:${cleanupRes.error}；请稍后重跑 ftl loop next 完成索引收尾`,
+        );
+      }
+      const recoveredArchived = pending.tasks.map(({ id, from, to }) => ({ id, from, to }));
+      const recoveredCommittedIds = pending.tasks.filter((item) => committedIdSet.has(item.id)).map((item) => item.id);
+      return finishWithResult({
+        archived: recoveredArchived,
+        committedTaskIds: recoveredCommittedIds,
+        rolledBack: [],
+        skipped: pending.skipped || [],
+        committed: true,
+        commitSha: recoveredCommitSha,
+        reason: "recovered_from_head",
+        error: null,
+      });
+    }
+
+    // 3. 幂等目录搬迁（兼容“搬迁后中断重入”场景：原目录消失且目标目录已就绪直接沿用）。
+    const moveNow = new Date(pending.startedAt || Date.now());
+    const movedTasks = [];
+    const skipped = [...(pending.skipped || [])];
+
+    for (const item of pending.tasks) {
+      let fromAbs;
+      let toAbs;
+      try {
+        fromAbs = resolveSafeProjectPath(realRoot, item.from, { expectKind: "directory" });
+        toAbs = resolveSafeProjectPath(realRoot, item.to, { expectKind: "directory" });
+      } catch (error) {
+        skipped.push({ id: item.id, reason: error.message });
+        continue;
+      }
+
+      if (fs.existsSync(fromAbs)) {
+        try {
+          const res = archiveTask(realRoot, { id: item.id, allowDuringLoop: true, now: moveNow });
+          item.to = res.to;
+          movedTasks.push(item);
+        } catch (error) {
+          skipped.push({ id: item.id, reason: error.message });
+        }
+      } else if (fs.existsSync(toAbs)) {
+        movedTasks.push(item);
+      } else {
+        skipped.push({ id: item.id, reason: `任务目录在归档恢复前已不存在:${item.from}` });
+      }
+    }
+
+    if (typeof options.onAfterArchiveMove === "function") {
+      options.onAfterArchiveMove({ tasks: movedTasks, state });
+    }
+
+    if (movedTasks.length === 0) {
+      return finishWithResult({
+        archived: [],
+        committedTaskIds: [],
+        rolledBack: [],
+        skipped,
+        committed: false,
+        commitSha: null,
+        reason: "all_skipped",
+        error: null,
+      });
+    }
+
+    const archivedSummary = movedTasks.map(({ id, from, to }) => ({ id, from, to }));
+
+    // 4. Git 提交前置安全边界检查（无 HEAD、合并中、.gitignore 忽略均安全降级为仅磁盘归档）。
+    if (!getHeadSha(state.gitRoot)) {
+      return finishWithResult({
+        archived: archivedSummary,
+        committedTaskIds: [],
+        rolledBack: [],
+        skipped,
+        committed: false,
+        commitSha: null,
+        reason: "unborn_head",
+        error: null,
+      });
+    }
+
+    const mergeCheck = checkMergeInProgress(state.gitRoot);
+    if (!mergeCheck.ok) {
+      return finishWithResult({
+        archived: archivedSummary,
+        committedTaskIds: [],
+        rolledBack: [],
+        skipped,
+        committed: false,
+        commitSha: null,
+        reason: "git_state_check_failed",
+        error: mergeCheck.error,
+      });
+    }
+    if (mergeCheck.inMerge) {
+      return finishWithResult({
+        archived: archivedSummary,
+        committedTaskIds: [],
+        rolledBack: [],
+        skipped,
+        committed: false,
+        commitSha: null,
+        reason: "merge_in_progress",
+        error: null,
+      });
+    }
+
+    const newFilesByTask = new Map();
+    const allNewFiles = [];
+    for (const item of movedTasks) {
+      const toAbs = resolveSafeProjectPath(realRoot, item.to, { expectKind: "directory" });
+      const files = collectRegularFilesRecursive(toAbs, state.gitRoot);
+      newFilesByTask.set(item.id, files);
+      allNewFiles.push(...files);
+    }
+
+    const ignoreCheck = checkGitIgnoredPaths(state.gitRoot, allNewFiles);
+    if (!ignoreCheck.ok) {
+      return finishWithResult({
+        archived: archivedSummary,
+        committedTaskIds: [],
+        rolledBack: [],
+        skipped,
+        committed: false,
+        commitSha: null,
+        reason: "gitignore_check_failed",
+        error: ignoreCheck.error,
+      });
+    }
+
+    // 原路径或归档后新路径命中任意 `.gitignore` 规则时，按任务整体排除自动提交（既不泄露原忽略文件，也不提交单边删除）。
+    const commitOldTracked = [];
+    const commitNewFiles = [];
+    const cleanupStagedOnly = [];
+    const ignoredTaskIds = [];
+    const committableTasks = [];
+
+    for (const item of movedTasks) {
+      const newFiles = newFilesByTask.get(item.id) || [];
+      const hasIgnoredNewFile = newFiles.some((p) => ignoreCheck.ignored.has(p));
+      if (item.oldHasIgnored || hasIgnoredNewFile) {
+        ignoredTaskIds.push(item.id);
+        continue;
+      }
+      committableTasks.push(item);
+      commitOldTracked.push(...(item.oldTracked || []));
+      commitNewFiles.push(...newFiles);
+      cleanupStagedOnly.push(...(item.oldStagedOnly || []));
+    }
+
+    const commitFiles = [...new Set([...commitOldTracked, ...commitNewFiles])].sort((a, b) => a.localeCompare(b));
+    if (commitFiles.length === 0) {
+      return finishWithResult({
+        archived: archivedSummary,
+        committedTaskIds: [],
+        rolledBack: [],
+        skipped,
+        committed: false,
+        commitSha: null,
+        reason: ignoredTaskIds.length > 0 ? "gitignored" : "nothing_to_commit",
+        error: null,
+      });
+    }
+
+    // 提交前持久化实际参与提交的任务 ID、精确清理清单与预期文件清单，确保混合批次崩溃恢复绝不误碰未提交任务暂存区。
+    const committableTaskIds = committableTasks.map((t) => t.id);
+    const uniqueCleanupStagedOnly = [...new Set(cleanupStagedOnly)];
+    pending.baseHead = getHeadSha(state.gitRoot);
+    pending.expectedCommitFiles = commitFiles;
+    pending.committableTaskIds = committableTaskIds;
+    pending.ignoredTaskIds = ignoredTaskIds;
+    pending.cleanupStagedOnly = uniqueCleanupStagedOnly;
+    state.pendingArchive = pending;
+    saveLoopState(realRoot, state);
+
+    const intentAdded = [];
+    const rollbackFailedCommit = (reason, errorMessage) => {
+      // 仅清理本轮新增的 intent-to-add 痕迹，绝不触碰原 A / AM 暂存条目与用户无关 wip-staged 文件；清理失败显式上报。
+      const uncleanedIntentPaths = [];
+      let finalError = errorMessage;
+      if (intentAdded.length > 0) {
+        const resetRes = runGit(state.gitRoot, ["--literal-pathspecs", "reset", "-q", "--", ...intentAdded], {
+          timeoutMs: DEFAULT_ARCHIVE_GIT_OP_TIMEOUT_MS,
+        });
+        if (resetRes.error || resetRes.status !== 0) {
+          const resetErr = resetRes.error?.message || String(resetRes.stderr || resetRes.stdout || `git reset 退出码 ${resetRes.status}`).trim();
+          uncleanedIntentPaths.push(...intentAdded);
+          finalError = `${finalError}；且清理临时 intent-to-add 索引失败（${intentAdded.join(", ")}）:${resetErr}`;
+        }
+      }
+      // 逆序将已搬迁且待提交的任务目录移回原顶层路径，使原暂存态与工作区 100% 恢复至归档前一致状态。
+      const rolledBack = [];
+      const remainingArchived = [];
+      const committableSet = new Set(committableTaskIds);
+      for (const item of [...movedTasks].reverse()) {
+        if (!committableSet.has(item.id)) {
+          remainingArchived.push({ id: item.id, from: item.from, to: item.to });
+          continue;
+        }
+        try {
+          const fromAbs = resolveSafeProjectPath(realRoot, item.from, { expectKind: "directory" });
+          const toAbs = resolveSafeProjectPath(realRoot, item.to, { expectKind: "directory" });
+          if (fs.existsSync(toAbs) && !fs.existsSync(fromAbs)) {
+            fs.renameSync(toAbs, fromAbs);
+            tryRemoveEmptyArchiveParents(realRoot, item.to);
+            rolledBack.push({ id: item.id, from: item.to, to: item.from });
+          } else {
+            remainingArchived.push({ id: item.id, from: item.from, to: item.to });
+          }
+        } catch {
+          remainingArchived.push({ id: item.id, from: item.from, to: item.to });
+        }
+      }
+      return finishWithResult({
+        archived: remainingArchived.reverse(),
+        committedTaskIds: [],
+        rolledBack: rolledBack.reverse(),
+        skipped,
+        committed: false,
+        commitSha: null,
+        reason,
+        error: finalError,
+        ...(uncleanedIntentPaths.length > 0 ? { uncleanedIntentPaths } : {}),
+      });
+    };
+
+    for (const rel of commitNewFiles) {
+      const addRes = runGit(state.gitRoot, ["--literal-pathspecs", "add", "-N", "--", rel], {
+        timeoutMs: DEFAULT_ARCHIVE_GIT_OP_TIMEOUT_MS,
+      });
+      if (addRes.error || addRes.status !== 0) {
+        const msg = addRes.error?.message || String(addRes.stderr || addRes.stdout || `git add -N 退出码 ${addRes.status}`).trim();
+        return rollbackFailedCommit("commit_failed", `git add -N 失败（${rel}）:${msg}`);
+      }
+      intentAdded.push(rel);
+    }
+
+    const commitTimeoutMs = Number.isFinite(options.gitCommitTimeoutMs) && options.gitCommitTimeoutMs > 0
+      ? options.gitCommitTimeoutMs
+      : DEFAULT_ARCHIVE_COMMIT_TIMEOUT_MS;
+    // 必须将 `--literal-pathspecs` 作为顶层 git 参数放在 `commit` 之前，防止 Git 返回 unknown option。
+    const cmRes = runGit(
+      state.gitRoot,
+      ["--literal-pathspecs", "commit", "--only", "-m", pending.message, "--", ...commitFiles],
+      { timeoutMs: commitTimeoutMs },
+    );
+
+    const timedOut = cmRes.error?.code === "ETIMEDOUT";
+    let commitSucceeded = !cmRes.error && cmRes.status === 0;
+    let commitSha = commitSucceeded ? getHeadSha(state.gitRoot) : null;
+
+    if (!commitSucceeded) {
+      // 超时或信号中断时二次核验 HEAD 是否已实际落盘，避免提交已成功却误回滚。
+      const afterHead = getHeadSha(state.gitRoot);
+      if (afterHead && afterHead !== pending.baseHead && matchesPendingArchiveHead(state.gitRoot, afterHead, pending)) {
+        commitSucceeded = true;
+        commitSha = afterHead;
+      } else {
+        const reason = timedOut ? "commit_timeout" : "commit_failed";
+        const errMsg = timedOut
+          ? `归档自动提交超时（>${commitTimeoutMs}ms），已回收钩子进程树并回滚本次归档移动与临时索引，可稍后手动执行 ftl task archive --completed`
+          : String(cmRes.error?.message || cmRes.stderr || cmRes.stdout || `git commit 退出码 ${cmRes.status}`).trim();
+        return rollbackFailedCommit(reason, errMsg);
+      }
+    }
+
+    if (typeof options.onAfterArchiveCommit === "function") {
+      options.onAfterArchiveCommit({ commitSha, commitFiles, state });
+    }
+
+    // 仅在精确提交确认成功后清理本次实际提交任务的旧路径暂存新增（A ）残留；清理失败持久化 committedSha 供后续只做索引收尾。
+    const cleanupRes = cleanupArchivedStagedOnlyIndex(state.gitRoot, uniqueCleanupStagedOnly);
+    if (!cleanupRes.ok) {
+      pending.ownerPid = null;
+      pending.committedSha = commitSha;
+      pending.cleanupStagedOnly = cleanupRes.failedPaths;
+      state.pendingArchive = pending;
+      saveLoopState(realRoot, state);
+      throw new Error(
+        `归档提交 ${commitSha.slice(0, 8)} 已落盘，但清理旧暂存索引失败（受影响路径: ${cleanupRes.failedPaths.join(", ")}）:${cleanupRes.error}；请稍后重跑 ftl loop next 完成索引收尾`,
+      );
+    }
+
+    return finishWithResult({
+      archived: archivedSummary,
+      committedTaskIds: committableTaskIds,
+      rolledBack: [],
+      skipped,
+      committed: true,
+      commitSha,
+      reason: ignoredTaskIds.length > 0 ? "partial_gitignored" : null,
+      error: null,
+    });
+  } finally {
+    releaseLock();
+  }
+}
+
+/**
+ * 幂等获取下一个可执行任务（若已有 `in_progress` 任务则原样返回以支持上下文压缩断点续跑；
+ * 全部任务收敛至终态时自动归档已完成任务并执行精确本地提交）。
  *
  * @param {string} projectRoot 项目根目录
- * @param {{env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,redTeamJobsImpl?:object}} [options] 可选运行环境与作业接口覆写
- * @returns {{status:string,resumed:boolean,task:object|null,ownedFiles:string[],protectedConflicts:string[],redTeamStatus:string|null,activeRedTeamJob:object|null,summary:object}} 推进结果
+ * @param {{env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,redTeamJobsImpl?:object,gitCommitTimeoutMs?:number,onAfterArchiveMove?:Function,onAfterArchiveCommit?:Function}} [options] 可选运行环境与测试注入点
+ * @returns {{status:string,resumed:boolean,task:object|null,ownedFiles:string[],protectedConflicts:string[],redTeamStatus:string|null,activeRedTeamJob:object|null,archiveResult:object|null,summary:object}} 推进结果
  */
 export function nextLoopTask(projectRoot, options = {}) {
   const realRoot = assertOrdinaryProjectRoot(projectRoot);
@@ -577,6 +1379,24 @@ export function nextLoopTask(projectRoot, options = {}) {
       ownedFiles: [],
       protectedConflicts: [],
       redTeamStatus: null,
+      activeRedTeamJob: null,
+      archiveResult: state.archiveResult || null,
+      summary: buildLoopSummary(state),
+    };
+  }
+
+  // 0. 若上次终态归档在目录搬迁或提交后、state.json 落盘前中断，直接续跑归档自愈闭环。
+  if (state.pendingArchive) {
+    const archiveResult = finalizeLoopArchive(realRoot, state, options);
+    return {
+      status: state.status,
+      resumed: false,
+      task: null,
+      ownedFiles: [],
+      protectedConflicts: [],
+      redTeamStatus: null,
+      activeRedTeamJob: null,
+      archiveResult,
       summary: buildLoopSummary(state),
     };
   }
@@ -669,11 +1489,8 @@ export function nextLoopTask(projectRoot, options = {}) {
     };
   }
 
-  // 3. 无更多就绪任务 → 自动收敛循环终态。
-  state.currentTaskId = null;
-  const allCompleted = state.order.every((id) => state.tasks[id].status === "completed");
-  state.status = allCompleted ? "completed" : "finished_with_blocks";
-  saveLoopState(realRoot, state);
+  // 3. 无更多就绪任务 → 自动归档本轮已完成任务并收敛循环终态。
+  const archiveResult = finalizeLoopArchive(realRoot, state, options);
 
   return {
     status: state.status,
@@ -683,6 +1500,7 @@ export function nextLoopTask(projectRoot, options = {}) {
     protectedConflicts: [],
     redTeamStatus: null,
     activeRedTeamJob: null,
+    archiveResult,
     summary: buildLoopSummary(state),
   };
 }
@@ -700,6 +1518,7 @@ function buildLoopSummary(state) {
     blocked: items.filter((t) => t.status === "blocked").length,
     protectedCount: Object.keys(state.protectedBaseline || {}).length,
     commits: items.filter((t) => t.commitSha).map((t) => ({ id: t.id, commitSha: t.commitSha })),
+    archiveResult: state.archiveResult || null,
   };
 }
 

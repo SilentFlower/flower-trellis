@@ -22,6 +22,32 @@ const CURRENT_TASK_REL = ".trellis/.current-task";
 const LOOP_STATE_REL = ".trellis/.runtime/loop/state.json";
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,80}$/;
 const DATED_PREFIX_RE = /^\d{2}-\d{2}-/;
+const PRD_HEADING_RE = /^#{1,6}(?:\s|$)/;
+const PRD_EMPTY_LIST_RE = /^(?:[-*+]\s*(?:\[\s*\])?|\d+\.)\s*$/;
+
+/**
+ * 判断任务 `prd.md` 正文是否仍为空骨架（仅含标题、空列表项、空复选框或 HTML 注释，无任何实质内容）。
+ *
+ * 为什么不做字数阈值而按“实质非空行 > 0”判定：
+ * 精炼单任务 PRD 可能仅 3~5 行目标与验收项；只要存在任意一条真实正文即放行，避免误伤极简任务，
+ * 同时稳定拦截 `ftl task new` 自动生成的默认占位骨架。
+ *
+ * @param {string|null|undefined} content `prd.md` 文本内容
+ * @returns {boolean} 是否为空骨架
+ */
+export function isEmptyPrdSkeleton(content) {
+  if (typeof content !== "string" || !content.trim()) return true;
+  const withoutComments = content.replace(/<!--[\s\S]*?-->/g, "");
+  const lines = withoutComments.replace(/\r\n/g, "\n").split("\n");
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (PRD_HEADING_RE.test(trimmed)) continue;
+    if (PRD_EMPTY_LIST_RE.test(trimmed)) continue;
+    return false;
+  }
+  return true;
+}
 
 function readRunningLoopStateSafe(realRoot) {
   try {

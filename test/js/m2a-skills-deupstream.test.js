@@ -58,17 +58,22 @@ test("M2a 14 个核心 ftl-* Skill 预算、触发词与零 .trellis/scripts/ �
   assert.match(ftPush, /git add -f \.trellis\//, "ftl-push 必须禁止因 .gitignore 忽略而强制 git add -f .trellis/");
   assert.match(ftPush, /MERGE_HEAD/, "ftl-push 必须包含已就绪 merge commit 不能带 pathspec 的保护");
   assert.match(ftPush, /仓库清单 \+ 脚本模式/, "ftl-push 必须明确区分 Submodule、仓库清单 Polyrepo 与顶层非 Git 仓多仓模式");
+  assert.match(ftPush, /ftl task complete <id>/, "ftl-push 必须在确认后显式绑定已确认任务 ID 执行 ftl task complete <id>");
+  assert.match(ftPush, /ftl task current --json/, "ftl-push 只读预检必须识别当前活跃任务");
 
   const ftDiffBrief = rendered.files.get(".claude/skills/ftl-diff-brief/SKILL.md").toString("utf8");
   assert.match(ftDiffBrief, /顶层目录本身非 Git 仓/, "ftl-diff-brief 必须涵盖顶层非 Git 仓多仓遍历口径");
 
   const ftLoop = rendered.files.get(".claude/skills/ftl-loop/SKILL.md").toString("utf8");
   assert.match(ftLoop, /多仓边界/, "ftl-loop 必须诚实声明单 Git 仓库边界");
+  assert.match(ftLoop, /--allow-empty-prd/, "ftl-loop 必须说明空 PRD 门禁及显式豁免参数");
+  assert.match(ftLoop, /chore\(task\): archive completed loop tasks/, "ftl-loop 必须说明终态自动归档本地提交");
 
   const ftCheck = rendered.files.get(".claude/skills/ftl-check/SKILL.md").toString("utf8");
   assert.match(ftCheck, /主路径 vs 兜底防线/, "ftl-check 必须包含主路径与兜底防线分栏审视");
   assert.match(ftCheck, /机械引用/, "ftl-check 必须界定局部机械事实漂移与公共契约/Why 注释边界");
   assert.match(ftCheck, /绝非必经步骤/, "ftl-check 必须明确 ftl-full-chain 非必经且不得阻断正常提交流程");
+  assert.match(ftCheck, /默认空骨架/, "ftl-check 必须检查活跃任务 prd.md 非空骨架");
 
   const ftSpec = rendered.files.get(".claude/skills/ftl-spec/SKILL.md").toString("utf8");
   assert.match(ftSpec, /包边界、运行时分层、核心抽象/, "ftl-spec 初始化模式必须包含 6 维度代码反推引导");
@@ -78,6 +83,7 @@ test("M2a 14 个核心 ftl-* Skill 预算、触发词与零 .trellis/scripts/ �
   assert.match(ftSpec, /条款去向对照/, "ftl-spec prune 模式对无代码替代的实质删减必须先列去向对照确认再落盘");
   assert.match(ftSpec, /落点分工.*guides\//, "ftl-spec 自主更新必须明示跨仓/跨模块文档落 guides/ 的分工");
   assert.match(ftSpec, /guides\/code-reuse-thinking-guide\.md/, "ftl-spec prune 必须明确 0.6 遗留通用思考模板可按可替代性清理");
+  assert.match(ftSpec, /顺手清理 Spec 机械病灶/, "ftl-spec 触发时必须覆盖 no-op 场景顺手清理纯机械 Spec 病灶");
 
   const ftMem = rendered.files.get(".claude/skills/ftl-mem/SKILL.md").toString("utf8");
   assert.match(ftMem, /何时该查 \/ 何时别查/, "ftl-mem 必须提供主动调用与避免滥用场景准则");
@@ -89,6 +95,8 @@ test("M2a 14 个核心 ftl-* Skill 预算、触发词与零 .trellis/scripts/ �
   assert.match(ftUpdate, /npm publish/, "ftl-update 必须明确与项目发版/npm publish 的负向边界");
   assert.match(ftUpdate, /--manual --force-remote/, "ftl-update 必须指导人工检查强制刷新远端证据");
   assert.match(ftUpdate, /ftl update --dry-run --json/, "ftl-update 必须包含脏工作区与活动任务交集核对流程");
+  assert.match(ftUpdate, /spec_health/, "ftl-update 必须核对升级后结构化 spec_health 并同轮衔接 ftl-spec prune");
+  assert.match(ftUpdate, /ftl task archive --completed --target <target>/, "ftl-update 必须透传 --target 归档已完成未归档任务");
 
   const ftRedTeam = rendered.files.get(".claude/skills/ftl-red-team/SKILL.md").toString("utf8");
   assert.match(ftRedTeam, /2 轮/, "ftl-red-team 必须声明最多 2 轮硬停损分诊");
@@ -116,6 +124,7 @@ test("M2a 14 个核心 ftl-* Skill 预算、触发词与零 .trellis/scripts/ �
   assert.match(ftDesign, /详设落盘、对话只给一屏「开工 Brief」/, "ftl-design 必须要求详设落盘且面向用户只输出一屏开工 Brief");
   assert.match(ftDesign, /### 开工 Brief：/, "ftl-design 必须提供结构化开工 Brief 对话输出模板");
   assert.match(ftDesign, /无事不填栏、克制加粗/, "ftl-design 必须约束开工 Brief 省略空栏并克制加粗");
+  assert.match(ftDesign, /一次性写入 `prd\.md`/, "ftl-design 必须要求落盘设计时一次性补齐空骨架 prd.md 且不做开发期双份同步");
   assert.match(workflowText, /详设落盘 `design\.md`、对话只给一屏「开工 Brief」拍板/, "workflow.md 尺度二必须与 ftl-design 的开工 Brief 拍板口径一致");
   assert.match(workflowText, /自然加粗点明对用户的影响，不套表/, "workflow.md 尺度一必须要求对改变用法或拒绝操作的限制自然加粗且不套表");
   assert.match(ftPrd, /ftl-design/, "ftl-prd 必须显式标明普通技术方案/重构计划应走 ftl-design");

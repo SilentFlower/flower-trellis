@@ -19,6 +19,7 @@ import {
   completeTask,
   createTask,
   getCurrentTask,
+  isEmptyPrdSkeleton,
   listTasks,
   switchTask,
 } from "../../src/core/runtime/task.js";
@@ -991,6 +992,49 @@ test("M1 1.0 init 平台交互菜单仅含 Claude/Codex 且空 .trellis/spec 给
   assert.match(ctx, /ftl-spec/);
   assert.doesNotMatch(ctx, /共 0 份文档（0 份索引） — 健康/);
 });
+
+test("M1 空骨架 PRD 判定与 ftl update --json 结构化 postUpdateHealth 报告", (t) => {
+  // 1. isEmptyPrdSkeleton：精准识别默认骨架、空标题/空列表/HTML 注释，不误拦真实精炼目标
+  assert.equal(isEmptyPrdSkeleton(""), true);
+  assert.equal(isEmptyPrdSkeleton(null), true);
+  assert.equal(
+    isEmptyPrdSkeleton("# Demo Task\n\n## Goal\n\n- \n\n## Acceptance Criteria\n\n- [ ] \n1. \n<!-- comment\nline2 -->\n"),
+    true,
+  );
+  assert.equal(
+    isEmptyPrdSkeleton("# Demo Task\n\n## Goal\n\n- 修复任务归档断链\n"),
+    false,
+  );
+
+  // 2. ftl task new 生成的默认 prd.md 命中空骨架，写入真实目标后立刻通过
+  const root = makeTempDir(t, "flower-m1-post-health-");
+  const initRes = runCli(["init", "--target", root, "-y", "--claude", "--no-install-hc"]);
+  assert.equal(initRes.status, 0, initRes.stderr || initRes.stdout);
+  const created = createTask(root, { slug: "empty-prd-check", title: "Empty PRD Check" });
+  const prdPath = path.join(root, created.path, "prd.md");
+  assert.equal(isEmptyPrdSkeleton(fs.readFileSync(prdPath, "utf8")), true);
+  fs.writeFileSync(prdPath, "# Empty PRD Check\n\n## Goal\n- 实现最小验收闭环\n", "utf8");
+  assert.equal(isEmptyPrdSkeleton(fs.readFileSync(prdPath, "utf8")), false);
+
+  // 3. ftl update --json 输出结构化 postUpdateHealth（含 Spec 错误计数与未归档已完成任务列表）
+  fs.mkdirSync(path.join(root, ".trellis", "spec", "backend"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, ".trellis", "spec", "backend", "api.md"),
+    "# API\n\n- 死路径 `src/does-not-exist.js` 与断链 [broken](./missing.md)\n",
+    "utf8",
+  );
+  completeTask(root, { id: created.id, archive: false });
+
+  const updRes = runCli(["update", "--target", root, "--claude", "--json", "--no-install-hc", "--no-update-check"]);
+  assert.equal(updRes.status, 0, updRes.stderr || updRes.stdout);
+  const report = JSON.parse(updRes.stdout);
+  assert.ok(report.postUpdateHealth, "ftl update --json 必须包含 postUpdateHealth 字段");
+  assert.equal(report.postUpdateHealth.spec.errors >= 2, true);
+  assert.ok(report.postUpdateHealth.spec.topFiles.includes("backend/api.md"));
+  assert.equal(report.postUpdateHealth.unarchivedCompletedTasks.count, 1);
+  assert.deepEqual(report.postUpdateHealth.unarchivedCompletedTasks.ids, [created.id]);
+});
+
 
 
 

@@ -5,7 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { buildSelfUpdateAiInstruction } from "../../src/commands/self-update.js";
 import { updateCheck } from "../../src/commands/update-check.js";
+import { completeTask, createTask } from "../../src/core/runtime/task.js";
 import { buildSelfCheck } from "../../src/lib/self-check.js";
 import {
   readUpdateCheck,
@@ -658,4 +660,73 @@ test("五态版本关系统一：项目领先拒绝 --project-only 降级、跨�
     assert.ok(dryJson.warnings.some((w) => w.includes("不同预发布通道")));
   }
 });
+
+test("self-update 升级后置治理信号：覆盖 Spec 病灶、仅任务积压（零 Spec 告警）与全健康三态及 1.0 预览去冗余", (t) => {
+  // 1. 纯逻辑组合验证：Spec 病灶、仅任务积压、双命中与全健康
+  const onlySpec = buildSelfUpdateAiInstruction({
+    spec: { scannedFiles: 2, errors: 1, warnings: 3, topFiles: ["backend/api.md"] },
+    unarchivedCompletedTasks: { count: 0, ids: [] },
+  });
+  assert.match(onlySpec, /ftl-spec.*prune/);
+  assert.doesNotMatch(onlySpec, /ftl task archive --completed/);
+
+  const onlyTasks = buildSelfUpdateAiInstruction({
+    spec: { scannedFiles: 2, errors: 0, warnings: 0, topFiles: [] },
+    unarchivedCompletedTasks: { count: 2, ids: ["12-20-alpha", "12-21-beta"] },
+  }, "/tmp/other-repo");
+  assert.doesNotMatch(onlyTasks, /ftl-spec.*prune/);
+  assert.match(onlyTasks, /ftl task archive --completed --target \/tmp\/other-repo/);
+  assert.match(onlyTasks, /12-20-alpha, 12-21-beta/);
+
+  const bothIssues = buildSelfUpdateAiInstruction({
+    spec: { scannedFiles: 2, errors: 2, warnings: 1, topFiles: ["backend/api.md"] },
+    unarchivedCompletedTasks: { count: 1, ids: ["12-21-gamma"] },
+  }, "/tmp/other repo");
+  assert.match(bothIssues, /ftl-spec.*prune/);
+  assert.match(bothIssues, /ftl spec lint --target "\/tmp\/other repo"/);
+  assert.match(bothIssues, /ftl task archive --completed --target "\/tmp\/other repo"/);
+
+  const allHealthy = buildSelfUpdateAiInstruction({
+    spec: { scannedFiles: 2, errors: 0, warnings: 0, topFiles: [] },
+    unarchivedCompletedTasks: { count: 0, ids: [] },
+  });
+  assert.doesNotMatch(allHealthy, /ftl-spec.*prune/);
+  assert.doesNotMatch(allHealthy, /ftl task archive --completed/);
+  assert.match(allHealthy, /ftl-push/);
+
+  // 2. 1.0 项目 self-update --dry-run 不输出 0.6 冗余 Trellis 版本行且保留 post_action_preview 兼容键
+  const target = fs.mkdtempSync(path.join(os.tmpdir(), "flower-self-update-v1-"));
+  t.after(() => fs.rmSync(target, { recursive: true, force: true }));
+  runFlowerCli(["init", "-y", "--claude", "--no-install-hc", "--no-update-check", "--target", target]);
+  fs.writeFileSync(path.join(target, ".trellis", ".version"), "1.0.0-next.1\n", "utf8");
+  const dryOut = runFlowerCli([
+    "self-update",
+    "--target",
+    target,
+    "--project-only",
+    "--dry-run",
+  ]);
+  assert.doesNotMatch(dryOut, /捆绑 Trellis:/, "1.0 项目预览不应输出 0.6 时代冗余的捆绑 Trellis 行");
+  assert.doesNotMatch(dryOut, /项目 Trellis:/, "1.0 项目预览不应输出 0.6 时代冗余的项目 Trellis 行");
+  assert.match(dryOut, /post_action_preview: run_trellis_push_after_real_update/);
+
+  // 3. 真实 self-update --project-only --yes（仅存在已完成未归档任务、Spec 全健康）验证结构化输出与动态 ai_instruction
+  const doneTask = createTask(target, { slug: "stale-done", title: "Stale Done" });
+  completeTask(target, { id: doneTask.id, archive: false });
+  const realTaskOnlyOut = runFlowerCli([
+    "self-update",
+    "--target",
+    target,
+    "--yes",
+    "--project-only",
+    "--",
+    "--claude",
+    "--no-install-hc",
+  ]);
+  assert.match(realTaskOnlyOut, /unarchived_completed_tasks:.*"count":1/);
+  assert.match(realTaskOnlyOut, /ai_instruction:.*ftl task archive --completed --target /);
+  assert.ok(realTaskOnlyOut.includes(target), "跨目录升级后置治理指令必须显式携带目标项目路径");
+  assert.doesNotMatch(realTaskOnlyOut, /ai_instruction:.*ftl-spec.*prune/);
+});
+
 
