@@ -4,6 +4,13 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.14](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.13...v1.0.0-next.14) (2026-12-22)
+
+
+### ✨ 新功能 Features
+
+* **templates:** 补齐 ftl-check/ftl-push 实质高风险红队判定、150 行参考线与用户授权优先级 ([a0b4bf0](https://github.com/SilentFlower/flower-trellis/commit/a0b4bf0aba8bdf8a456a8cb6dcfd98f93649844a))
+
 ## [1.0.0-next.13](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.12...v1.0.0-next.13) (2026-12-21)
 
 

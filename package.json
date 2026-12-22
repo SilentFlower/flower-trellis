@@ -1,6 +1,6 @@
 {
   "name": "flower-trellis",
-  "version": "1.0.0-next.13",
+  "version": "1.0.0-next.14",
   "description": "100% MIT 净室 AI 工程协作框架（零上游、零原生编译、核心零 Python）",
   "type": "module",
   "bin": {
@@ -66,9 +66,9 @@
     "commit-and-tag-version": "^12.7.3"
   },
   "flowerReleaseNotes": {
-    "version": "1.0.0-next.13",
+    "version": "1.0.0-next.14",
     "source": "CHANGELOG.md",
-    "body": "### ✨ 新功能 Features\n\n* **red-team,loop:** 新增 list/ls/help 只读作业查询并拦截未知子命令落穿误起审查 ([2c728ec](https://github.com/SilentFlower/flower-trellis/commit/2c728ecb91c80bf49b90454cb717912c167ba8de))\n\n\n### 🧰 维护 Maintenance\n\n* **trellis:** 同步本仓框架版本至 1.0.0-next.12 ([e0874c2](https://github.com/SilentFlower/flower-trellis/commit/e0874c294a0e863e0f4778462550585269edabb3))",
+    "body": "### ✨ 新功能 Features\n\n* **templates:** 补齐 ftl-check/ftl-push 实质高风险红队判定、150 行参考线与用户授权优先级 ([a0b4bf0](https://github.com/SilentFlower/flower-trellis/commit/a0b4bf0aba8bdf8a456a8cb6dcfd98f93649844a))",
     "truncated": false
   },
   "optionalDependencies": {
