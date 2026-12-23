@@ -15,7 +15,12 @@ import {
   parseProviderJsonlLine,
 } from "./adapters.js";
 import { captureWorkspaceFingerprint, diffWorkspaceFingerprints } from "./fingerprint.js";
-import { killProcessTree, registerParentCleanup } from "./process-tree.js";
+import {
+  captureProcessTree,
+  killProcessTree,
+  registerParentCleanup,
+  sweepProcessTreeSync,
+} from "./process-tree.js";
 
 const MAX_STDERR_BYTES = 16 * 1024;
 const NESTED_HOST_ENV_KEYS = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"];
@@ -120,11 +125,55 @@ export async function runHeadlessTurn(options) {
     let timedOutCode = null;
     let timedOutReason = null;
     let forceFinishTimer = null;
+    let exitSweepTimer = null;
+    let exitForceFinishTimer = null;
+    let observedSnapshot = null;
+    let lastSnapshotMs = 0;
+    let timeoutKillPromise = null;
     let lastActivityMs = Date.now();
     const startedMs = lastActivityMs;
 
     const child = spawn(spawnCmd, spawnArgs, spawnOpts);
-    const unregisterCleanup = registerParentCleanup(() => (child.pid ? [child.pid] : []));
+
+    // 运行期间按节流基于上一轮快照重扫存活后代，既保留中间启动器退出后仍存活的跨 SID 孤儿，
+    // 也自然淘汰已退出的短生命周期子进程，并同时覆盖仅 3 列 ps 的 macOS 环境。
+    const refreshObservedSnapshot = (force = false) => {
+      if (settled || isWin || !child.pid) return;
+      const now = Date.now();
+      if (!force && lastSnapshotMs > 0 && (now - lastSnapshotMs) < 1500) return;
+      lastSnapshotMs = now;
+      const snap = captureProcessTree(child.pid, {
+        includeSession: true,
+        previousSnapshot: observedSnapshot,
+      });
+      if (snap.pids.length > 0 || snap.pgids.length > 0 || snap.sessionIds.length > 0) {
+        observedSnapshot = snap;
+      }
+    };
+
+    const sweepChildTargetsSync = (graceMs) => {
+      if (isWin || !child.pid) return;
+      const seed = observedSnapshot
+        ? { ...observedSnapshot, rootPid: child.pid, includeSession: true }
+        : {
+          rootPid: child.pid,
+          includeSession: true,
+          entries: [],
+          pids: [],
+          pgids: [],
+          sessionIds: [child.pid],
+        };
+      sweepProcessTreeSync(seed, { graceMs });
+    };
+
+    const unregisterCleanup = registerParentCleanup(
+      () => (child.pid ? [child.pid] : []),
+      () => {
+        if (!isWin && observedSnapshot) {
+          sweepProcessTreeSync(observedSnapshot, { graceMs: 0 });
+        }
+      },
+    );
 
     const stallMs = stallTimeoutSec > 0 ? stallTimeoutSec * 1000 : 0;
     const hardMs = hardTimeoutSec > 0 ? hardTimeoutSec * 1000 : 0;
@@ -133,17 +182,25 @@ export async function runHeadlessTurn(options) {
       timedOutCode = code;
       timedOutReason = reason;
       clearInterval(timer);
-      if (child.pid) killProcessTree(child.pid, { graceMs: 150 });
+      refreshObservedSnapshot(true);
+      if (child.pid) {
+        timeoutKillPromise = killProcessTree(child.pid, {
+          graceMs: 150,
+          includeSession: !isWin,
+          snapshot: observedSnapshot,
+        });
+      }
       // 若子进程派生了继承 stdio 的独立进程组后台工具，600ms 后强制断开管道并收敛，绝不无限挂死。
       forceFinishTimer = setTimeout(() => {
         try { child.stdout?.destroy(); } catch { /* 忽略销毁异常 */ }
         try { child.stderr?.destroy(); } catch { /* 忽略销毁异常 */ }
-        finish(code);
+        void finish(code);
       }, 600);
       forceFinishTimer.unref?.();
     };
 
     const timer = setInterval(() => {
+      refreshObservedSnapshot(false);
       const now = Date.now();
       if (hardMs > 0 && (now - startedMs) >= hardMs) {
         triggerTimeout(124, `无头执行超过硬超时上限（hard_timeout=${hardTimeoutSec}s）`);
@@ -155,12 +212,27 @@ export async function runHeadlessTurn(options) {
     }, 100);
     timer.unref?.();
 
-    const finish = (rawCode, spawnErr = null) => {
+    const finish = async (rawCode, spawnErr = null) => {
       if (settled) return;
       settled = true;
       clearInterval(timer);
       if (forceFinishTimer) clearTimeout(forceFinishTimer);
+      if (exitSweepTimer) clearTimeout(exitSweepTimer);
+      if (exitForceFinishTimer) clearTimeout(exitForceFinishTimer);
       unregisterCleanup();
+
+      // 若由超时触发终止，先等待异步宽限 + SIGKILL 完整收口，防止上层 worker 立即 `process.exit(0)` 截断强杀阶段。
+      if (timeoutKillPromise) {
+        try {
+          await timeoutKillPromise;
+        } catch {
+          // 忽略超时清理异常，下方继续执行同步兜底清扫。
+        }
+      }
+
+      // POSIX 下无头子进程以 `detached: true` 作为独立会话首领启动（SID === child.pid）；
+      // 无论正常退出还是超时收敛，收尾前统一按运行期快照 + 会话清扫跨 PGID / 跨 SID 残留子进程。
+      sweepChildTargetsSync(timedOutCode ? 0 : 150);
 
       if (stdoutLineBuf.trim()) {
         processLine(stdoutLineBuf);
@@ -305,6 +377,7 @@ export async function runHeadlessTurn(options) {
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk) => {
       lastActivityMs = Date.now();
+      if (!observedSnapshot) refreshObservedSnapshot(true);
       stdoutLineBuf += chunk;
       let idx = stdoutLineBuf.indexOf("\n");
       while (idx !== -1) {
@@ -334,7 +407,24 @@ export async function runHeadlessTurn(options) {
       // 忽略写入异常，等待 close 处理。
     }
 
-    child.on("error", (err) => finish(11, err));
-    child.on("close", (code) => finish(code ?? 1));
+    child.on("error", (err) => { void finish(11, err); });
+    // 主 CLI 已退出但 `close` 迟迟未触发时（常见于 MCP 继承了 stderr 管道且忽略 stdin EOF），
+    // 给缓冲区短暂排空窗口后立刻清扫同会话与运行期快照中的残留子进程，避免干等完整 `stall_timeout`。
+    child.on("exit", (code) => {
+      if (settled || isWin || !child.pid) return;
+      exitSweepTimer = setTimeout(() => {
+        if (settled) return;
+        sweepChildTargetsSync(150);
+        exitForceFinishTimer = setTimeout(() => {
+          if (settled) return;
+          try { child.stdout?.destroy(); } catch { /* 忽略销毁异常 */ }
+          try { child.stderr?.destroy(); } catch { /* 忽略销毁异常 */ }
+          void finish(code ?? 1);
+        }, 300);
+        exitForceFinishTimer.unref?.();
+      }, 100);
+      exitSweepTimer.unref?.();
+    });
+    child.on("close", (code) => { void finish(code ?? 1); });
   });
 }

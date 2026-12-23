@@ -519,9 +519,10 @@ async function runRedTeamViaHc({
   let launched = false;
   let keepTerminalAlive = false;
   let cleaned = false;
+  let terminalPid = null;
 
   // 单一幂等清理入口：仅由编排器在抓取完诊断后统一执行，绝不在 watcher 内重复清理或破坏读屏。
-  const cleanupTerminal = () => {
+  const cleanupTerminal = (cleanupOpts = {}) => {
     if (cleaned || !launched || keepTerminalAlive) return;
     cleaned = true;
     if (typeof options.hcCleaner === "function") {
@@ -533,7 +534,13 @@ async function runRedTeamViaHc({
       return;
     }
     try {
-      hcKill(terminalName, { ignoreMissing: true, env, platform });
+      hcKill(terminalName, {
+        ignoreMissing: true,
+        rootPid: terminalPid,
+        graceMs: cleanupOpts.graceMs ?? 200,
+        env,
+        platform,
+      });
     } catch {
       // 忽略 kill 失败，继续尝试 rm。
     }
@@ -544,7 +551,7 @@ async function runRedTeamViaHc({
     }
   };
 
-  const unregisterCleanup = registerParentCleanup(() => [], cleanupTerminal);
+  const unregisterCleanup = registerParentCleanup(() => [], () => cleanupTerminal({ graceMs: 0 }));
   const attemptStartedMs = Date.now();
 
   try {
@@ -564,7 +571,7 @@ async function runRedTeamViaHc({
       launched = true;
     } else {
       try {
-        hcRun({
+        const created = hcRun({
           name: terminalName,
           cwd: realRoot,
           bg: true,
@@ -576,9 +583,23 @@ async function runRedTeamViaHc({
           platform,
         });
         launched = true;
+        if (Number.isInteger(created?.pid) && created.pid > 1) {
+          terminalPid = created.pid;
+        } else {
+          // `hc run --json` 默认不返回 pid，启动后立即读一次留存根 PID，
+          // 确保即便终端提前自行退出，收尾仍可按会话 SID 清扫被收养的跨 PGID MCP 孤儿。
+          try {
+            const probed = hcProbeTerminal(terminalName, { env, platform });
+            if (Number.isInteger(probed.info?.pid) && probed.info.pid > 1) {
+              terminalPid = probed.info.pid;
+            }
+          } catch {
+            // 忽略初始探测异常，hcKill 执行前仍会再探测一次。
+          }
+        }
       } catch {
         // `hc run` 可能已拉起进程后在持久化阶段失败，尝试按名回收防止重复扣费/孤儿残留。
-        try { hcKill(terminalName, { ignoreMissing: true, env, platform }); } catch { /* 忽略 */ }
+        try { hcKill(terminalName, { ignoreMissing: true, rootPid: terminalPid, graceMs: 0, env, platform }); } catch { /* 忽略 */ }
         try { hcRm(terminalName, { ignoreMissing: true, env, platform }); } catch { /* 忽略 */ }
         return null;
       }

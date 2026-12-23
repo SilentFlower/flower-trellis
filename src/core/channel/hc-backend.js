@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { captureProcessTree, sweepProcessTreeSync } from "./process-tree.js";
 
 const TERMINAL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const NESTED_HOST_ENV_KEYS = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"];
@@ -419,20 +420,70 @@ export function hcInterrupt(target, options = {}) {
 }
 
 /**
- * 终止运行中的 `herdr-core` 终端进程（默认真实抛错，仅显式 `ignoreMissing: true` 且目标已不存在时返回 null）。
+ * 终止运行中的 `herdr-core` 终端进程并清扫跨进程组残留后代（默认真实抛错，仅显式 `ignoreMissing: true` 且目标已不存在时返回 null）。
+ *
+ * 为什么在 `hc kill` 前后额外快照并清扫后代进程树：
+ * `hc kill` 仅向终端前台进程组发挂断/终止信号；Codex 等 CLI 启动 stdio MCP 时会将其放进独立 `PGID`
+ * （如 `npx -> sh -> node` 三层套壳），若不先快照根进程后代并在 `hc kill` 后按 `PGID`/`SID` 补清，
+ * 这些 MCP 进程会逃逸并被 `systemd --user` 收养常驻后台。
  *
  * @param {string} target 终端名或地址
- * @param {{ignoreMissing?:boolean,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function}} [options] 选项
+ * @param {{ignoreMissing?:boolean,rootPid?:number|null,graceMs?:number,env?:NodeJS.ProcessEnv,platform?:NodeJS.Platform,spawnSyncImpl?:Function,processTreeImpl?:{captureProcessTree?:Function,sweepProcessTreeSync?:Function}}} [options] 选项
  * @returns {object|null} 终态终端对象
  */
 export function hcKill(target, options = {}) {
+  const platform = options.platform || process.platform;
+  const isRemoteTarget = typeof target === "string" && target.includes("/");
+  const hasCustomTree = Boolean(options.processTreeImpl && typeof options.processTreeImpl === "object");
+  // 单元测试注入 mock `spawnSyncImpl` 或目标为远端终端（`machine/t7`）时跳过本地宿主机进程探测，防止假 PID 或远端 PID 误伤本机进程。
+  const shouldSweepHostTree = !isRemoteTarget && (hasCustomTree || (typeof options.spawnSyncImpl !== "function" && platform !== "win32"));
+  const captureFn = options.processTreeImpl?.captureProcessTree || captureProcessTree;
+  const sweepFn = options.processTreeImpl?.sweepProcessTreeSync || sweepProcessTreeSync;
+
+  let snapshot = null;
+  if (shouldSweepHostTree) {
+    let rootPid = Number.isInteger(options.rootPid) && options.rootPid > 1 ? options.rootPid : null;
+    try {
+      const probed = hcProbeTerminal(target, options);
+      if (Number.isInteger(probed.info?.pid) && probed.info.pid > 1) {
+        rootPid = probed.info.pid;
+      }
+    } catch {
+      // 探测异常时不阻断主 kill 流程，回退使用调用方传入的 rootPid。
+    }
+    if (rootPid) {
+      try {
+        snapshot = captureFn(rootPid, { includeSession: true, platform });
+      } catch {
+        snapshot = { rootPid, includeSession: true, entries: [], pids: [], pgids: [], sessionIds: [rootPid] };
+      }
+    }
+  }
+
+  let result = null;
+  // 只要已从本地 `hc get` 或调用方 `rootPid` 拿到归属快照，即使随后 `hc kill` 遇守护进程 IPC 超时，
+  // `finally` 仍必须对本地残留进程树执行清扫，防止 Provider 与 MCP 继续在后台失控运行。
+  let shouldSweep = Boolean(snapshot);
   try {
-    return execHcJson(["kill", "--json", target], { ...options, timeoutMs: 15_000 });
+    result = execHcJson(["kill", "--json", target], { ...options, timeoutMs: 15_000 });
+    shouldSweep = true;
+    if (shouldSweepHostTree && !snapshot && Number.isInteger(result?.pid) && result.pid > 1) {
+      snapshot = { rootPid: result.pid, includeSession: true, entries: [], pids: [], pgids: [], sessionIds: [result.pid] };
+    }
+    return result;
   } catch (err) {
     if (options.ignoreMissing && /not found|no such terminal|unknown terminal/i.test(String(err?.message || ""))) {
       return null;
     }
     throw err;
+  } finally {
+    if (shouldSweepHostTree && shouldSweep && snapshot) {
+      try {
+        sweepFn(snapshot, { graceMs: options.graceMs ?? 200, platform });
+      } catch {
+        // 残留清扫失败不覆写主 kill 结果。
+      }
+    }
   }
 }
 

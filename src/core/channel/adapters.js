@@ -366,14 +366,13 @@ export function buildInteractiveProviderInvocation(spec) {
   } else if (provider === "claude") {
     args = [];
     if (readOnly) {
-      // 只读红队附加 `--strict-mcp-config` 跳过项目 `.mcp.json` 审批屏并阻断借外部可写 MCP 越界；
-      // 附加 `--permission-mode dontAsk` 使未授权动作直接拒绝而不卡交互权限弹窗。
+      // 只读红队限定内置只读工具白名单并附加 `--permission-mode dontAsk` 使未授权动作直接拒绝而不卡交互弹窗；
+      // 不干涉用户 MCP 配置（与 Codex 保持一致，未批准 `.mcp.json` 确认屏交由 `mcp_review` 识别与降级，退出时整树清扫防泄漏）。
       args.push(
         "--tools",
         CLAUDE_READONLY_TOOLS,
         "--disallowedTools",
         CLAUDE_WRITE_TOOLS,
-        "--strict-mcp-config",
         "--permission-mode",
         "dontAsk",
       );
@@ -447,7 +446,6 @@ export function buildProviderInvocation(spec) {
         CLAUDE_READONLY_TOOLS,
         "--disallowedTools",
         CLAUDE_WRITE_TOOLS,
-        "--strict-mcp-config",
         "--permission-mode",
         "dontAsk",
       );

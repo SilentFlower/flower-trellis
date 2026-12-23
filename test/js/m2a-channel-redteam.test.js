@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -47,6 +47,12 @@ import { detectHcInstallTarget, ensureHerdrCoreInstalled, installHerdrCore } fro
 import { formatWindowsCmdCommand, runHeadlessTurn } from "../../src/core/channel/headless-runner.js";
 import { openInteractiveAgent, openObserveSplitPane } from "../../src/core/channel/open-tui.js";
 import {
+  captureProcessTree,
+  isPidAlive,
+  killProcessTree,
+  killProcessTreeSync,
+} from "../../src/core/channel/process-tree.js";
+import {
   buildHcIsolatedArgv,
   buildRecoveryHint,
   parseRedTeamVerdict,
@@ -56,6 +62,7 @@ import {
 import {
   computeJobAttention,
   getRedTeamJobStatus,
+  isOwnedRedTeamWorkerPid,
   listRedTeamJobs,
   recoverRedTeamJob,
   sendRedTeamJobMessage,
@@ -1128,14 +1135,14 @@ test("M2a 信任预检、TUI 阻塞屏极速识别/自愈、异构多故障同�
     "未完成首次引导的 Claude 配置不得预判为已信任",
   );
 
-  // 2b. Claude 只读调用默认附带 --strict-mcp-config 与 --permission-mode dontAsk（避免 .mcp.json 确认屏与权限弹窗）。
+  // 2b. Claude 只读调用保留内置只读白名单与 --permission-mode dontAsk，不再附带 --strict-mcp-config 干涉用户 MCP。
   const claudeInteractiveRo = buildInteractiveProviderInvocation({
     provider: "claude",
     cwd: trustedChild,
     readOnly: true,
     prompt: "Audit",
   });
-  assert.ok(claudeInteractiveRo.args.includes("--strict-mcp-config"));
+  assert.equal(claudeInteractiveRo.args.includes("--strict-mcp-config"), false);
   assert.ok(claudeInteractiveRo.args.includes("--permission-mode"));
   assert.ok(claudeInteractiveRo.args.includes("dontAsk"));
   const claudeHeadlessRo = buildProviderInvocation({
@@ -1143,7 +1150,7 @@ test("M2a 信任预检、TUI 阻塞屏极速识别/自愈、异构多故障同�
     cwd: trustedChild,
     readOnly: true,
   });
-  assert.ok(claudeHeadlessRo.args.includes("--strict-mcp-config"));
+  assert.equal(claudeHeadlessRo.args.includes("--strict-mcp-config"), false);
   assert.ok(claudeHeadlessRo.args.includes("dontAsk"));
 
   // 3. Codex + Claude 全类 TUI 阻塞屏高精度识别。
@@ -2645,6 +2652,512 @@ test("M2a 异步红队 `list`/`ls`/`help` 纯只读查询与未知子命令防�
   assert.equal(escapedRun.status, 0, escapedRun.stderr);
   assert.equal(JSON.parse(escapedRun.stdout).verdict, "PASS");
   assert.equal(fs.existsSync(recordFile), true);
+});
+
+test("M2a 跨 PGID 与会话级进程树防泄漏：快照拓扑保护、hcKill 前后清扫、killProcessTree 与无头退出回收", async (t) => {
+  // 1. 纯逻辑拓扑测试：覆盖跨 PGID MCP 子树、已收养同会话孤儿、严格保护自身与祖先进程组/会话。
+  const fakeRows = [
+    { pid: 100, ppid: 1, pgid: 100, sid: 100 }, // 宿主祖先
+    { pid: 200, ppid: 100, pgid: 100, sid: 100 }, // 当前进程 selfPid
+    { pid: 262, ppid: 1, pgid: 262, sid: 262 }, // systemd --user subreaper
+    { pid: 500, ppid: 200, pgid: 500, sid: 500 }, // codex 根进程（独立会话首领）
+    { pid: 501, ppid: 500, pgid: 500, sid: 500 }, // 同 PGID 普通子进程
+    { pid: 510, ppid: 500, pgid: 510, sid: 500 }, // 跨 PGID 的 MCP npm exec
+    { pid: 511, ppid: 510, pgid: 510, sid: 500 }, // MCP sh
+    { pid: 512, ppid: 511, pgid: 510, sid: 500 }, // MCP node
+    { pid: 520, ppid: 262, pgid: 520, sid: 500 }, // 已被 systemd --user 收养的同会话孤儿
+    { pid: 900, ppid: 262, pgid: 900, sid: 900 }, // 无关后台进程
+  ];
+  const snapLive = captureProcessTree(500, {
+    platform: "linux",
+    selfPid: 200,
+    includeSession: true,
+    processRows: fakeRows,
+  });
+  assert.deepEqual([...snapLive.pids].sort((a, b) => a - b), [500, 501, 510, 511, 512, 520]);
+  assert.equal(snapLive.pids.includes(200), false);
+  assert.equal(snapLive.pids.includes(100), false);
+  assert.equal(snapLive.pids.includes(262), false);
+  assert.equal(snapLive.pids.includes(900), false);
+  assert.equal(snapLive.pgids[snapLive.pgids.length - 1], 500, "根 PGID 必须排在子 PGID 之后发信号");
+  assert.deepEqual([...snapLive.pgids].sort((a, b) => a - b), [500, 510, 520]);
+
+  // 1b. 根进程已退出的场景（仅剩被 systemd --user 收养的同会话孤儿）：includeSession 必须精准找回且不误伤无关进程。
+  const postExitRows = fakeRows.filter((r) => r.pid !== 500 && r.pid !== 501);
+  const snapAfterExit = captureProcessTree(500, {
+    platform: "linux",
+    selfPid: 200,
+    includeSession: true,
+    processRows: postExitRows,
+  });
+  assert.deepEqual([...snapAfterExit.pids].sort((a, b) => a - b), [510, 511, 512, 520]);
+  assert.deepEqual([...snapAfterExit.pgids].sort((a, b) => a - b), [510, 520]);
+
+  // 1c. 非 detached 子进程与自身共享 PGID/SID 时，绝不能把自身 PGID/SID 纳入待杀集合。
+  const sharedPgRows = [
+    { pid: 100, ppid: 1, pgid: 100, sid: 100 },
+    { pid: 200, ppid: 100, pgid: 100, sid: 100 },
+    { pid: 250, ppid: 200, pgid: 100, sid: 100 },
+    { pid: 260, ppid: 250, pgid: 260, sid: 100 },
+    { pid: 270, ppid: 100, pgid: 100, sid: 100 }, // 宿主其他同组兄弟进程
+  ];
+  const snapShared = captureProcessTree(250, {
+    platform: "linux",
+    selfPid: 200,
+    includeSession: false,
+    processRows: sharedPgRows,
+  });
+  assert.deepEqual([...snapShared.pids].sort((a, b) => a - b), [250, 260]);
+  assert.deepEqual(snapShared.pgids, [260]);
+  assert.deepEqual(snapShared.sessionIds, []);
+
+  // 1d. P1-1 回归：非组长进程落在外部其他进程的 PGID 中时（如 PID 复用落入无关应用进程组），
+  //     绝不可反推展开外部组长 490 及其兄弟进程 501。
+  const externalPgRows = [
+    { pid: 100, ppid: 1, pgid: 100, sid: 100 },
+    { pid: 200, ppid: 100, pgid: 100, sid: 100 },
+    { pid: 490, ppid: 1, pgid: 490, sid: 490 },
+    { pid: 500, ppid: 490, pgid: 490, sid: 490 },
+    { pid: 501, ppid: 490, pgid: 490, sid: 490 },
+  ];
+  const snapExternalPg = captureProcessTree(500, {
+    platform: "linux",
+    selfPid: 200,
+    includeSession: false,
+    processRows: externalPgRows,
+  });
+  assert.deepEqual(snapExternalPg.pids, [500]);
+  assert.deepEqual(snapExternalPg.pgids, []);
+  assert.equal(snapExternalPg.pids.includes(490), false);
+  assert.equal(snapExternalPg.pids.includes(501), false);
+
+  // 1e. Round 2 P1-1 回归：中间启动器 510 派生独立 SID 子进程 520 后先退出，
+  //     基于 previousSnapshot 刷新必须保留仍存活的 520，同时自然淘汰已退出的 510 与短命会话 530。
+  const round2Step1 = [
+    { pid: 100, ppid: 1, pgid: 100, sid: 100 },
+    { pid: 200, ppid: 100, pgid: 100, sid: 100 },
+    { pid: 262, ppid: 1, pgid: 262, sid: 262 },
+    { pid: 500, ppid: 200, pgid: 500, sid: 500 },
+    { pid: 510, ppid: 500, pgid: 510, sid: 500 }, // 中间启动器
+    { pid: 520, ppid: 510, pgid: 520, sid: 520 }, // 独立 SID 后台 MCP
+    { pid: 530, ppid: 500, pgid: 530, sid: 530 }, // 短命独立 SID 工具
+  ];
+  const r2Snap1 = captureProcessTree(500, {
+    platform: "linux",
+    selfPid: 200,
+    includeSession: true,
+    processRows: round2Step1,
+  });
+  assert.deepEqual([...r2Snap1.pids].sort((a, b) => a - b), [500, 510, 520, 530]);
+  assert.deepEqual([...r2Snap1.sessionIds].sort((a, b) => a - b), [500, 520, 530]);
+
+  const round2Step2 = [
+    { pid: 100, ppid: 1, pgid: 100, sid: 100 },
+    { pid: 200, ppid: 100, pgid: 100, sid: 100 },
+    { pid: 262, ppid: 1, pgid: 262, sid: 262 },
+    { pid: 500, ppid: 200, pgid: 500, sid: 500 },
+    { pid: 520, ppid: 262, pgid: 520, sid: 520 }, // 510 与 530 已退出，520 被 262 收养仍存活
+  ];
+  const r2Snap2 = captureProcessTree(500, {
+    platform: "linux",
+    selfPid: 200,
+    includeSession: true,
+    previousSnapshot: r2Snap1,
+    processRows: round2Step2,
+  });
+  assert.deepEqual([...r2Snap2.pids].sort((a, b) => a - b), [500, 520]);
+  assert.deepEqual([...r2Snap2.sessionIds].sort((a, b) => a - b), [500, 520]);
+
+  // 1f. Round 2 P1-2 回归：Windows worker PID 归属校验走 PowerShell CIM 且查询失败 fail-closed，绝不盲放行。
+  assert.equal(
+    isOwnedRedTeamWorkerPid(4321, "rt-win-1", "C:\\Repo\\.trellis\\.runtime\\red-team\\jobs\\rt-win-1", {
+      platform: "win32",
+      spawnSyncImpl: () => ({
+        status: 0,
+        stdout: "\"C:\\Program Files\\nodejs\\node.exe\" \"C:\\Repo\\src\\core\\channel\\red-team-worker.js\" \"C:\\Repo\\.trellis\\.runtime\\red-team\\jobs\\rt-win-1\"\r\n",
+      }),
+    }),
+    true,
+  );
+  assert.equal(
+    isOwnedRedTeamWorkerPid(4321, "rt-win-1", "C:\\Repo\\.trellis\\.runtime\\red-team\\jobs\\rt-win-1", {
+      platform: "win32",
+      spawnSyncImpl: () => ({ status: 0, stdout: "\"C:\\Windows\\System32\\notepad.exe\"\r\n" }),
+    }),
+    false,
+  );
+  assert.equal(
+    isOwnedRedTeamWorkerPid(4321, "rt-win-1", "C:\\Repo\\.trellis\\.runtime\\red-team\\jobs\\rt-win-1", {
+      platform: "win32",
+      spawnSyncImpl: () => ({ status: 1, stdout: "", error: new Error("powershell unavailable") }),
+    }),
+    false,
+  );
+
+  // 2. hcKill 前后清扫时序：先 hc get 拿根 PID -> captureProcessTree -> hc kill -> sweepProcessTreeSync。
+  const hcBin = path.join(makeTempDir(t, "ft-hckill-bin-"), "hc");
+  fs.writeFileSync(hcBin, "", "utf8");
+  const events = [];
+  const mockKillSpawn = (_bin, args) => {
+    events.push(`hc:${args[0]}`);
+    if (args[0] === "get") {
+      return { status: 0, stdout: JSON.stringify({ name: "ft-rt-leak", state: "live", pid: 7777 }), stderr: "" };
+    }
+    if (args[0] === "kill") {
+      return { status: 0, stdout: JSON.stringify({ name: "ft-rt-leak", state: "finished" }), stderr: "" };
+    }
+    return { status: 0, stdout: "{}", stderr: "" };
+  };
+  const mockSnap = { rootPid: 7777, includeSession: true, entries: [{ pid: 7788, pgid: 7788, sid: 7777 }], pids: [7788], pgids: [7788], sessionIds: [7777] };
+  const killRes = hcKill("ft-rt-leak", {
+    env: { FLOWER_HC_BIN: hcBin },
+    platform: "linux",
+    spawnSyncImpl: mockKillSpawn,
+    processTreeImpl: {
+      captureProcessTree: (pid, opts) => {
+        events.push(`capture:${pid}:${Boolean(opts?.includeSession)}`);
+        return mockSnap;
+      },
+      sweepProcessTreeSync: (snap, opts) => {
+        events.push(`sweep:${snap.rootPid}:${opts?.graceMs}`);
+        return true;
+      },
+    },
+  });
+  assert.equal(killRes.state, "finished");
+  assert.deepEqual(events, ["hc:get", "capture:7777:true", "hc:kill", "sweep:7777:200"]);
+
+  // 2b. 终端已提前退出且被 hc 移除时，只要调用方留存了 rootPid，ignoreMissing 路径仍必须清扫残留孤儿。
+  const missingEvents = [];
+  const missingRes = hcKill("ft-rt-gone", {
+    ignoreMissing: true,
+    rootPid: 8888,
+    graceMs: 0,
+    env: { FLOWER_HC_BIN: hcBin },
+    platform: "linux",
+    spawnSyncImpl: (_bin, args) => {
+      missingEvents.push(`hc:${args[0]}`);
+      return { status: 1, stdout: "", stderr: JSON.stringify({ error: { message: "terminal not found" } }) };
+    },
+    processTreeImpl: {
+      captureProcessTree: (pid) => {
+        missingEvents.push(`capture:${pid}`);
+        return { rootPid: pid, includeSession: true, entries: [], pids: [], pgids: [], sessionIds: [pid] };
+      },
+      sweepProcessTreeSync: (snap, opts) => {
+        missingEvents.push(`sweep:${snap.rootPid}:${opts?.graceMs}`);
+        return true;
+      },
+    },
+  });
+  assert.equal(missingRes, null);
+  assert.deepEqual(missingEvents, ["hc:get", "capture:8888", "hc:kill", "sweep:8888:0"]);
+
+  // 2c. P1-4 回归：`hc get` 已取得本地归属快照后若 `hc kill` 遇守护进程 IPC 超时，
+  //     仍必须执行本地进程树清扫兜底并透传错误；远端目标（`machine/t7`）则严禁扫描或清扫本机 PID。
+  const ipcEvents = [];
+  assert.throws(
+    () => hcKill("ft-rt-timeout", {
+      env: { FLOWER_HC_BIN: hcBin },
+      platform: "linux",
+      spawnSyncImpl: (_bin, args) => {
+        ipcEvents.push(`hc:${args[0]}`);
+        if (args[0] === "get") {
+          return { status: 0, stdout: JSON.stringify({ name: "ft-rt-timeout", state: "live", pid: 9999 }), stderr: "" };
+        }
+        return { status: null, error: new Error("ETIMEDOUT"), stdout: "", stderr: "" };
+      },
+      processTreeImpl: {
+        captureProcessTree: (pid) => {
+          ipcEvents.push(`capture:${pid}`);
+          return { rootPid: pid, includeSession: true, entries: [{ pid: 9999, pgid: 9999, sid: 9999 }], pids: [9999], pgids: [9999], sessionIds: [9999] };
+        },
+        sweepProcessTreeSync: (snap) => {
+          ipcEvents.push(`sweep:${snap.rootPid}`);
+          return true;
+        },
+      },
+    }),
+    /ETIMEDOUT/,
+  );
+  assert.deepEqual(ipcEvents, ["hc:get", "capture:9999", "hc:kill", "sweep:9999"]);
+
+  const remoteEvents = [];
+  const remoteRes = hcKill("remote-box/t7", {
+    env: { FLOWER_HC_BIN: hcBin },
+    platform: "linux",
+    spawnSyncImpl: (_bin, args) => {
+      remoteEvents.push(`hc:${args[0]}`);
+      return { status: 0, stdout: JSON.stringify({ name: "remote-box/t7", state: "finished", pid: 42 }), stderr: "" };
+    },
+    processTreeImpl: {
+      captureProcessTree: () => {
+        remoteEvents.push("capture");
+        return null;
+      },
+      sweepProcessTreeSync: () => {
+        remoteEvents.push("sweep");
+        return false;
+      },
+    },
+  });
+  assert.equal(remoteRes.state, "finished");
+  assert.deepEqual(remoteEvents, ["hc:kill"]);
+
+  // 3. 真实 POSIX 子进程回归（跳过 Windows）：验证跨 PGID 孤儿在 killProcessTree / headless 正常退出 / stderr 占管场景下零泄漏。
+  if (process.platform === "win32") return;
+
+  const tmp = makeTempDir(t, "ft-leak-real-");
+  const repo = path.join(tmp, "repo");
+  fs.mkdirSync(repo, { recursive: true });
+  initGitRepo(repo);
+
+  const waitForPidFile = async (file, timeoutMs = 4000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (fs.existsSync(file)) {
+        const raw = fs.readFileSync(file, "utf8").trim();
+        if (raw) return JSON.parse(raw);
+      }
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    throw new Error(`等待 PID 文件超时:${file}`);
+  };
+
+  // 3a. detached 父进程通过 bash -m 在同会话新建独立 PGID（模拟 Codex setpgid 启动 MCP），再派生孙进程；
+  //     killProcessTree 必须将父进程、独立 PGID 子进程与孙进程全部清零。
+  const treePidFile = path.join(tmp, "tree-pids.json");
+  const treeParent = spawn(
+    process.execPath,
+    [
+      "-e",
+      `const { spawn } = require("node:child_process");
+       const fs = require("node:fs");
+       // 新建独立 PGID 子树（detached: true 创建独立会话与 PGID，验证跨 PGID + 跨 SID 后代遍历）
+       const sub = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000);"], { detached: true, stdio: "ignore" });
+       fs.writeFileSync(${JSON.stringify(treePidFile)}, JSON.stringify({ parent: process.pid, sub: sub.pid }));
+       setInterval(() => {}, 10000);`,
+    ],
+    { detached: true, stdio: "ignore" },
+  );
+  t.after(() => {
+    try { killProcessTreeSync(treeParent.pid, { includeSession: true }); } catch {}
+    if (fs.existsSync(treePidFile)) {
+      try {
+        const p = JSON.parse(fs.readFileSync(treePidFile, "utf8"));
+        if (p?.sub) killProcessTreeSync(p.sub, { includeSession: true });
+      } catch {}
+    }
+  });
+  const treePids = await waitForPidFile(treePidFile);
+  assert.equal(isPidAlive(treePids.parent), true);
+  assert.equal(isPidAlive(treePids.sub), true);
+  await killProcessTree(treePids.parent, { graceMs: 150, includeSession: true });
+  assert.equal(isPidAlive(treePids.parent), false, "根进程应被回收");
+  assert.equal(isPidAlive(treePids.sub), false, "跨 PGID 后代进程绝不能逃逸残留");
+
+  // 3b. 无头正常退出（含独立 PGID 同会话孤儿 + 继承 stderr 管道占管）：
+  //     利用 bash -m（job control 为后台任务独立 setpgid 但保持同 SID，与 Codex 启动 stdio MCP 的行为一致）。
+  const hasBash = spawnSync("bash", ["-c", "exit 0"]).status === 0;
+  if (hasBash) {
+    for (const holdStderr of [false, true]) {
+      const orphanPidFile = path.join(tmp, `orphan-${holdStderr ? "stderr" : "quiet"}.json`);
+      const stubScript = path.join(tmp, `codex-orphan-${holdStderr ? "stderr" : "quiet"}.mjs`);
+      // 注意：用 bash -m 启动跨 PGID 后台子进程，使其忽略 stdin EOF 持续存活；
+      // 主桩进程输出 VERDICT: PASS 后立刻自然 exit 0。
+      const bashBody = holdStderr
+        ? `node -e 'process.stdin.resume(); setInterval(() => {}, 10000);' </dev/null >/dev/null & echo $!`
+        : `node -e 'process.stdin.resume(); setInterval(() => {}, 10000);' </dev/null >/dev/null 2>/dev/null & echo $!`;
+      fs.writeFileSync(
+        stubScript,
+        `import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+const out = spawnSync("bash", ["-m", "-c", ${JSON.stringify(bashBody)}], {
+  encoding: "utf8",
+  stdio: ["ignore", "pipe", ${holdStderr ? '"inherit"' : '"ignore"'}],
+});
+const orphanPid = Number.parseInt(String(out.stdout || "").trim().split(/\\s+/).pop(), 10);
+fs.writeFileSync(${JSON.stringify(orphanPidFile)}, JSON.stringify({ stubPid: process.pid, orphanPid }));
+console.log(JSON.stringify({ type: "thread.started", thread_id: "cx-orphan-1" }));
+console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "OK\\nVERDICT: PASS" } }));
+process.exit(0);
+`,
+        "utf8",
+      );
+      t.after(() => {
+        if (fs.existsSync(orphanPidFile)) {
+          try {
+            const info = JSON.parse(fs.readFileSync(orphanPidFile, "utf8"));
+            if (Number.isInteger(info?.orphanPid)) process.kill(info.orphanPid, "SIGKILL");
+          } catch {}
+        }
+      });
+
+      const started = Date.now();
+      const res = await runHeadlessTurn({
+        provider: "codex",
+        cwd: repo,
+        prompt: "Check orphan cleanup",
+        readOnly: true,
+        stallTimeoutSec: 5,
+        hardTimeoutSec: 8,
+        env: {
+          ...process.env,
+          FLOWER_CHANNEL_CODEX_BIN: stubScript,
+        },
+      });
+      const elapsedMs = Date.now() - started;
+      assert.equal(res.exitCode, 0, `holdStderr=${holdStderr} 应正常退出: ${res.error}`);
+      assert.match(res.output, /VERDICT: PASS/);
+      assert.ok(elapsedMs < 3500, `holdStderr=${holdStderr} 不得被孤儿拖入超时（实际 ${elapsedMs}ms）`);
+
+      const info = JSON.parse(fs.readFileSync(orphanPidFile, "utf8"));
+      assert.ok(Number.isInteger(info.orphanPid) && info.orphanPid > 1);
+      assert.equal(
+        isPidAlive(info.orphanPid),
+        false,
+        `holdStderr=${holdStderr} 退出后跨 PGID 同会话孤儿（pid=${info.orphanPid}）必须已关闭`,
+      );
+    }
+  }
+
+  // 3c. P1-3 & Round 2 P1-1 回归：无头 Provider 经中间启动器派生跨 SID（detached: true）MCP 孙进程，
+  //     中间启动器立刻退出且 Provider 跨过 1.5s 快照刷新周期后自然退出，收尾仍必须将其清零。
+  const crossSidPidFile = path.join(tmp, "cross-sid-orphan.json");
+  const crossSidStub = path.join(tmp, "codex-cross-sid.mjs");
+  fs.writeFileSync(
+    crossSidStub,
+    `import { spawn } from "node:child_process";
+import fs from "node:fs";
+const pidFile = ${JSON.stringify(crossSidPidFile)};
+const launcher = spawn(
+  process.execPath,
+  [
+    "-e",
+    \`const { spawn } = require("node:child_process");
+     const fs = require("node:fs");
+     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000);"], { detached: true, stdio: "ignore" });
+     child.unref();
+     fs.writeFileSync(${JSON.stringify(crossSidPidFile)}, JSON.stringify({ launcherPid: process.pid, childPid: child.pid }));
+     // 等待主桩发出首行触发采集后立即退出，使 child 在刷新周期前被 subreaper 收养
+     setTimeout(() => process.exit(0), 250);\`,
+  ],
+  { stdio: "ignore" },
+);
+launcher.unref();
+const waitSpawn = setInterval(() => {
+  if (!fs.existsSync(pidFile)) return;
+  clearInterval(waitSpawn);
+  console.log(JSON.stringify({ type: "thread.started", thread_id: "cx-cross-sid-1" }));
+  setTimeout(() => {
+    console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "OK\\nVERDICT: PASS" } }));
+    process.exit(0);
+  }, 1850);
+}, 20);
+`,
+    "utf8",
+  );
+  t.after(() => {
+    if (fs.existsSync(crossSidPidFile)) {
+      try {
+        const p = JSON.parse(fs.readFileSync(crossSidPidFile, "utf8"));
+        if (Number.isInteger(p?.childPid)) killProcessTreeSync(p.childPid, { includeSession: true });
+      } catch {}
+    }
+  });
+  const crossSidRes = await runHeadlessTurn({
+    provider: "codex",
+    cwd: repo,
+    prompt: "Check cross-SID normal exit cleanup across refresh cycle",
+    readOnly: true,
+    stallTimeoutSec: 6,
+    hardTimeoutSec: 10,
+    env: { ...process.env, FLOWER_CHANNEL_CODEX_BIN: crossSidStub },
+  });
+  assert.equal(crossSidRes.exitCode, 0, crossSidRes.error);
+  const crossSidInfo = JSON.parse(fs.readFileSync(crossSidPidFile, "utf8"));
+  assert.equal(isPidAlive(crossSidInfo.childPid), false, "跨 1.5s 刷新周期且中间启动器先退后，跨 SID 孤儿仍必须清扫干净");
+
+  // 3d. P1-2 回归：无头超时时主 Provider 收到 SIGTERM 秒退，而跨 SID 子进程故意忽略 SIGTERM 且不继承管道；
+  //     `runHeadlessTurn` 必须等待异步宽限 + SIGKILL 完成后再 resolve，绝不可在强杀前提前返回。
+  const timeoutRacePidFile = path.join(tmp, "timeout-race.json");
+  const timeoutRaceStub = path.join(tmp, "codex-timeout-race.mjs");
+  fs.writeFileSync(
+    timeoutRaceStub,
+    `import { spawn } from "node:child_process";
+import fs from "node:fs";
+const stubborn = spawn(
+  process.execPath,
+  ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 10000);"],
+  { detached: true, stdio: "ignore" },
+);
+stubborn.unref();
+fs.writeFileSync(${JSON.stringify(timeoutRacePidFile)}, JSON.stringify({ stubPid: process.pid, stubbornPid: stubborn.pid }));
+console.log(JSON.stringify({ type: "thread.started", thread_id: "cx-timeout-race-1" }));
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 10000);
+`,
+    "utf8",
+  );
+  t.after(() => {
+    if (fs.existsSync(timeoutRacePidFile)) {
+      try {
+        const p = JSON.parse(fs.readFileSync(timeoutRacePidFile, "utf8"));
+        if (Number.isInteger(p?.stubbornPid)) killProcessTreeSync(p.stubbornPid, { includeSession: true });
+      } catch {}
+    }
+  });
+  const timeoutRaceRes = await runHeadlessTurn({
+    provider: "codex",
+    cwd: repo,
+    prompt: "Check timeout SIGKILL race",
+    readOnly: true,
+    stallTimeoutSec: 5,
+    hardTimeoutSec: 0.35,
+    env: { ...process.env, FLOWER_CHANNEL_CODEX_BIN: timeoutRaceStub },
+  });
+  assert.equal(timeoutRaceRes.exitCode, 124);
+  const timeoutRaceInfo = JSON.parse(fs.readFileSync(timeoutRacePidFile, "utf8"));
+  assert.equal(
+    isPidAlive(timeoutRaceInfo.stubbornPid),
+    false,
+    "超时返回时忽略 SIGTERM 的跨 SID 子进程必须已被等待并强杀",
+  );
+
+  // 3e. P1-1 回归：stopRedTeamJob 对历史终态作业或 PID 已复用的无关进程严禁误杀。
+  const innocent = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000);"], {
+    detached: true,
+    stdio: "ignore",
+  });
+  t.after(() => {
+    try { killProcessTreeSync(innocent.pid, { includeSession: true }); } catch {}
+  });
+  assert.equal(isPidAlive(innocent.pid), true);
+  for (const [jobId, status] of [["rt-reused-done", "completed"], ["rt-reused-live", "running"]]) {
+    const jobDir = path.join(repo, ".trellis", ".runtime", "red-team", "jobs", jobId);
+    fs.mkdirSync(jobDir, { recursive: true });
+    writeRedTeamJobRecord(path.join(jobDir, "job.json"), {
+      schemaVersion: 1,
+      jobId,
+      projectRoot: repo,
+      status,
+      mode: "diff",
+      host: "claude",
+      provider: "codex",
+      pid: innocent.pid,
+      terminalName: null,
+      startedAt: new Date().toISOString(),
+      lastActivityAt: new Date().toISOString(),
+      finishedAt: status === "completed" ? new Date().toISOString() : null,
+      result: status === "completed" ? { ok: true, exitCode: 0, verdict: "PASS" } : null,
+    });
+    stopRedTeamJob(repo, jobId, { reason: "reused pid check" });
+    assert.equal(isPidAlive(innocent.pid), true, `status=${status} 下无关复用 PID 不得被误杀`);
+    if (status === "running") {
+      const evLog = fs.readFileSync(path.join(jobDir, "events.jsonl"), "utf8");
+      assert.match(evLog, /worker_identity_unverified/);
+    }
+  }
 });
 
 

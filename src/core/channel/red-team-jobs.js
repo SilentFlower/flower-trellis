@@ -9,7 +9,7 @@
  *    `send` 实时双向干预（`hc send` 或无头 `sessionId` 无缝续接）以及 `recover` 一键自愈。
  */
 import crypto from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,7 @@ import { assertOrdinaryProjectRoot, atomicWriteFile, resolveSafeProjectPath } fr
 import { detectInheritedHostModel, probeProviderAvailability } from "./adapters.js";
 import { readChannelAndRedTeamConfig } from "./config.js";
 import { hcKill, hcProbeTerminal, hcRead, hcRm, hcSend } from "./hc-backend.js";
-import { isPidAlive, killProcessTree } from "./process-tree.js";
+import { isPidAlive, killProcessTreeSync } from "./process-tree.js";
 import { buildRecoveryHint, detectCurrentHost, resolveRedTeamCandidates } from "./red-team.js";
 import { INTERACTIVE_BLOCKER_KINDS } from "./trust-check.js";
 
@@ -752,6 +752,72 @@ export async function waitRedTeamJob(projectRoot, jobRef = "last", options = {})
   }
 }
 
+function readProcessCommandLine(pid, platform = process.platform, spawnSyncImpl = spawnSync) {
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  if (platform === "win32") {
+    // Windows 统一经 PowerShell CIM 查询目标进程命令行（不依赖已弃用的 wmic），
+    // 查询失败返回 null 触发 fail-closed，绝不盲目对复用 PID 执行 `taskkill /T /F`。
+    const res = spawnSyncImpl(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`,
+      ],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 3000,
+        windowsHide: true,
+      },
+    );
+    if (res.error || res.status !== 0 || !res.stdout) return null;
+    return String(res.stdout).trim() || null;
+  }
+  if (platform === "linux" && spawnSyncImpl === spawnSync) {
+    try {
+      const raw = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
+      const joined = raw.split("\0").filter(Boolean).join(" ").trim();
+      if (joined) return joined;
+    } catch {
+      // 回退 ps 读取。
+    }
+  }
+  const res = spawnSyncImpl("ps", ["-o", "args=", "-p", String(pid)], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: 2000,
+  });
+  if (res.error || res.status !== 0 || !res.stdout) return null;
+  return String(res.stdout).trim() || null;
+}
+
+/**
+ * 校验目标 PID 是否仍对应当前红队作业的 `red-team-worker.js` 进程，防止 PID 被系统复用后误杀无关应用（全平台 fail-closed）。
+ *
+ * @param {number} pid 目标进程 ID
+ * @param {string} jobId 作业 ID
+ * @param {string} jobDir 作业目录
+ * @param {{platform?:NodeJS.Platform,spawnSyncImpl?:Function,readProcessCommandLineImpl?:Function}} [options] 校验选项
+ * @returns {boolean} 归属校验是否通过
+ */
+export function isOwnedRedTeamWorkerPid(pid, jobId, jobDir, options = {}) {
+  const platform = options.platform || process.platform;
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false;
+  const cmdline = typeof options.readProcessCommandLineImpl === "function"
+    ? options.readProcessCommandLineImpl(pid, platform)
+    : readProcessCommandLine(pid, platform, options.spawnSyncImpl || spawnSync);
+  if (!cmdline || typeof cmdline !== "string") return false;
+  if (platform === "win32") {
+    const lower = cmdline.toLowerCase();
+    return lower.includes("red-team-worker.js")
+      && (lower.includes(String(jobDir || "").toLowerCase()) || lower.includes(String(jobId || "").toLowerCase()));
+  }
+  return cmdline.includes("red-team-worker.js")
+    && (cmdline.includes(jobDir) || cmdline.includes(jobId));
+}
+
 /**
  * 终止运行中的红队异步作业并清理其关联 `hc` 终端。
  *
@@ -769,7 +835,7 @@ export function stopRedTeamJob(projectRoot, jobRef = "last", options = {}) {
   const nextStatus = options.nextStatus || "stopped";
 
   // 已进入终态（如 completed / failed / stopped / superseded）的作业不覆写状态与 result，
-  // 防止已产出的合法 VERDICT 被迟到的 stop 抹除，仅做残留进程/终端兜底回收。
+  // 且绝不再触碰历史 `job.pid`（防止旧 PID 被系统复用后误杀无关进程），仅对残留命名 hc 终端做清理。
   const alreadyTerminal = TERMINAL_JOB_STATUSES.has(job.status);
   let updated = job;
   if (!alreadyTerminal) {
@@ -787,12 +853,35 @@ export function stopRedTeamJob(projectRoot, jobRef = "last", options = {}) {
     appendRedTeamJobEvent(paths.eventsFile, { type: "job_stopped", nextStatus, reason: options.reason || null });
   }
 
-  if (job.pid && job.pid !== process.pid && isPidAlive(job.pid)) {
-    killProcessTree(job.pid, { graceMs: 150 });
-  }
+  // 先清理 hc 托管终端（趁终端尚在时快照并清扫跨 PGID MCP 后代；若 hc kill 遇 IPC 异常，保留告警事件便于诊断），
+  // 再对非终态活跃作业校验 worker 身份后同步收尾整棵进程树，避免异步 SIGKILL 定时器因 CLI 退出而丢失。
   if (job.terminalName) {
-    try { hcKill(job.terminalName, { ignoreMissing: true, env, platform }); } catch { /* 忽略 */ }
+    try {
+      hcKill(job.terminalName, { ignoreMissing: true, env, platform });
+    } catch (err) {
+      appendRedTeamJobEvent(paths.eventsFile, {
+        type: "cleanup_warning",
+        terminalName: job.terminalName,
+        error: err?.message || String(err),
+      });
+    }
     try { hcRm(job.terminalName, { ignoreMissing: true, env, platform }); } catch { /* 忽略 */ }
+  }
+  if (!alreadyTerminal && job.pid && job.pid !== process.pid && isPidAlive(job.pid)) {
+    const owned = isOwnedRedTeamWorkerPid(job.pid, job.jobId || paths.jobId, paths.jobDir, {
+      platform,
+      spawnSyncImpl: options.spawnSyncImpl,
+      readProcessCommandLineImpl: options.readProcessCommandLineImpl,
+    });
+    if (owned) {
+      killProcessTreeSync(job.pid, { includeSession: true, graceMs: 150 });
+    } else {
+      appendRedTeamJobEvent(paths.eventsFile, {
+        type: "cleanup_warning",
+        pid: job.pid,
+        reason: "worker_identity_unverified",
+      });
+    }
   }
   return updated;
 }

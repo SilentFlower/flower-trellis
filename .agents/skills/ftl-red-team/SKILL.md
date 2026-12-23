@@ -37,7 +37,7 @@ ftl red-team wait <jobId> --timeout <sec>
 
 | 提醒类型 (`attention.kind`) | 主 Agent 标准处置动作 |
 | --- | --- |
-| `trust_prompt` / `hooks_review` / `update_prompt` / `mcp_review` / `onboarding_prompt` / `api_key_prompt` / `permission_prompt` / `daemon_conflict`（显式 `--hc` 保活等待确认） | **不轻易丢掉 `hc` 围观**：先提示用户可执行 `ftl channel attach <terminal>` 完成一次确认（确认后原作业自动续跑）；若用户希望直接跳过或无人交互，主 Agent 执行 `ftl red-team recover <jobId> --headless` 立即自愈续跑（注：`auto` 模式已自动预检/自愈，Claude 只读模式默认带 `--strict-mcp-config --permission-mode dontAsk`，Codex 只读模式按 `features list` 探测自动关闭 `hooks`、`in_app_updates` 与启动更新检查）。 |
+| `trust_prompt` / `hooks_review` / `update_prompt` / `mcp_review` / `onboarding_prompt` / `api_key_prompt` / `permission_prompt` / `daemon_conflict`（显式 `--hc` 保活等待确认） | **不轻易丢掉 `hc` 围观**：先提示用户可执行 `ftl channel attach <terminal>` 完成一次确认（确认后原作业自动续跑）；若用户希望直接跳过或无人交互，主 Agent 执行 `ftl red-team recover <jobId> --headless` 立即自愈续跑（注：`auto` 模式已自动预检/自愈，Claude 只读模式默认带 `--permission-mode dontAsk`，Codex 只读模式按 `features list` 探测自动关闭 `hooks`、`in_app_updates` 与启动更新检查）。 |
 | `approaching_timeout`（临近硬超时）或 `excessive_tools`（工具调用过密/疑似深挖跑偏） | **主动发消息收口/纠偏**：运行 `ftl red-team send <jobId> "请停止继续调用新工具或深挖，直接基于已查证的源码证据输出最终结论与 VERDICT"`（`hc` 模式实时注入 TUI；`headless` 模式自动基于同 `sessionId` 无缝 `--resume` 续接）。 |
 | `stalled`（持续无新进展） | 运行 `ftl red-team status <jobId> --screen` 查看屏幕尾部：若只是慢思考可继续 `wait`；若卡在报错/死循环，用 `ftl red-team send` 干预或 `ftl red-team recover` 自愈。 |
 
