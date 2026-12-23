@@ -1,6 +1,6 @@
 {
   "name": "flower-trellis",
-  "version": "1.0.0-next.14",
+  "version": "1.0.0-next.15",
   "description": "100% MIT 净室 AI 工程协作框架（零上游、零原生编译、核心零 Python）",
   "type": "module",
   "bin": {
@@ -66,9 +66,9 @@
     "commit-and-tag-version": "^12.7.3"
   },
   "flowerReleaseNotes": {
-    "version": "1.0.0-next.14",
+    "version": "1.0.0-next.15",
     "source": "CHANGELOG.md",
-    "body": "### ✨ 新功能 Features\n\n* **templates:** 补齐 ftl-check/ftl-push 实质高风险红队判定、150 行参考线与用户授权优先级 ([a0b4bf0](https://github.com/SilentFlower/flower-trellis/commit/a0b4bf0aba8bdf8a456a8cb6dcfd98f93649844a))",
+    "body": "### ✨ 新功能 Features\n\n* **loop:** 细分红队未复核/异常状态并在循环终态清单显式透出风险 ([9d5f540](https://github.com/SilentFlower/flower-trellis/commit/9d5f54028a1436c4d4f00a89a342b01d026834ae))",
     "truncated": false
   },
   "optionalDependencies": {

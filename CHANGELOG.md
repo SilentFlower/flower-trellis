@@ -4,6 +4,13 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.15](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.14...v1.0.0-next.15) (2026-12-23)
+
+
+### ✨ 新功能 Features
+
+* **loop:** 细分红队未复核/异常状态并在循环终态清单显式透出风险 ([9d5f540](https://github.com/SilentFlower/flower-trellis/commit/9d5f54028a1436c4d4f00a89a342b01d026834ae))
+
 ## [1.0.0-next.14](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.13...v1.0.0-next.14) (2026-12-22)
 
 
