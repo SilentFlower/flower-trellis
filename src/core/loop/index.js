@@ -445,9 +445,37 @@ function evaluateRedTeamStatus(task, currentDiffFingerprint) {
   if (!diffRt) {
     return task.lastRedTeam?.mode === "design" ? "design_only" : "none";
   }
-  if (diffRt.verdict !== "PASS") return "revise";
+  if (!diffRt.verdict) return "failed";
+  if (diffRt.verdict !== "PASS") {
+    return diffRt.diffFingerprint && currentDiffFingerprint && diffRt.diffFingerprint !== currentDiffFingerprint
+      ? "revise_modified"
+      : "revise";
+  }
   if (diffRt.diffFingerprint !== currentDiffFingerprint) return "stale";
   return "passed";
+}
+
+/**
+ * 为默认模式（未启用 `--require-red-team`）生成忠于指纹证据的提交风险提示。
+ *
+ * @param {string} taskId 任务 ID
+ * @param {string} rtStatus 提交时的红队状态
+ * @returns {string|null} 风险提示文本（无风险时返回 null）
+ */
+function buildDefaultModeRedTeamNotice(taskId, rtStatus) {
+  if (rtStatus === "revise_modified") {
+    return `注：任务 ${taskId} 在 diff 红队 REVISE 后任务改动快照已变化且提交前未再次复核，当前未启用 --require-red-team 已按分诊放行`;
+  }
+  if (rtStatus === "revise") {
+    return `注：任务 ${taskId} 最近一次 diff 红队状态为 revise（任务改动快照未变化），当前未启用 --require-red-team 已按分诊放行`;
+  }
+  if (rtStatus === "stale") {
+    return `注：任务 ${taskId} 在 diff 红队 PASS 后任务改动快照已变化（stale），当前未启用 --require-red-team 已按分诊放行`;
+  }
+  if (rtStatus === "failed") {
+    return `注：任务 ${taskId} 最近一次 diff 红队异常未产出合法结论（failed），当前未启用 --require-red-team 已放行`;
+  }
+  return null;
 }
 
 function setCurrentTaskPointer(realRoot, taskRelPath) {
@@ -563,6 +591,7 @@ export function startLoop(projectRoot, options) {
       lastRedTeamJobId: null,
       commitSha: null,
       committedFiles: [],
+      committedRedTeamStatus: null,
       failureReason: null,
       blockedBy: null,
     };
@@ -1436,10 +1465,13 @@ export function nextLoopTask(projectRoot, options = {}) {
         }
       }
       const recoveredFiles = [...(pending.commitFiles || [])];
+      const recoveredRtStatus = pending.redTeamStatus
+        || evaluateRedTeamStatus(activeTask, pending.diffFingerprint);
       delete activeTask.pendingCommit;
       activeTask.status = "completed";
       activeTask.commitSha = currentHead;
       activeTask.committedFiles = recoveredFiles;
+      activeTask.committedRedTeamStatus = recoveredRtStatus;
       state.currentTaskId = null;
       saveLoopState(realRoot, state);
     } else {
@@ -1517,7 +1549,11 @@ function buildLoopSummary(state) {
     failed: items.filter((t) => t.status === "failed").length,
     blocked: items.filter((t) => t.status === "blocked").length,
     protectedCount: Object.keys(state.protectedBaseline || {}).length,
-    commits: items.filter((t) => t.commitSha).map((t) => ({ id: t.id, commitSha: t.commitSha })),
+    commits: items.filter((t) => t.commitSha).map((t) => ({
+      id: t.id,
+      commitSha: t.commitSha,
+      redTeamStatus: t.committedRedTeamStatus || null,
+    })),
     archiveResult: state.archiveResult || null,
   };
 }
@@ -1564,6 +1600,7 @@ export function getLoopStatus(projectRoot) {
         fixRounds: t.fixRounds,
         redTeamRounds: t.redTeamRounds,
         commitSha: t.commitSha,
+        committedRedTeamStatus: t.committedRedTeamStatus || null,
         failureReason: t.failureReason,
         blockedBy: t.blockedBy,
         lastRedTeam: t.lastRedTeam,
@@ -2687,9 +2724,15 @@ export function commitLoopTask(projectRoot, options = {}) {
   const diffFp = computeOwnedDiffFingerprint(ownedFiles, currentSnapshot);
   const rtStatus = evaluateRedTeamStatus(task, diffFp);
   if (state.requireRedTeam && !bypassRedTeamGate) {
-    if (rtStatus === "revise") {
+    if (rtStatus === "failed") {
       throw new Error(
-        `当前循环已启用 --require-red-team，任务 ${task.id} 最近一次 diff 红队结果为 ${task.lastDiffRedTeam?.verdict || "未通过"}，请修复复核后再提交（人工裁决可显式传 --force）`,
+        `当前循环已启用 --require-red-team，任务 ${task.id} 最近一次 diff 红队结果为 未通过（作业异常/未产出合法裁决），请恢复复核后再提交（人工裁决可显式传 --force）`,
+      );
+    }
+    if (rtStatus === "revise" || rtStatus === "revise_modified") {
+      const modifiedHint = rtStatus === "revise_modified" ? "（此后任务改动快照已变化，提交前未再次复核）" : "";
+      throw new Error(
+        `当前循环已启用 --require-red-team，任务 ${task.id} 最近一次 diff 红队结果为 ${task.lastDiffRedTeam?.verdict || "未通过"}${modifiedHint}，请修复复核后再提交（人工裁决可显式传 --force）`,
       );
     }
     if (rtStatus === "stale") {
@@ -2703,9 +2746,7 @@ export function commitLoopTask(projectRoot, options = {}) {
       );
     }
   }
-  const redTeamNotice = !state.requireRedTeam && (rtStatus === "revise" || rtStatus === "stale")
-    ? `注：任务 ${task.id} 最近一次 diff 红队状态为 ${rtStatus}，当前未启用 --require-red-team 已按分诊放行`
-    : null;
+  const redTeamNotice = !state.requireRedTeam ? buildDefaultModeRedTeamNotice(task.id, rtStatus) : null;
 
   // 提交前复核 task.json 完整性，防止运行期间手工改坏的元数据被 completeTask 覆盖丢失。
   readTaskMeta(realRoot, task.id);
@@ -2775,6 +2816,7 @@ export function commitLoopTask(projectRoot, options = {}) {
     message,
     allowNoRedTeam: bypassRedTeamGate,
     diffFingerprint: diffFp,
+    redTeamStatus: rtStatus,
     redTeamPassed: rtStatus === "passed",
     baseHead: getHeadSha(state.gitRoot),
     startedAt: new Date().toISOString(),
@@ -2843,6 +2885,7 @@ export function commitLoopTask(projectRoot, options = {}) {
   task.status = "completed";
   task.commitSha = commitSha;
   task.committedFiles = commitFiles;
+  task.committedRedTeamStatus = rtStatus;
   state.currentTaskId = null;
   saveLoopState(realRoot, state);
 

@@ -1666,6 +1666,184 @@ test("M2b `ftl loop red-team list/ls/help` 与未知子命令防落穿护栏（�
   assert.equal(payload.result?.verdict, "PASS");
 });
 
+test("M2b 红队风险细分：revise_modified/failed 独立归类、默认模式不阻断且终态清单显式透出、崩溃自愈保态与严格模式阻断", async (t) => {
+  const { repo, git } = makeTempGitRepo(t, "flower-m2b-rt-visibility-");
+  const env = { ...process.env, FLOWER_NO_TELEMETRY: "1", FLOWER_NO_UPDATE_CHECK: "1" };
+
+  // 1. 默认模式：4 项任务分别覆盖 revise_modified（含部分提交）、revise（未改代码）、failed（审查故障后改代码）与 clean PASS
+  const tRevMod = createReadyTask(repo, { slug: "rt-rev-mod", title: "Revise Modified" });
+  const tRevSame = createReadyTask(repo, { slug: "rt-rev-same", title: "Revise Unchanged" });
+  const tFailed = createReadyTask(repo, { slug: "rt-failed", title: "RedTeam Failed" });
+  const tPassed = createReadyTask(repo, { slug: "rt-passed", title: "RedTeam Passed" });
+
+  startLoop(repo, { tasks: [tRevMod.id, tRevSame.id, tFailed.id, tPassed.id] });
+
+  // 任务 1：REVISE 后修改代码并仅用 --files 提交部分自有改动，状态必须归为 revise_modified 且不改写 Git commit 消息
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "mod-main.js"), "export const v = 1;\n", "utf8");
+  fs.writeFileSync(path.join(repo, "mod-extra.js"), "export const e = 1;\n", "utf8");
+  await runLoopRedTeam(repo, {
+    mode: "diff",
+    runRedTeamImpl: async () => ({ exitCode: 2, verdict: "REVISE", sessionId: "s-rm-1", output: "VERDICT: REVISE" }),
+  });
+  assert.equal(getLoopStatus(repo).redTeamStatus, "revise");
+  fs.writeFileSync(path.join(repo, "mod-main.js"), "export const v = 2;\n", "utf8");
+  assert.equal(getLoopStatus(repo).redTeamStatus, "revise_modified");
+  const cmRevMod = commitLoopTask(repo, { files: ["mod-main.js"], message: "feat(a): fix after revise" });
+  assert.equal(cmRevMod.redTeamStatus, "revise_modified");
+  assert.match(cmRevMod.redTeamNotice, /REVISE 后任务改动快照已变化且提交前未再次复核/);
+  assert.equal(git(["show", "-s", "--format=%B", "HEAD"]).trim(), "feat(a): fix after revise", "严禁修改用户 Git commit 消息");
+
+  // 任务 2：REVISE 后未改代码，保持 revise（快照未变化）并默认放行
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "same.js"), "export const s = 1;\n", "utf8");
+  await runLoopRedTeam(repo, {
+    mode: "diff",
+    runRedTeamImpl: async () => ({ exitCode: 2, verdict: "REVISE", sessionId: "s-rs-1", output: "VERDICT: REVISE" }),
+  });
+  const cmRevSame = commitLoopTask(repo, { message: "feat(b): triage unchanged revise" });
+  assert.equal(cmRevSame.redTeamStatus, "revise");
+  assert.match(cmRevSame.redTeamNotice, /状态为 revise（任务改动快照未变化）/);
+
+  // 任务 3：红队超时/故障（verdict=null）后即使代码变动，也必须独立归类为 failed，绝不误标成 revise_modified
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "fail-rt.js"), "export const f = 1;\n", "utf8");
+  await runLoopRedTeam(repo, {
+    mode: "diff",
+    runRedTeamImpl: async () => ({ exitCode: 124, verdict: null, sessionId: null, error: "timeout" }),
+  });
+  assert.equal(getLoopStatus(repo).redTeamStatus, "failed");
+  fs.writeFileSync(path.join(repo, "fail-rt.js"), "export const f = 2;\n", "utf8");
+  assert.equal(getLoopStatus(repo).redTeamStatus, "failed", "无合法裁决的审查故障不得在改代码后误归为 revise_modified");
+  const cmFailed = commitLoopTask(repo, { message: "feat(c): commit after rt failure" });
+  assert.equal(cmFailed.redTeamStatus, "failed");
+  assert.match(cmFailed.redTeamNotice, /异常未产出合法结论（failed）/);
+
+  // 任务 4：diff PASS 后正常提交，无告警
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "clean.js"), "export const ok = true;\n", "utf8");
+  await runLoopRedTeam(repo, {
+    mode: "diff",
+    runRedTeamImpl: async () => ({ exitCode: 0, verdict: "PASS", sessionId: "s-ok-1", output: "VERDICT: PASS" }),
+  });
+  const cmPassed = commitLoopTask(repo, { message: "feat(d): clean pass" });
+  assert.equal(cmPassed.redTeamStatus, "passed");
+  assert.equal(cmPassed.redTeamNotice, null);
+
+  // 校验 `ftl loop status` 与 `ftl loop next` 终态文本与 JSON 精确透出风险标记
+  const statusText = spawnSync(process.execPath, [CLI, "loop", "status", "--target", repo], { encoding: "utf8", env });
+  assert.equal(statusText.status, 0, statusText.stderr);
+  assert.match(statusText.stdout, new RegExp(`${tRevMod.id}.*\\[⚠ red-team:revise_modified\\]`));
+  assert.match(statusText.stdout, new RegExp(`${tRevSame.id}.*\\[⚠ red-team:revise\\]`));
+  assert.match(statusText.stdout, new RegExp(`${tFailed.id}.*\\[⚠ red-team:failed\\]`));
+  assert.doesNotMatch(statusText.stdout, new RegExp(`${tPassed.id}.*⚠`));
+
+  const nextDoneCli = spawnSync(process.execPath, [CLI, "loop", "next", "--target", repo], { encoding: "utf8", env });
+  assert.equal(nextDoneCli.status, 0, nextDoneCli.stderr);
+  assert.match(nextDoneCli.stdout, new RegExp(`${tRevMod.id}:.*⚠ REVISE 后改动快照已变化，提交前未再次复核`));
+  assert.match(nextDoneCli.stdout, new RegExp(`${tRevSame.id}:.*⚠ REVISE（快照未变化，按分诊放行）`));
+  assert.match(nextDoneCli.stdout, new RegExp(`${tFailed.id}:.*⚠ 红队审查异常未产出合法结论`));
+  assert.doesNotMatch(nextDoneCli.stdout, new RegExp(`${tPassed.id}:.*⚠`));
+
+  const finalStatus = getLoopStatus(repo);
+  assert.deepEqual(
+    finalStatus.summary.commits.map((c) => ({ id: c.id, redTeamStatus: c.redTeamStatus })),
+    [
+      { id: tRevMod.id, redTeamStatus: "revise_modified" },
+      { id: tRevSame.id, redTeamStatus: "revise" },
+      { id: tFailed.id, redTeamStatus: "failed" },
+      { id: tPassed.id, redTeamStatus: "passed" },
+    ],
+  );
+
+  // 2. 崩溃自愈路径（含旧格式无 pendingCommit.redTeamStatus 兜底）：必须完整保留 revise_modified 风险标记
+  const tHealA = createReadyTask(repo, { slug: "rt-heal-a", title: "Heal Revise Modified" });
+  const tHealB = createReadyTask(repo, { slug: "rt-heal-b", title: "Heal Legacy Pending" });
+  stopLoop(repo, { reset: true });
+  startLoop(repo, { tasks: [tHealA.id, tHealB.id] });
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "heal-a.js"), "export const a = 1;\n", "utf8");
+  await runLoopRedTeam(repo, {
+    mode: "diff",
+    runRedTeamImpl: async () => ({ exitCode: 2, verdict: "REVISE", sessionId: "s-ha", output: "VERDICT: REVISE" }),
+  });
+  fs.writeFileSync(path.join(repo, "heal-a.js"), "export const a = 2;\n", "utf8");
+  assert.throws(
+    () => commitLoopTask(repo, {
+      message: "feat(heal-a): crash after commit",
+      onAfterGitCommit() {
+        throw new Error("boom before flush A");
+      },
+    }),
+    /boom before flush A/,
+  );
+  const healedToB = nextLoopTask(repo);
+  assert.equal(healedToB.task.id, tHealB.id);
+  assert.equal(
+    getLoopStatus(repo).summary.commits.find((c) => c.id === tHealA.id)?.redTeamStatus,
+    "revise_modified",
+    "崩溃自愈后必须完整保留 committedRedTeamStatus=revise_modified",
+  );
+
+  // 模拟旧版 state.json 的 pendingCommit 缺失 redTeamStatus 字段，自愈时通过 diffFingerprint 回推仍须精准恢复 revise_modified
+  fs.writeFileSync(path.join(repo, "heal-b.js"), "export const b = 1;\n", "utf8");
+  await runLoopRedTeam(repo, {
+    mode: "diff",
+    runRedTeamImpl: async () => ({ exitCode: 2, verdict: "REVISE", sessionId: "s-hb", output: "VERDICT: REVISE" }),
+  });
+  fs.writeFileSync(path.join(repo, "heal-b.js"), "export const b = 2;\n", "utf8");
+  assert.throws(
+    () => commitLoopTask(repo, {
+      message: "feat(heal-b): legacy pending crash",
+      onAfterGitCommit() {
+        throw new Error("boom before flush B");
+      },
+    }),
+    /boom before flush B/,
+  );
+  const statePath = path.join(repo, ".trellis", ".runtime", "loop", "state.json");
+  const rawState = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  delete rawState.tasks[tHealB.id].pendingCommit.redTeamStatus;
+  fs.writeFileSync(statePath, JSON.stringify(rawState, null, 2), "utf8");
+  const healedDone = nextLoopTask(repo);
+  assert.equal(healedDone.status, "completed");
+  assert.equal(
+    healedDone.summary.commits.find((c) => c.id === tHealB.id)?.redTeamStatus,
+    "revise_modified",
+    "旧版无 pendingCommit.redTeamStatus 的崩溃自愈仍须通过 diffFingerprint 回推 revise_modified",
+  );
+
+  // 3. 严格模式（--require-red-team）：revise_modified 与 failed 必须继续硬阻断，传 --force 放行后终态同样如实记账
+  const tStrict = createReadyTask(repo, { slug: "rt-strict", title: "Strict Gate" });
+  stopLoop(repo, { reset: true });
+  startLoop(repo, { tasks: [tStrict.id], requireRedTeam: true });
+  nextLoopTask(repo);
+  fs.writeFileSync(path.join(repo, "strict.js"), "export const st = 1;\n", "utf8");
+  await runLoopRedTeam(repo, {
+    mode: "diff",
+    runRedTeamImpl: async () => ({ exitCode: 2, verdict: "REVISE", sessionId: "s-st-1", output: "VERDICT: REVISE" }),
+  });
+  fs.writeFileSync(path.join(repo, "strict.js"), "export const st = 2;\n", "utf8");
+  assert.throws(
+    () => commitLoopTask(repo, { message: "feat(strict): block revise_modified" }),
+    /最近一次 diff 红队结果为 REVISE（此后任务改动快照已变化，提交前未再次复核）/,
+  );
+  await runLoopRedTeam(repo, {
+    mode: "diff",
+    runRedTeamImpl: async () => ({ exitCode: 124, verdict: null, sessionId: null, error: "timeout" }),
+  });
+  assert.throws(
+    () => commitLoopTask(repo, { message: "feat(strict): block failed" }),
+    /最近一次 diff 红队结果为 未通过（作业异常\/未产出合法裁决）/,
+  );
+  const forcedStrict = commitLoopTask(repo, { message: "feat(strict): force after failed", force: true });
+  assert.equal(forcedStrict.redTeamStatus, "failed");
+  assert.equal(forcedStrict.redTeamNotice, null);
+  assert.equal(getLoopStatus(repo).summary.commits[0].redTeamStatus, "failed");
+});
+
+
+
 
 
 

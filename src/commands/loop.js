@@ -384,6 +384,20 @@ function resolveTerminalJobExitCode(snap) {
   return snap?.result?.exitCode ?? (snap?.status === "completed" ? 0 : 11);
 }
 
+/**
+ * 将已提交任务的红队风险状态格式化为终端提示文案（无风险状态返回空串）。
+ *
+ * @param {string|null|undefined} status 提交时记录的红队状态
+ * @returns {string} 终端告警文案
+ */
+function formatCommittedRedTeamWarning(status) {
+  if (status === "revise_modified") return "⚠ REVISE 后改动快照已变化，提交前未再次复核";
+  if (status === "failed") return "⚠ 红队审查异常未产出合法结论";
+  if (status === "stale") return "⚠ PASS 后改动快照已变化，提交前未再次复核";
+  if (status === "revise") return "⚠ REVISE（快照未变化，按分诊放行）";
+  return "";
+}
+
 function handleStaleStateResult(res, jsonMode, actionLabel) {
   if (!res?.staleStateIgnored) return false;
   if (jsonMode) {
@@ -715,7 +729,10 @@ export async function loop(argv = []) {
       } else {
         const s = res.summary;
         console.log(`✓ 循环已收敛（status=${res.status}，完成 ${s.completed}/${s.total}，失败 ${s.failed}，阻塞 ${s.blocked}）`);
-        for (const c of s.commits) console.log(`  - ${c.id}: ${c.commitSha.slice(0, 8)}`);
+        for (const c of s.commits) {
+          const warn = formatCommittedRedTeamWarning(c.redTeamStatus);
+          console.log(`  - ${c.id}: ${c.commitSha.slice(0, 8)}${warn ? `  ${warn}` : ""}`);
+        }
         const ar = res.archiveResult;
         if (ar) {
           const committedCount = Array.isArray(ar.committedTaskIds)
@@ -752,7 +769,9 @@ export async function loop(argv = []) {
           const mark = t.id === st.currentTaskId ? "*" : " ";
           const deps = t.dependsOn.length > 0 ? ` <- [${t.dependsOn.join(",")}]` : "";
           const sha = t.commitSha ? ` (${t.commitSha.slice(0, 8)})` : "";
-          const rtTag = t.activeRedTeamJob?.jobId ? ` [red-team:${t.activeRedTeamJob.jobId}]` : "";
+          const rtTag = t.activeRedTeamJob?.jobId
+            ? ` [red-team:${t.activeRedTeamJob.jobId}]`
+            : (formatCommittedRedTeamWarning(t.committedRedTeamStatus) ? ` [⚠ red-team:${t.committedRedTeamStatus}]` : "");
           const extra = t.blockedBy ? ` [blocked by ${t.blockedBy}]` : (t.failureReason ? ` [${t.failureReason}]` : "");
           console.log(`  ${mark} ${t.id} [${t.status}]${deps}${sha}${rtTag}${extra}`);
         }
