@@ -4,6 +4,18 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.0-next.16](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.15...v1.0.0-next.16) (2026-12-23)
+
+
+### 🐛 修复 Bug Fixes
+
+* **channel:** 补齐跨 PGID 与会话级 MCP 进程树回收并移除 Claude 红队 --strict-mcp-config ([cf1dd6c](https://github.com/SilentFlower/flower-trellis/commit/cf1dd6c54a2e4113575f416c3895a2100f0ef4c4))
+
+
+### 🧰 维护 Maintenance
+
+* **trellis:** 同步本仓框架版本至 1.0.0-next.15 ([bf244be](https://github.com/SilentFlower/flower-trellis/commit/bf244be12e1ca6ce5eb6926f9fe97ad6afc65b83))
+
 ## [1.0.0-next.15](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0-next.14...v1.0.0-next.15) (2026-12-23)
 
 

@@ -1,6 +1,6 @@
 {
   "name": "flower-trellis",
-  "version": "1.0.0-next.15",
+  "version": "1.0.0-next.16",
   "description": "100% MIT 净室 AI 工程协作框架（零上游、零原生编译、核心零 Python）",
   "type": "module",
   "bin": {
@@ -66,9 +66,9 @@
     "commit-and-tag-version": "^12.7.3"
   },
   "flowerReleaseNotes": {
-    "version": "1.0.0-next.15",
+    "version": "1.0.0-next.16",
     "source": "CHANGELOG.md",
-    "body": "### ✨ 新功能 Features\n\n* **loop:** 细分红队未复核/异常状态并在循环终态清单显式透出风险 ([9d5f540](https://github.com/SilentFlower/flower-trellis/commit/9d5f54028a1436c4d4f00a89a342b01d026834ae))",
+    "body": "### 🐛 修复 Bug Fixes\n\n* **channel:** 补齐跨 PGID 与会话级 MCP 进程树回收并移除 Claude 红队 --strict-mcp-config ([cf1dd6c](https://github.com/SilentFlower/flower-trellis/commit/cf1dd6c54a2e4113575f416c3895a2100f0ef4c4))\n\n\n### 🧰 维护 Maintenance\n\n* **trellis:** 同步本仓框架版本至 1.0.0-next.15 ([bf244be](https://github.com/SilentFlower/flower-trellis/commit/bf244be12e1ca6ce5eb6926f9fe97ad6afc65b83))",
     "truncated": false
   },
   "optionalDependencies": {
