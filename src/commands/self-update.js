@@ -145,7 +145,7 @@ export function buildSelfUpdateAiInstruction(health, target = null) {
   const actions = [];
   if (hasSpecIssues) {
     actions.push(
-      `先加载 \`ftl-spec\` 在目标项目执行 \`prune\` 清理 .trellis/spec/（发现 ${health.spec.errors} 处错误、${health.spec.warnings} 处警告，可先运行 \`ftl spec lint${targetFlag}\`；纯机械病灶直接清理，涉及无替代删减列对照表确认）`,
+      `先加载 \`ftl-spec\` 在目标项目执行 \`prune\` 清理 .trellis/spec/（发现 ${health.spec.errors} 处错误、${health.spec.warnings} 处警告，可先运行 \`ftl spec lint${targetFlag}\`；按 ftl-spec prune 规则直接清理/归档/等价精炼，拿不准条款原地保留并随下方提交计划汇总）`,
     );
   }
   if (hasUnarchived) {

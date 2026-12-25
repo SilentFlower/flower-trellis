@@ -80,7 +80,9 @@ test("M2a 14 个核心 ftl-* Skill 预算、触发词与零 .trellis/scripts/ �
   assert.match(ftSpec, /严禁凭包名猜写源码规范/, "ftl-spec 多仓初始化必须禁止对未检出子仓猜写规范");
   assert.match(ftSpec, /严禁复制粘贴造成双份漂移/, "ftl-spec 多仓初始化必须声明子仓自带 spec 时的真源边界");
   assert.match(ftSpec, /可替代性/, "ftl-spec prune 模式必须以可替代性作为删除判据防止静默删丢有效约束");
-  assert.match(ftSpec, /条款去向对照/, "ftl-spec prune 模式对无代码替代的实质删减必须先列去向对照确认再落盘");
+  assert.match(ftSpec, /原地保留/, "ftl-spec prune 模式对拿不准有效性的条款必须原地保留，严禁擅自删除或归档");
+  assert.match(ftSpec, /触发条件.*硬参数.*执行顺序.*禁止项.*例外条件/, "ftl-spec prune 等价精炼必须明确保留关键约束要素");
+  assert.match(ftSpec, /严禁.*机械一分为二/, "ftl-spec prune 必须禁止对略超标单主题文档机械切分刷过体积红线");
   assert.match(ftSpec, /落点分工.*guides\//, "ftl-spec 自主更新必须明示跨仓/跨模块文档落 guides/ 的分工");
   assert.match(ftSpec, /guides\/code-reuse-thinking-guide\.md/, "ftl-spec prune 必须明确 0.6 遗留通用思考模板可按可替代性清理");
   assert.match(ftSpec, /顺手清理 Spec 机械病灶/, "ftl-spec 触发时必须覆盖 no-op 场景顺手清理纯机械 Spec 病灶");
