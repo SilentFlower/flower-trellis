@@ -641,7 +641,8 @@ test("五态版本关系统一：项目领先拒绝 --project-only 降级、跨�
   const crossTarget = fs.mkdtempSync(path.join(os.tmpdir(), "flower-cross-channel-"));
   t.after(() => fs.rmSync(crossTarget, { recursive: true, force: true }));
   runFlowerCli(["init", "-y", "--claude", "--no-install-hc", "--no-update-check", "--target", crossTarget]);
-  const crossVersion = current.includes("-next.") ? "1.0.0-beta.1" : "1.0.0-next.1";
+  // 基础版本必须取自当前版本：写死 1.0.0 时，一旦升到 1.0.1 就变成真正的“落后”而非跨通道。
+  const crossVersion = `${current.split("-")[0]}-${current.includes("-next.") ? "beta" : "next"}.1`;
   fs.writeFileSync(path.join(crossTarget, ".trellis", ".version"), `${crossVersion}\n`, "utf8");
   const dryJson = runFlowerCliJson([
     "update",

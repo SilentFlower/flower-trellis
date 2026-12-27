@@ -802,7 +802,8 @@ test("M1 SessionStart 纯本地 project_out_of_sync 检测、提示抑制与过�
   assert.equal(refreshCalls.length, 1, "缺失缓存且存在版本证据时应触发一次后台刷新");
 
   // 1b. 同基础版本跨预发布通道 → 明确提示处于不同预发布通道，不误报“落后”。
-  const otherChannelVersion = current.includes("-next.") ? "1.0.0-beta.0" : "1.0.0-next.0";
+  // 基础版本必须取自当前版本：写死 1.0.0 时，一旦升到 1.0.1 就变成真正的“落后”而非跨通道。
+  const otherChannelVersion = `${current.split("-")[0]}-${current.includes("-next.") ? "beta" : "next"}.0`;
   if (current.includes("-")) {
     fs.writeFileSync(path.join(dir, ".trellis", ".version"), `${otherChannelVersion}\n`, "utf8");
     const crossHook = runSessionStartHook({ target: dir, env: {} });
