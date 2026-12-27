@@ -4,6 +4,13 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.1-beta.1](https://github.com/SilentFlower/flower-trellis/compare/v1.0.1-beta.0...v1.0.1-beta.1) (2026-12-27)
+
+
+### 🐛 修复 Bug Fixes
+
+* **test,release:** 跨通道版本测试改按当前版本推导，解除升版后的发布阻塞 ([ce3817c](https://github.com/SilentFlower/flower-trellis/commit/ce3817c98715c1db91dafaa28f3ce654a87244d6))
+
 ## [1.0.1-beta.0](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0...v1.0.1-beta.0) (2026-12-27)
 
 
