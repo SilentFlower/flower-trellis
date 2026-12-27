@@ -76,6 +76,9 @@ test("M2a 14 个核心 ftl-* Skill 预算、触发词与零 .trellis/scripts/ �
   assert.match(archiveGate, /漏写收尾归档.*重新请用户确认一次/, "已展示计划漏写归档时不得自行追加到已确认范围之外");
   assert.match(archiveGate, /ftl task list --json.*仍为 `in_progress` 且 `isCurrent` 与预检时一致/, "归档前必须复核目标任务未被另一窗口接手");
   assert.match(archiveGate, /显式执行 `ftl task complete <id>`/, "归档必须显式绑定任务 ID");
+  const receipt = pushStep("5. **未展示过计划时补列清单**", "## 反模式");
+  assert.match(receipt, /第一次回复必须补列实际提交清单，不等后续发版或部署结束/, "直接授权跳过计划时，提交后必须立即补列清单");
+  assert.match(receipt, /git show --name-status.*逐个文件.*不得只写“N 个文件”/, "补列清单必须取自真实提交并逐个列出文件");
 
   const ftDiffBrief = rendered.files.get(".claude/skills/ftl-diff-brief/SKILL.md").toString("utf8");
   assert.match(ftDiffBrief, /顶层目录本身非 Git 仓/, "ftl-diff-brief 必须涵盖顶层非 Git 仓多仓遍历口径");
