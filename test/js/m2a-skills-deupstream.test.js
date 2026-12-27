@@ -59,7 +59,23 @@ test("M2a 14 个核心 ftl-* Skill 预算、触发词与零 .trellis/scripts/ �
   assert.match(ftPush, /MERGE_HEAD/, "ftl-push 必须包含已就绪 merge commit 不能带 pathspec 的保护");
   assert.match(ftPush, /仓库清单 \+ 脚本模式/, "ftl-push 必须明确区分 Submodule、仓库清单 Polyrepo 与顶层非 Git 仓多仓模式");
   assert.match(ftPush, /ftl task complete <id>/, "ftl-push 必须在确认后显式绑定已确认任务 ID 执行 ftl task complete <id>");
-  assert.match(ftPush, /ftl task current --json/, "ftl-push 只读预检必须识别当前活跃任务");
+  // 归档规则按所在步骤分段断言：整篇匹配时，任一步骤的规则被删仍会因别处同名命令而误过。
+  const pushStep = (from, to) => {
+    const start = ftPush.indexOf(from);
+    const end = ftPush.indexOf(to, start + from.length);
+    assert.ok(start >= 0 && end > start, `ftl-push 缺少段落:${from}`);
+    return ftPush.slice(start, end);
+  };
+  const precheck = pushStep("### Step 1：", "### Step 2：");
+  assert.match(precheck, /```bash[\s\S]*?ftl task list --json[\s\S]*?```/, "ftl-push 预检代码块必须列出全部未完结任务（当前指针为空不代表没有未归档任务）");
+  assert.match(pushStep("### Step 3：", "### Step 4："), /- \*\*任务归档\*\*：.*收尾归档 <id>.*阶段性保留 <id>/, "ftl-push 提交计划模板必须有任务归档栏");
+  const archiveGate = pushStep("0. **执行前二次状态复核与收尾任务归档**", "1. **当工作区无无关预暂存文件时**");
+  assert.match(archiveGate, /任何归档、暂存或提交写入之前/, "归档结论检查必须覆盖不经过 git add 的提交路径");
+  assert.match(archiveGate, /跳过 Step 3 时也不例外/, "直接授权提交时也必须检查归档结论");
+  assert.match(archiveGate, /直接授权提交本轮改动.*确属收尾则直接归档/, "直接授权提交时必须自动归档已收尾任务");
+  assert.match(archiveGate, /漏写收尾归档.*重新请用户确认一次/, "已展示计划漏写归档时不得自行追加到已确认范围之外");
+  assert.match(archiveGate, /ftl task list --json.*仍为 `in_progress` 且 `isCurrent` 与预检时一致/, "归档前必须复核目标任务未被另一窗口接手");
+  assert.match(archiveGate, /显式执行 `ftl task complete <id>`/, "归档必须显式绑定任务 ID");
 
   const ftDiffBrief = rendered.files.get(".claude/skills/ftl-diff-brief/SKILL.md").toString("utf8");
   assert.match(ftDiffBrief, /顶层目录本身非 Git 仓/, "ftl-diff-brief 必须涵盖顶层非 Git 仓多仓遍历口径");
