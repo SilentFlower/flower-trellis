@@ -4,6 +4,23 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.1](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0...v1.0.1) (2026-12-31)
+
+
+### 🐛 修复 Bug Fixes
+
+* **hook:** SessionStart(compact) 分流注入压缩续跑提示，对冲宿主 Do NOT re-execute 且不打断 ftl loop ([09ed200](https://github.com/SilentFlower/flower-trellis/commit/09ed200fdf70656fd78988de70c1280b150f0381))
+* **templates,cli:** 优化 ftl-spec prune 零卡点三分流并防止机械拆分刷红线 ([8486192](https://github.com/SilentFlower/flower-trellis/commit/8486192fe3a8122416cbe54a876f7e71d48e52e4))
+* **templates:** ftl-push 未展示计划就提交时，推送后必须补列实际提交清单 ([2705aa7](https://github.com/SilentFlower/flower-trellis/commit/2705aa745740c040eea96c37bb3db5973915d1e0))
+* **templates:** 补齐 ftl-push 任务归档闭环，防止已收尾任务以 in_progress 入库 ([ce2d200](https://github.com/SilentFlower/flower-trellis/commit/ce2d200c73afd8651791223dbed4b72b598edd45))
+* **test,release:** 跨通道版本测试改按当前版本推导，解除升版后的发布阻塞 ([ce3817c](https://github.com/SilentFlower/flower-trellis/commit/ce3817c98715c1db91dafaa28f3ce654a87244d6))
+
+
+### 🧰 维护 Maintenance
+
+* **trellis:** 同步本仓框架版本至 1.0.0 ([c504c72](https://github.com/SilentFlower/flower-trellis/commit/c504c72ad3d491a278d705bd99a9b91dc9430210))
+* **trellis:** 同步本仓框架版本至 1.0.1-beta.1 ([87737f2](https://github.com/SilentFlower/flower-trellis/commit/87737f2901f24448f530bbadf558dbfadce58a71))
+
 ## [1.0.1-beta.1](https://github.com/SilentFlower/flower-trellis/compare/v1.0.1-beta.0...v1.0.1-beta.1) (2026-12-27)
 
 
