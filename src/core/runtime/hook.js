@@ -30,6 +30,51 @@ const MAX_WORKFLOW_INJECT_CHARS = 6000;
 const MAX_WORKFLOW_READ_BYTES = 32 * 1024;
 const FALLBACK_PLAN_MODE_BAN_LINE =
   "内置 Plan Mode 禁令：严禁主动调用宿主自带的内置 Plan Mode（EnterPlanMode/ExitPlanMode）替代本框架工作流（仅用户显式要求时例外）；普通改动在对话做 3~5 行意图预告，复杂技术方案与实现计划走 ftl-design，有原始需求文档/整版本拆包走 ftl-prd。";
+// 宿主在 compact 后回灌历史 `invoked_skills` 时会附带 `Do NOT re-execute these skills`，
+// 易导致模型误把 ftl-check / ftl-spec / ftl-push 当作“本轮已完成”而跳过；
+// 仅在 SessionStart(compact) 时按是否处于活跃 `ftl loop` 分流注入极短对冲提示，既零侵入日常会话，也绝不打断循环自动续跑。
+const COMPACT_WORKFLOW_NOTICE_INTERACTIVE =
+  "> **压缩续跑提示**：宿主压缩回灌的 `invoked_skills`（`Do NOT re-execute...`）仅约束压缩前的一次性动作，不代表当前工作区已核验或已获提交确认；自上次核验或展示提交计划以来（无论压缩前还是压缩后）若有新增实质改动，须重新执行 `ftl-check` / `ftl-spec` 与 `ftl-push` 确认；若已有有效提交授权且工作区未偏离已确认计划，复核状态后直接收尾（未展示过计划则提交或推送后补列实际清单；活跃 `ftl loop` 中保持自动续跑与本地 `ftl loop commit`，不切入 `ftl-push` 人工确认）。";
+
+/**
+ * 判断本次 SessionStart Hook 是否由宿主上下文压缩（`compact`）触发。
+ *
+ * @param {object} [stdinData] 宿主传入的 stdin JSON 载荷
+ * @returns {boolean} 是否为 compact 触发
+ */
+function isCompactSessionStart(stdinData) {
+  return typeof stdinData?.source === "string" && stdinData.source.trim().toLowerCase() === "compact";
+}
+
+/**
+ * 判断宿主当前工作目录是否与解析出的项目根不同（子目录或显式 `--target` 跨仓场景）。
+ *
+ * @param {string} projectRoot 已规范化的项目根目录真实路径
+ * @param {string} workingDir 宿主当前工作目录
+ * @returns {boolean} 是否需要显式携带 `--target`
+ */
+function needsExplicitLoopTarget(projectRoot, workingDir) {
+  try {
+    return canonicalRealpath(path.resolve(workingDir)) !== projectRoot;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 生成活跃 `ftl loop` 下的压缩续跑提示；若当前工作目录与循环项目根不同，显式携带 `--target` 防止 `ftl loop` 找不到循环状态。
+ *
+ * @param {string} projectRoot 已规范化的项目根目录真实路径
+ * @param {boolean} explicitTarget 是否需要显式携带 `--target`
+ * @returns {string} 循环专属压缩续跑提示
+ */
+function buildCompactLoopNotice(projectRoot, explicitTarget) {
+  const targetArg = explicitTarget ? ` --target ${JSON.stringify(projectRoot)}` : "";
+  const targetScope = explicitTarget
+    ? `保留 \`--target ${JSON.stringify(projectRoot)}\`（或在循环项目根目录）`
+    : "在原循环项目根目录（跨子仓时保留原 `--target`）";
+  return `> **压缩续跑提示（\`ftl loop\` 自动推进中）**：宿主压缩回灌的 \`invoked_skills\`（\`Do NOT re-execute...\`）仅约束压缩前的一次性动作；切勿停下等人工确认或转入 \`ftl-push\`，请直接运行 \`ftl loop next${targetArg} --json\` 断点续跑，并在${targetScope}按循环规则对未完结任务及新增改动执行 \`ftl-check\` / \`ftl-spec\` / \`ftl loop red-team\` 与本地 \`ftl loop commit\`。`;
+}
 
 /**
  * 判断当前环境是否显式禁用了 Trellis / Flower Hook 注入。
@@ -525,12 +570,17 @@ export function runSessionStartHook(options = {}) {
   if (unarchivedTasksLine) lines.push(unarchivedTasksLine);
 
   const loopSummary = readActiveLoopSummary(projectRoot);
+  const workingDir = (typeof stdinData.cwd === "string" && stdinData.cwd.trim() ? stdinData.cwd.trim() : null)
+    || options.cwd
+    || startDir;
+  const explicitLoopTarget = Boolean(loopSummary && needsExplicitLoopTarget(projectRoot, workingDir));
   if (loopSummary) {
+    const loopTargetArg = explicitLoopTarget ? ` --target ${JSON.stringify(projectRoot)}` : "";
     const driftWarning = loopSummary.currentTaskId && currentTask.status === "active" && currentTask.id !== loopSummary.currentTaskId
-      ? `（注意：当前任务指针 ${currentTask.id} 与循环任务不一致，请运行 \`ftl loop next\` 对齐）`
+      ? `（注意：当前任务指针 ${currentTask.id} 与循环任务不一致，请运行 \`ftl loop next${loopTargetArg}\` 对齐）`
       : "";
     lines.push(
-      `活跃任务循环：已完成 ${loopSummary.completed}/${loopSummary.total}；当前=${loopSummary.currentTaskId || "无"}；运行 \`ftl loop next\` 续跑。${driftWarning}`,
+      `活跃任务循环：已完成 ${loopSummary.completed}/${loopSummary.total}；当前=${loopSummary.currentTaskId || "无"}；运行 \`ftl loop next${loopTargetArg}\` 续跑。${driftWarning}`,
     );
   }
 
@@ -543,6 +593,9 @@ export function runSessionStartHook(options = {}) {
   if (updateHint) lines.push(updateHint);
 
   const workflow = readWorkflowForSessionStart(projectRoot);
+  const compactNotice = isCompactSessionStart(stdinData)
+    ? (loopSummary ? buildCompactLoopNotice(projectRoot, explicitLoopTarget) : COMPACT_WORKFLOW_NOTICE_INTERACTIVE)
+    : null;
   const contextLines = [
     "<session-context>",
     "Flower Trellis 1.0 会话上下文（工作流指南：.trellis/workflow.md）。",
@@ -554,11 +607,16 @@ export function runSessionStartHook(options = {}) {
   contextLines.push(...lines);
   if (workflow) {
     contextLines.push("<workflow>");
+    if (compactNotice) {
+      contextLines.push(compactNotice, "");
+    }
     contextLines.push(workflow.content);
     if (workflow.truncated) {
       contextLines.push("[已截断 — 请阅读 .trellis/workflow.md 查看完整工作流指南]");
     }
     contextLines.push("</workflow>");
+  } else if (compactNotice) {
+    contextLines.push(compactNotice);
   }
   contextLines.push("</session-context>");
 

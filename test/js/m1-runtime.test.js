@@ -189,11 +189,49 @@ test("M1 ftl hook session-start 支持 Claude/Codex 双端零 Python 运行、�
   fs.unlinkSync(workflowPath);
 
   // 对本仓库真实运行 SessionStart：验证完整注入 .trellis/workflow.md 且总字符数远低于 Codex 5000 / Claude 10000 限额。
+  // 注意：真实 ROOT 可能正处于活跃 ftl loop 中，因此仅断言循环无关的通用不变量，普通交互态精确文案在独立夹具 outer 验证。
   const repoHook = runSessionStartHook({ target: ROOT, env: {} }).hookSpecificOutput.additionalContext;
   assert.match(repoHook, /<workflow>\n# Flower Trellis 1\.0 工作流指南/);
   assert.match(repoHook, /动前 3~5 行人话意图预告/);
   assert.doesNotMatch(repoHook, /\[已截断/);
+  assert.doesNotMatch(repoHook, /压缩续跑提示/, "非 compact 场景不应注入压缩对冲提示");
   assert.ok(repoHook.length < 4000, `本仓 SessionStart 注入总字符数应远低于 5000，实际=${repoHook.length}`);
+
+  const compactRootHook = runSessionStartHook({ target: ROOT, stdinData: { source: "compact" }, env: {} }).hookSpecificOutput.additionalContext;
+  assert.match(compactRootHook, /<workflow>\n> \*\*压缩续跑提示.*\n\n# Flower Trellis 1\.0 工作流指南/);
+  assert.ok(compactRootHook.length < 4500, `本仓 compact 注入总字符数应远低于 5000，实际=${compactRootHook.length}`);
+
+  // 1e. 独立夹具 outer 上验证 SessionStart(compact) 普通态注入（含标准正文、超长截断、无 workflow 兜底及非 compact 零增量）。
+  fs.writeFileSync(workflowPath, standardWf, "utf8");
+  for (const source of ["startup", "resume", "clear"]) {
+    const nonCompact = runSessionStartHook({ target: outer, stdinData: { source }, env: {} }).hookSpecificOutput.additionalContext;
+    assert.doesNotMatch(nonCompact, /压缩续跑提示/, `source=${source} 不应注入压缩续跑提示`);
+  }
+  const compactStdHook = runSessionStartHook({ target: outer, stdinData: { source: "compact" }, env: {} }).hookSpecificOutput.additionalContext;
+  assert.match(compactStdHook, /<workflow>\n> \*\*压缩续跑提示\*\*：.*Do NOT re-execute.*\n\n# Flower Trellis 1\.0 工作流指南/);
+  assert.match(compactStdHook, /无论压缩前还是压缩后/);
+  assert.match(compactStdHook, /已有有效提交授权且工作区未偏离已确认计划，复核状态后直接收尾/);
+  assert.match(compactStdHook, /未展示过计划则提交或推送后补列实际清单/);
+  assert.match(compactStdHook, /活跃 `ftl loop` 中保持自动续跑与本地 `ftl loop commit`/);
+
+  // compact + 超长 workflow.md 截断组合：同时保留顶部压缩提示与截断提示，且总长受控。
+  fs.writeFileSync(workflowPath, `# Huge Workflow\n\nDo not call EnterPlanMode.\n\n${hugeLines}\n`, "utf8");
+  const compactHugeHook = runSessionStartHook({ target: outer, stdinData: { source: "compact" }, env: {} }).hookSpecificOutput.additionalContext;
+  assert.match(compactHugeHook, /<workflow>\n> \*\*压缩续跑提示\*\*：.*Do NOT re-execute.*\n\n# Huge Workflow/);
+  assert.match(compactHugeHook, /\[已截断 — 请阅读 \.trellis\/workflow\.md 查看完整工作流指南\]/);
+  assert.ok(compactHugeHook.length < 7500, `compact + 截断总长应受控在宿主安全线内，实际=${compactHugeHook.length}`);
+  fs.unlinkSync(workflowPath);
+
+  // 经真实 CLI stdin 传入 source=compact（无 workflow.md 时亦能兜底注入，绝不静默丢失）。
+  const compactCliRes = runCli(["hook", "session-start", "--platform", "claude"], {
+    cwd: outer,
+    input: JSON.stringify({ cwd: outer, source: "compact", session_id: "sess-compact" }),
+    env: { TRELLIS_HOOKS: "1", TRELLIS_DISABLE_HOOKS: "0", CLAUDE_NON_INTERACTIVE: "0" },
+  });
+  assert.equal(compactCliRes.status, 0, compactCliRes.stderr);
+  const compactCliCtx = JSON.parse(compactCliRes.stdout).hookSpecificOutput.additionalContext;
+  assert.match(compactCliCtx, /> \*\*压缩续跑提示\*\*：.*Do NOT re-execute/);
+  assert.doesNotMatch(compactCliCtx, /<workflow>/);
 
   // 2. 嵌套无 .trellis 的独立 git 仓库 / worktree（.git 文件）必须停在 .git 边界，不穿透到外层 .trellis。
   const nestedWorktree = path.join(outer, "nested-wt");

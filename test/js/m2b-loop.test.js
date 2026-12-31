@@ -179,9 +179,20 @@ test("M2b DAG 拓扑与 Open Questions 门禁、脏基线隔离（含预暂存�
   assert.equal(n1.task.id, taskA.id);
   assert.equal(n1.resumed, false);
 
-  // 6. 上下文压缩续跑：SessionStart Hook 输出活跃任务循环提示，再次 next 幂等返回 A（resumed: true）
+  // 6. 上下文压缩续跑：SessionStart Hook 输出活跃任务循环提示，compact 时分流为循环专属提示（绝不引流至 ftl-push 人工确认），再次 next 幂等返回 A（resumed: true）
   const hookOut = runSessionStartHook({ target: repo });
   assert.match(hookOut.hookSpecificOutput.additionalContext, new RegExp(`活跃任务循环：已完成 0/4；当前=${taskA.id}`));
+  assert.doesNotMatch(hookOut.hookSpecificOutput.additionalContext, /压缩续跑提示/);
+
+  const compactHookOut = runSessionStartHook({ target: repo, stdinData: { source: "compact" } });
+  const compactCtx = compactHookOut.hookSpecificOutput.additionalContext;
+  assert.match(compactCtx, /压缩续跑提示（`ftl loop` 自动推进中）/);
+  assert.match(compactCtx, /切勿停下等人工确认或转入 `ftl-push`/);
+  assert.match(compactCtx, /直接运行 `ftl loop next --json` 断点续跑/);
+  assert.match(compactCtx, /跨子仓时保留原 `--target`/);
+  assert.match(compactCtx, /本地 `ftl loop commit`/);
+  assert.doesNotMatch(compactCtx, /已有有效提交授权/, "活跃 ftl loop 下 compact 不得注入交互态 ftl-push 确认提醒");
+
   const n1Resume = nextLoopTask(repo);
   assert.equal(n1Resume.resumed, true);
   assert.equal(n1Resume.task.id, taskA.id);
@@ -1840,6 +1851,64 @@ test("M2b 红队风险细分：revise_modified/failed 独立归类、默认模�
   assert.equal(forcedStrict.redTeamStatus, "failed");
   assert.equal(forcedStrict.redTeamNotice, null);
   assert.equal(getLoopStatus(repo).summary.commits[0].redTeamStatus, "failed");
+});
+
+test("M2b 活跃循环下的 SessionStart(compact) 在 <workflow> 顶部注入循环专属续跑提示、子目录保留 --target 且绝不打断自动推进", (t) => {
+  const { repo, git } = makeTempGitRepo(t, "flower-m2b-compact-wf-");
+  const wfPath = path.join(repo, ".trellis", "workflow.md");
+  fs.writeFileSync(wfPath, "# Flower Trellis 1.0 工作流指南\n\nEnterPlanMode 禁令生效。\n", "utf8");
+  const subDir = path.join(repo, "packages", "sub");
+  fs.mkdirSync(subDir, { recursive: true });
+  fs.writeFileSync(path.join(subDir, "README.md"), "# sub\n", "utf8");
+  git(["add", ".trellis/workflow.md", "packages/sub/README.md"]);
+  git(["commit", "-m", "chore: add workflow and subdir"]);
+
+  const task = createReadyTask(repo, { slug: "compact-loop", title: "Compact Loop Task" });
+  const started = startLoop(repo, { tasks: [task.id] });
+  assert.equal(started.ok, true);
+  nextLoopTask(repo);
+
+  const compactWithWf = runSessionStartHook({
+    target: repo,
+    stdinData: { source: "COMPACT" },
+  }).hookSpecificOutput.additionalContext;
+  assert.match(
+    compactWithWf,
+    /<workflow>\n> \*\*压缩续跑提示（`ftl loop` 自动推进中）\*\*：.*切勿停下等人工确认或转入 `ftl-push`.*ftl loop next --json.*ftl loop commit.*\n\n# Flower Trellis 1\.0 工作流指南/,
+  );
+  assert.doesNotMatch(compactWithWf, /已有有效提交授权/);
+
+  // 子目录触发 compact 时，提示中的续跑命令必须携带项目根 --target，确保在子目录直接执行也能找到循环。
+  const canonicalRepo = fs.realpathSync(repo);
+  const subCompactCtx = runSessionStartHook({
+    cwd: subDir,
+    stdinData: { cwd: subDir, source: "compact" },
+  }).hookSpecificOutput.additionalContext;
+  const expectedTargetCmd = `ftl loop next --target ${JSON.stringify(canonicalRepo)} --json`;
+  assert.ok(subCompactCtx.includes(expectedTargetCmd), `子目录续跑命令应包含 ${expectedTargetCmd}，实际=${subCompactCtx}`);
+  assert.match(subCompactCtx, /本地 `ftl loop commit`/);
+  // 真实从子目录执行带 --target 的 CLI 续跑命令，验证不会报“当前没有已启动的任务循环”。
+  const subResumeCli = spawnSync(
+    process.execPath,
+    [CLI, "loop", "next", "--target", canonicalRepo, "--json"],
+    { cwd: subDir, encoding: "utf8", env: { ...process.env, FLOWER_NO_TELEMETRY: "1", FLOWER_NO_UPDATE_CHECK: "1" } },
+  );
+  assert.equal(subResumeCli.status, 0, subResumeCli.stderr);
+  const subResumeData = JSON.parse(subResumeCli.stdout);
+  assert.equal(subResumeData.resumed, true);
+  assert.equal(subResumeData.task.id, task.id);
+
+  // 停止循环后再触发 compact，应自动切回普通交互态压缩提示。
+  stopLoop(repo, { reset: true });
+  const afterStopCompact = runSessionStartHook({
+    target: repo,
+    stdinData: { source: "compact" },
+  }).hookSpecificOutput.additionalContext;
+  assert.match(
+    afterStopCompact,
+    /<workflow>\n> \*\*压缩续跑提示\*\*：.*无论压缩前还是压缩后.*已有有效提交授权.*\n\n# Flower Trellis 1\.0 工作流指南/,
+  );
+  assert.doesNotMatch(afterStopCompact, /压缩续跑提示（`ftl loop` 自动推进中）/);
 });
 
 
