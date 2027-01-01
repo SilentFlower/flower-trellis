@@ -67,15 +67,19 @@ test("M2a 14 个核心 ftl-* Skill 预算、触发词与零 .trellis/scripts/ �
     return ftPush.slice(start, end);
   };
   const precheck = pushStep("### Step 1：", "### Step 2：");
-  assert.match(precheck, /```bash[\s\S]*?ftl task list --json[\s\S]*?```/, "ftl-push 预检代码块必须列出全部未完结任务（当前指针为空不代表没有未归档任务）");
-  assert.match(pushStep("### Step 3：", "### Step 4："), /- \*\*任务归档\*\*：.*收尾归档 <id>.*阶段性保留 <id>/, "ftl-push 提交计划模板必须有任务归档栏");
+  assert.match(precheck, /```bash[\s\S]*?ftl task list --all --json[\s\S]*?```/, "ftl-push 预检代码块必须用 --all 列出全部未归档任务（含 in_progress 与滞留 completed）");
+  const scopeRules = pushStep("### Step 2：", "### Step 3：");
+  assert.match(scopeRules, /收尾归档（默认）[\s\S]*?\[上线后验证\]/, "ftl-push 必须明确仅剩非编码观察项时默认收尾自动归档");
+  assert.match(scopeRules, /补归档已完成[\s\S]*?ftl task archive <id>/, "ftl-push 必须覆盖滞留 completed 任务的补归档规则");
+  assert.match(pushStep("### Step 3：", "### Step 4："), /- \*\*任务归档\*\*：.*收尾归档 <id>.*补归档已完成 <id>.*阶段性保留 <id>/, "ftl-push 提交计划模板必须区分收尾归档、补归档已完成与阶段性保留");
   const archiveGate = pushStep("0. **执行前二次状态复核与收尾任务归档**", "1. **当工作区无无关预暂存文件时**");
   assert.match(archiveGate, /任何归档、暂存或提交写入之前/, "归档结论检查必须覆盖不经过 git add 的提交路径");
   assert.match(archiveGate, /跳过 Step 3 时也不例外/, "直接授权提交时也必须检查归档结论");
   assert.match(archiveGate, /直接授权提交本轮改动.*确属收尾则直接归档/, "直接授权提交时必须自动归档已收尾任务");
   assert.match(archiveGate, /漏写收尾归档.*重新请用户确认一次/, "已展示计划漏写归档时不得自行追加到已确认范围之外");
-  assert.match(archiveGate, /ftl task list --json.*仍为 `in_progress` 且 `isCurrent` 与预检时一致/, "归档前必须复核目标任务未被另一窗口接手");
-  assert.match(archiveGate, /显式执行 `ftl task complete <id>`/, "归档必须显式绑定任务 ID");
+  assert.match(archiveGate, /ftl task list --all --json[\s\S]*?仍为 `in_progress` 且 `isCurrent` 与预检时一致/, "归档前必须复核目标任务未被另一窗口接手");
+  assert.match(archiveGate, /显式执行 `ftl task complete <id>`/, "in_progress 归档必须显式绑定任务 ID");
+  assert.match(archiveGate, /仍为 `completed` 后显式执行 `ftl task archive <id>`/, "滞留 completed 补归档必须复核状态并显式绑定任务 ID");
   const receipt = pushStep("5. **未展示过计划时补列清单**", "## 反模式");
   assert.match(receipt, /第一次回复必须补列实际提交清单，不等后续发版或部署结束/, "直接授权跳过计划时，提交后必须立即补列清单");
   assert.match(receipt, /git show --name-status.*逐个文件.*不得只写“N 个文件”/, "补列清单必须取自真实提交并逐个列出文件");
@@ -86,7 +90,9 @@ test("M2a 14 个核心 ftl-* Skill 预算、触发词与零 .trellis/scripts/ �
   const ftLoop = rendered.files.get(".claude/skills/ftl-loop/SKILL.md").toString("utf8");
   assert.match(ftLoop, /多仓边界/, "ftl-loop 必须诚实声明单 Git 仓库边界");
   assert.match(ftLoop, /--allow-empty-prd/, "ftl-loop 必须说明空 PRD 门禁及显式豁免参数");
-  assert.match(ftLoop, /chore\(task\): archive completed loop tasks/, "ftl-loop 必须说明终态自动归档本地提交");
+  assert.match(ftLoop, /单任务随提即归档/, "ftl-loop 必须说明单任务提交即归档语义");
+  assert.match(ftLoop, /即使仅剩最后一项也务必再跑一次以收敛循环终态/, "ftl-loop 必须在命令清单提醒最后一项提交后再跑一次 ftl loop next 收敛终态");
+  assert.match(ftLoop, /chore\(task\): archive completed loop tasks/, "ftl-loop 必须说明终态兜底归档本地提交");
 
   const ftCheck = rendered.files.get(".claude/skills/ftl-check/SKILL.md").toString("utf8");
   assert.match(ftCheck, /主路径 vs 兜底防线/, "ftl-check 必须包含主路径与兜底防线分栏审视");
@@ -147,6 +153,7 @@ test("M2a 14 个核心 ftl-* Skill 预算、触发词与零 .trellis/scripts/ �
   assert.match(ftDesign, /无事不填栏、克制加粗/, "ftl-design 必须约束开工 Brief 省略空栏并克制加粗");
   assert.match(ftDesign, /一次性写入 `prd\.md`/, "ftl-design 必须要求落盘设计时一次性补齐空骨架 prd.md 且不做开发期双份同步");
   assert.match(workflowText, /详设落盘 `design\.md`、对话只给一屏「开工 Brief」拍板/, "workflow.md 尺度二必须与 ftl-design 的开工 Brief 拍板口径一致");
+  assert.match(workflowText, /默认自动归档.*确认通过当轮主动 `ftl task complete <id>` 归档/, "workflow.md 尺度二必须明确交付默认自动归档与验证通过当轮归档规则");
   assert.match(workflowText, /自然加粗点明对用户的影响，不套表/, "workflow.md 尺度一必须要求对改变用法或拒绝操作的限制自然加粗且不套表");
   assert.match(ftPrd, /ftl-design/, "ftl-prd 必须显式标明普通技术方案/重构计划应走 ftl-design");
   for (const [label, text] of [

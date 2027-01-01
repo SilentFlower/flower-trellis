@@ -21,7 +21,7 @@ import { ProjectStore } from "../../plugin/state/project-store.js";
 import { readActiveLoopSummary } from "../loop/index.js";
 import { canonicalRealpath, isWithinRoot } from "../sync/hash.js";
 import { lintProjectSpecs } from "./spec-lint.js";
-import { countCompletedUnarchivedTasks, getCurrentTask } from "./task.js";
+import { countCompletedUnarchivedTasks, getCurrentTask, listTasks } from "./task.js";
 
 const VALID_TELEMETRY_PLATFORMS = new Set(["claude", "codex"]);
 // 单次 SessionStart 注入 workflow.md 的安全字符上限：既覆盖 1.0 模板（~1.9K 字符，预算 ≤6 KB），
@@ -406,6 +406,26 @@ function summarizeUnarchivedCompletedTasks(projectRoot) {
   }
 }
 
+/**
+ * 统计 `.trellis/tasks/` 顶层除当前活跃指针之外仍处于 `in_progress` 的滞留任务，全健康或仅当前任务时静默。
+ *
+ * @param {string} projectRoot 项目根目录
+ * @param {string|null} currentTaskId 当前活跃任务 ID
+ * @returns {string|null} 滞留提醒行；无滞留返回 null
+ */
+function summarizeOtherUnfinishedTasks(projectRoot, currentTaskId) {
+  try {
+    const otherInProgress = listTasks(projectRoot).tasks
+      .filter((item) => item.status === "in_progress" && item.id !== currentTaskId);
+    if (otherInProgress.length === 0) return null;
+    const sample = otherInProgress.slice(0, 3).map((item) => item.id).join(", ");
+    const suffix = otherInProgress.length > 3 ? ", ..." : "";
+    return `未归档进行中任务：${otherInProgress.length} 个（${sample}${suffix}）。若已验收完结，请运行 \`ftl task complete <id>\` 归档。`;
+  } catch {
+    return null;
+  }
+}
+
 function readLocalUpdateHint(projectRoot, options = {}) {
   const env = options.env || process.env;
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
@@ -568,6 +588,12 @@ export function runSessionStartHook(options = {}) {
 
   const unarchivedTasksLine = summarizeUnarchivedCompletedTasks(projectRoot);
   if (unarchivedTasksLine) lines.push(unarchivedTasksLine);
+
+  const otherUnfinishedLine = summarizeOtherUnfinishedTasks(
+    projectRoot,
+    currentTask.status === "active" ? currentTask.id : null,
+  );
+  if (otherUnfinishedLine) lines.push(otherUnfinishedLine);
 
   const loopSummary = readActiveLoopSummary(projectRoot);
   const workingDir = (typeof stdinData.cwd === "string" && stdinData.cwd.trim() ? stdinData.cwd.trim() : null)

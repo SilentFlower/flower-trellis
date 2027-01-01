@@ -20,7 +20,7 @@ import {
   stopLoopRedTeamJob,
   waitLoopRedTeamJob,
 } from "../core/loop/index.js";
-import { normalizeTaskId } from "../core/runtime/task.js";
+import { countCompletedUnarchivedTasks, normalizeTaskId } from "../core/runtime/task.js";
 import { hasHelpFlag } from "../lib/cli-args.js";
 import {
   buildUnknownRedTeamSubcommandError,
@@ -731,7 +731,10 @@ export async function loop(argv = []) {
         console.log(`✓ 循环已收敛（status=${res.status}，完成 ${s.completed}/${s.total}，失败 ${s.failed}，阻塞 ${s.blocked}）`);
         for (const c of s.commits) {
           const warn = formatCommittedRedTeamWarning(c.redTeamStatus);
-          console.log(`  - ${c.id}: ${c.commitSha.slice(0, 8)}${warn ? `  ${warn}` : ""}`);
+          const archTag = c.archivedTo
+            ? (c.archiveCommitted ? ` [归档:${c.archivedTo}]` : ` [仅磁盘归档:${c.archivedTo}${c.archiveReason ? ` (${c.archiveReason})` : ""}]`)
+            : "";
+          console.log(`  - ${c.id}: ${c.commitSha.slice(0, 8)}${archTag}${warn ? `  ${warn}` : ""}`);
         }
         const ar = res.archiveResult;
         if (ar) {
@@ -832,8 +835,17 @@ export async function loop(argv = []) {
       if (opts.json) {
         console.log(JSON.stringify(res, null, 2));
       } else {
-        console.log(`✓ 已本地提交任务 ${res.taskId}: ${res.commitSha.slice(0, 8)}（共 ${res.committedFiles.length} 个文件，commit-only 未推送）`);
+        if (res.archived && res.archiveCommitted) {
+          console.log(`✓ 已本地提交任务 ${res.taskId}（已归档 → ${res.archivedTo}）: ${res.commitSha.slice(0, 8)}（共 ${res.committedFiles.length} 个文件，commit-only 未推送）`);
+        } else if (res.archived) {
+          const reasonNote = res.archiveReason ? `，原因:${res.archiveReason}` : "";
+          console.log(`✓ 已本地提交任务 ${res.taskId}: ${res.commitSha.slice(0, 8)}（共 ${res.committedFiles.length} 个文件，commit-only 未推送；任务目录已仅磁盘归档 → ${res.archivedTo}${reasonNote}）`);
+        } else {
+          const reasonNote = res.archiveReason ? `（${res.archiveReason}）` : "";
+          console.log(`✓ 已本地提交任务 ${res.taskId}: ${res.commitSha.slice(0, 8)}（共 ${res.committedFiles.length} 个文件，commit-only 未推送；⚠ 未归档${reasonNote}）`);
+        }
         if (res.redTeamNotice) console.log(`  ${res.redTeamNotice}`);
+        console.log("  下一步: ftl loop next");
       }
       return;
     }
@@ -858,8 +870,21 @@ export async function loop(argv = []) {
 
     if (sub === "stop") {
       const res = stopLoop(opts.target, { reset: opts.reset });
-      if (opts.json) console.log(JSON.stringify(res, null, 2));
-      else console.log(opts.reset ? `✓ 已重置循环状态（removed=${res.removed}）` : `✓ 循环状态:${res.status}`);
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        console.log(opts.reset ? `✓ 已重置循环状态（removed=${res.removed}）` : `✓ 循环状态:${res.status}`);
+        try {
+          const unarchived = countCompletedUnarchivedTasks(opts.target);
+          if (unarchived.count > 0) {
+            const sample = unarchived.ids.slice(0, 3).join(", ");
+            const suffix = unarchived.count > 3 ? ", ..." : "";
+            console.log(`  提示: 仍有 ${unarchived.count} 项已完成未归档任务（${sample}${suffix}），可运行 ftl task archive --completed 归档`);
+          }
+        } catch {
+          // 停止循环后只读探测失败不影响主流程。
+        }
+      }
       return;
     }
 

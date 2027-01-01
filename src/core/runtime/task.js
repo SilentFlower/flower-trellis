@@ -9,6 +9,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { isPidAlive } from "../channel/process-tree.js";
 import {
   assertOrdinaryProjectRoot,
   atomicWriteFile,
@@ -20,6 +21,7 @@ import {
 const TASKS_ROOT_REL = ".trellis/tasks";
 const CURRENT_TASK_REL = ".trellis/.current-task";
 const LOOP_STATE_REL = ".trellis/.runtime/loop/state.json";
+const LOOP_ARCHIVE_LOCK_REL = ".trellis/.runtime/loop/archive.lock";
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,80}$/;
 const DATED_PREFIX_RE = /^\d{2}-\d{2}-/;
 const PRD_HEADING_RE = /^#{1,6}(?:\s|$)/;
@@ -55,6 +57,33 @@ function readRunningLoopStateSafe(realRoot) {
     if (!fs.existsSync(abs)) return null;
     const parsed = JSON.parse(fs.readFileSync(abs, "utf8"));
     return parsed && typeof parsed === "object" && parsed.status === "running" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 探测 `.trellis/.runtime/loop/archive.lock` 是否正由存活进程持有，防止手工归档与循环提交/终态归档并发踩踏。
+ *
+ * @param {string} realRoot 项目根规范路径
+ * @returns {number|null} 持有锁的存活进程 PID；无有效锁返回 null
+ */
+function readAliveLoopArchiveLockPid(realRoot) {
+  try {
+    const lockAbs = resolveSafeProjectPath(realRoot, LOOP_ARCHIVE_LOCK_REL, { expectKind: "file" });
+    if (!fs.existsSync(lockAbs)) return null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(lockAbs, "utf8"));
+      if (Number.isInteger(parsed?.pid) && parsed.pid > 0 && isPidAlive(parsed.pid)) {
+        return parsed.pid;
+      }
+      return null;
+    } catch {
+      // 刚创建尚未写完内容的锁文件（2 秒内）视为正在初始化，拒绝抢占竞争窗口。
+      const stat = fs.lstatSync(lockAbs);
+      if (Date.now() - stat.mtimeMs < 2000) return -1;
+      return null;
+    }
   } catch {
     return null;
   }
@@ -391,11 +420,25 @@ export function archiveTask(projectRoot, options = {}) {
   }
   const info = resolveSafeTaskDir(realRoot, options.id);
   if (!options?.allowDuringLoop) {
+    // 若循环提交或终态归档正在持锁写盘，先拦截手工归档，消除取得锁至写盘之间的并发窗口。
+    const lockPid = readAliveLoopArchiveLockPid(realRoot);
+    if (lockPid !== null) {
+      const pidNote = lockPid > 0 ? `（pid=${lockPid}）` : "（锁初始化中）";
+      throw new Error(
+        `当前有 ftl loop 提交或归档正在执行中${pidNote}，请等待完成后再手动归档`,
+      );
+    }
     const runningLoop = readRunningLoopStateSafe(realRoot);
     if (runningLoop && Object.prototype.hasOwnProperty.call(runningLoop.tasks || {}, info.id)) {
-      throw new Error(
-        `任务 ${info.id} 正由运行中的 ftl loop 托管，请待循环结束或执行 ftl loop stop 后再归档`,
-      );
+      const loopTask = runningLoop.tasks[info.id];
+      const isLockedInLoop = runningLoop.currentTaskId === info.id
+        || loopTask?.status !== "completed"
+        || Boolean(runningLoop.pendingArchive);
+      if (isLockedInLoop) {
+        throw new Error(
+          `任务 ${info.id} 正由运行中的 ftl loop 托管，请待循环结束或执行 ftl loop stop 后再归档`,
+        );
+      }
     }
   }
   if (!fs.existsSync(info.absPath)) {

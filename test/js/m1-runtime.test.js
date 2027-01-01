@@ -146,6 +146,26 @@ test("M1 ftl hook session-start 支持 Claude/Codex 双端零 Python 运行、�
   const alertCtx = runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext;
   assert.match(alertCtx, /待清理：1 处错误、0 处警告（如 guides\/broken\.md）/);
   assert.match(alertCtx, /待归档已完成任务：1 个（12-15-hook-smoke）/);
+  assert.doesNotMatch(alertCtx, /未归档进行中任务：/);
+
+  // 1c-2. 顶层存在非当前活跃指针指向的 in_progress 任务时，SessionStart 精准输出 1 行提醒，并忽略无 task.json 的 unknown 目录。
+  const strandedA = createTask(outer, { slug: "stranded-a", title: "Stranded A", now: new Date("2026-12-16T00:00:00Z") });
+  const strandedB = createTask(outer, { slug: "stranded-b", title: "Stranded B", now: new Date("2026-12-16T00:00:00Z") });
+  fs.mkdirSync(path.join(outer, ".trellis", "tasks", "12-16-legacy-no-json"), { recursive: true });
+  // 当前指针指向 stranded-b 时，仅提醒另一项 stranded-a，绝不误报 unknown 目录或当前任务本身。
+  const otherActiveCtx = runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext;
+  assert.match(otherActiveCtx, /未归档进行中任务：1 个（12-16-stranded-a）。/);
+  assert.doesNotMatch(otherActiveCtx, /12-16-legacy-no-json/);
+  // 清空 .current-task 后，两项 in_progress 均被提醒，且清理后恢复静默。
+  clearCurrentTask(outer);
+  const noPtrCtx = runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext;
+  assert.match(noPtrCtx, /当前任务：无。/);
+  assert.match(noPtrCtx, /未归档进行中任务：2 个（12-16-stranded-a, 12-16-stranded-b）。/);
+  completeTask(outer, { id: strandedA.id, now: new Date("2026-12-16T00:00:00Z") });
+  completeTask(outer, { id: strandedB.id, now: new Date("2026-12-16T00:00:00Z") });
+  fs.rmSync(path.join(outer, ".trellis", "tasks", "12-16-legacy-no-json"), { recursive: true, force: true });
+  const clearedCtx = runSessionStartHook({ target: outer, env: {} }).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(clearedCtx, /未归档进行中任务：/);
 
   // 1d. `.trellis/workflow.md` 单一真相源直注、Plan Mode 禁令去重/兜底、超长 6000 字符截断与仓外软链防泄露。
   const workflowPath = path.join(outer, ".trellis", "workflow.md");

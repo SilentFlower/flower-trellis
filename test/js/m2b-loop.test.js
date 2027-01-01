@@ -213,12 +213,18 @@ test("M2b DAG 拓扑与 Open Questions 门禁、脏基线隔离（含预暂存�
     "提交失败必须回滚 task.json 状态",
   );
 
-  // 8. A 正常提交：仅提交 feat-a.js，3 个受保护脏基线文件原封不动（包含 wip-staged.js 仍处于暂存态）
+  // 8. A 正常提交：仅提交 feat-a.js 与当前任务归档文件，3 个受保护脏基线文件原封不动（包含 wip-staged.js 仍处于暂存态）
   const cmA = commitLoopTask(repo, { message: "feat(a): add feat-a" });
   assert.ok(cmA.commitSha);
-  assert.deepEqual(cmA.committedFiles, ["feat-a.js"]);
+  assert.equal(cmA.archived, true);
+  assert.equal(cmA.archiveCommitted, true);
+  assert.deepEqual(
+    cmA.committedFiles,
+    [`${cmA.archivedTo}/prd.md`, `${cmA.archivedTo}/task.json`, "feat-a.js"].sort(),
+  );
   const showA = git(["show", "--name-status", "--format=", "HEAD"]).trim();
-  assert.equal(showA, "A\tfeat-a.js", "本地 commit-only 严禁把预暂存 wip-staged.js 混进提交");
+  assert.match(showA, /^A\tfeat-a\.js$/m, "本地 commit-only 必须提交自有业务代码");
+  assert.doesNotMatch(showA, /wip-staged\.js/, "本地 commit-only 严禁把预暂存 wip-staged.js 混进提交");
   const afterAStatus = git(["status", "--porcelain"]);
   assert.match(afterAStatus, /^M  wip-staged\.js$/m);
   assert.match(afterAStatus, /^ M wip-unstaged\.js$/m);
@@ -245,10 +251,15 @@ test("M2b DAG 拓扑与 Open Questions 门禁、脏基线隔离（含预暂存�
   fs.writeFileSync(path.join(repo, "feat-d.js"), "export const d = 1;\n", "utf8");
   assert.throws(() => commitLoopTask(repo, { message: "feat(d): should fail drift" }), /受保护脏基线文件发生漂移/);
 
-  // 恢复 shared-failed.js 原内容后，D 正常提交（不包含 shared-failed.js）
+  // 恢复 shared-failed.js 原内容后，D 正常提交（包含 D 自身归档但不包含 shared-failed.js）
   fs.writeFileSync(path.join(repo, "shared-failed.js"), "export const broken = true;\n", "utf8");
   const cmD = commitLoopTask(repo, { message: "feat(d): add feat-d" });
-  assert.deepEqual(cmD.committedFiles, ["feat-d.js"]);
+  assert.equal(cmD.archived, true);
+  assert.equal(cmD.archiveCommitted, true);
+  assert.deepEqual(
+    cmD.committedFiles,
+    [`${cmD.archivedTo}/prd.md`, `${cmD.archivedTo}/task.json`, "feat-d.js"].sort(),
+  );
 
   // 11. 再次 next 收敛为 finished_with_blocks（完成 2/4，失败 1，阻塞 1）
   const done = nextLoopTask(repo);
@@ -309,13 +320,16 @@ test("M2b 红队门禁绑定（mode + diff 指纹 + 2 轮硬停损）与真实 C
   assert.equal(getLoopStatus(repo).redTeamStatus, "stale");
   assert.throws(() => commitLoopTask(repo, { message: "feat: stale diff" }), /代码又发生变动/);
 
-  // 恢复至受审版本 v = 2 后，指纹重新匹配，顺利本地提交（并核对实际 Git 提交内 task.json 为 completed）
+  // 恢复至受审版本 v = 2 后，指纹重新匹配，顺利本地提交（并核对实际 Git 提交内已归档且 task.json 为 completed）
   fs.writeFileSync(path.join(repo, "core.js"), "export const v = 2;\n", "utf8");
   const cm = commitLoopTask(repo, { message: "feat: pass red-team" });
   assert.ok(cm.committedFiles.includes("core.js"));
+  assert.equal(cm.archived, true);
+  assert.equal(cm.archiveCommitted, true);
   assert.ok(cm.committedFiles.includes(`${task1.path}/task.json`));
-  const committedTaskJson = JSON.parse(git(["show", `HEAD:${task1.path}/task.json`]));
-  assert.equal(committedTaskJson.status, "completed", "必须真实提交进 Git HEAD，而非仅工作区更新");
+  assert.ok(cm.committedFiles.includes(`${cm.archivedTo}/task.json`));
+  const committedTaskJson = JSON.parse(git(["show", `HEAD:${cm.archivedTo}/task.json`]));
+  assert.equal(committedTaskJson.status, "completed", "必须真实提交进 Git HEAD 归档路径，而非仅工作区更新");
 
   // 6. 真实 CLI 子进程验证 `ftl loop status --json` 与 `ftl loop stop --reset`
   const stCli = spawnSync(process.execPath, [CLI, "loop", "status", "--target", repo, "--json"], {
@@ -447,7 +461,12 @@ test("M2b Round 1 红队 10 项 P1 回归：--files 目录拦截、部分提交�
   fs.writeFileSync(path.join(webRoot, "btn.js"), "export const btn = 1;\n", "utf8");
   fs.writeFileSync(path.join(apiRoot, "other.js"), "export const api = 2;\n", "utf8");
   const webCommit = commitLoopTask(webRoot, { message: "feat(web): add btn" });
-  assert.deepEqual(webCommit.committedFiles, ["apps/web/btn.js"]);
+  assert.equal(webCommit.archived, true);
+  assert.equal(webCommit.archiveCommitted, true);
+  assert.deepEqual(
+    webCommit.committedFiles,
+    [`apps/web/${webCommit.archivedTo}/prd.md`, `apps/web/${webCommit.archivedTo}/task.json`, "apps/web/btn.js"].sort(),
+  );
 
   // 6. P1-8：CLI 参数缺值（--files "" 与 --max-fix-rounds 缺值后接 --require-red-team）直接拒绝
   const emptyFilesCli = spawnSync(process.execPath, [CLI, "loop", "commit", "--files", "", "--target", webRoot], {
@@ -593,7 +612,18 @@ test("M2b Codex #5/#6 回归：--files 严禁脱离自有审查集合、活跃�
     runRedTeamImpl: async () => ({ exitCode: 0, verdict: "PASS", sessionId: "s-c5-2", output: "VERDICT: PASS" }),
   });
   const okCommit = commitLoopTask(repo, { files: ["task1.js"], message: "feat(t1): exact owned commit" });
-  assert.deepEqual(okCommit.committedFiles.sort(), [`${t1.path}/task.json`, "task1.js"]);
+  assert.equal(okCommit.archived, true);
+  assert.equal(okCommit.archiveCommitted, true);
+  assert.deepEqual(
+    okCommit.committedFiles.sort(),
+    [
+      `${t1.path}/prd.md`,
+      `${t1.path}/task.json`,
+      `${okCommit.archivedTo}/prd.md`,
+      `${okCommit.archivedTo}/task.json`,
+      "task1.js",
+    ].sort(),
+  );
   assert.deepEqual(okCommit.promotedLeftovers, []);
   assert.equal(fs.existsSync(path.join(repo, "unrelated-before-next.txt")), true);
 });
@@ -912,8 +942,12 @@ test("M2b 红队门禁二分、ftl loop commit --force 真 CLI 放行、位置�
   );
   assert.equal(cliFreeCommit.status, 0, cliFreeCommit.stderr);
   assert.match(cliFreeCommit.stdout, /已本地提交任务/);
+  assert.match(cliFreeCommit.stdout, /已归档 → \.trellis\/tasks\/archive\//);
+  assert.match(cliFreeCommit.stdout, /下一步: ftl loop next/);
   assert.match(cliFreeCommit.stdout, /未启用 --require-red-team 已按分诊放行/);
-  assert.equal(git(["show", "--name-only", "--format=", "HEAD"]).trim(), "free.js");
+  const freeHeadFiles = git(["show", "--name-only", "--format=", "HEAD"]).trim().split("\n");
+  assert.ok(freeHeadFiles.includes("free.js"));
+  assert.ok(freeHeadFiles.some((f) => f.includes(`/archive/`) && f.endsWith(`${tFree.id}/task.json`)));
   assert.equal(nextLoopTask(repo).status, "completed");
 
   // 场景 B：启用 --require-red-team 时，REVISE 硬阻断；传 --force 真 CLI 成功放行（不再静默忽略 --force）
@@ -1244,21 +1278,25 @@ test("M2b 空骨架 PRD 启动门禁、--allow-empty-prd 豁免、已完成免�
   assert.equal(JSON.parse(allowedCli.stdout).ok, true);
 });
 
-test("M2b 循环终态自动归档入库：已追踪/未追踪/A+AM 暂存任务、.gitignore 防单边删除、hook 失败/超时无损回滚与两类崩溃自愈", async (t) => {
-  // 场景 1：混合已追踪任务 + 未跟踪新任务 + 预暂存 A/AM 任务 + 失败/阻塞任务 + 无关 wip-staged/unstaged/notes.tmp
+test("M2b 循环终态兜底归档入库（预完成/历史遗留任务）：已追踪/未追踪/A+AM 暂存任务、.gitignore 防单边删除、hook 失败/超时无损回滚与两类崩溃自愈", async (t) => {
+  // 场景 1：混合预完成未归档（已追踪 + 未追踪 + 预暂存 A/AM）+ 失败/阻塞任务 + 无关 wip-staged/unstaged/notes.tmp
   {
     const { repo, git } = makeTempGitRepo(t, "flower-m2b-term-arch-");
     const tTracked = createReadyTask(repo, { slug: "tracked-old", title: "Tracked Old" });
     fs.writeFileSync(path.join(repo, tTracked.path, "design.md"), "# Tracked Design\n", "utf8");
     git(["add", tTracked.path]);
     git(["commit", "-m", "chore: track old task"]);
+    completeTask(repo, { id: tTracked.id, archive: false });
 
     const tUntracked = createReadyTask(repo, { slug: "untracked-new", title: "Untracked New" });
+    completeTask(repo, { id: tUntracked.id, archive: false });
+
     const tStaged = createReadyTask(repo, { slug: "staged-am", title: "Staged AM" });
     fs.writeFileSync(path.join(repo, tStaged.path, "design.md"), "# Design v1 (staged)\n", "utf8");
     git(["add", `${tStaged.path}/prd.md`, `${tStaged.path}/design.md`]);
     // 制造 AM 状态：工作区 design.md 继续更新为 v2
     fs.writeFileSync(path.join(repo, tStaged.path, "design.md"), "# Design v2 (worktree)\n", "utf8");
+    completeTask(repo, { id: tStaged.id, archive: false });
 
     const tFail = createReadyTask(repo, { slug: "will-fail", title: "Will Fail" });
     const tBlocked = createReadyTask(repo, { slug: "will-block", title: "Will Block" });
@@ -1277,21 +1315,9 @@ test("M2b 循环终态自动归档入库：已追踪/未追踪/A+AM 暂存任务
     assert.equal(started.ok, true);
 
     nextLoopTask(repo);
-    fs.writeFileSync(path.join(repo, "f1.js"), "export const f1 = 1;\n", "utf8");
-    commitLoopTask(repo, { message: "feat(t1): tracked task" });
-
-    nextLoopTask(repo);
-    fs.writeFileSync(path.join(repo, "f2.js"), "export const f2 = 2;\n", "utf8");
-    commitLoopTask(repo, { message: "feat(t2): untracked task" });
-
-    nextLoopTask(repo);
-    fs.writeFileSync(path.join(repo, "f3.js"), "export const f3 = 3;\n", "utf8");
-    commitLoopTask(repo, { message: "feat(t3): staged AM task" });
-
-    nextLoopTask(repo);
     failLoopTask(repo, { reason: "deliberate failure" });
 
-    // 终态跃迁：自动归档 3 个已完成任务并做一笔精确本地提交；失败与阻塞任务留顶层；无关脏文件 100% 不动
+    // 终态跃迁：兜底自动归档 3 个预完成未归档任务并做一笔精确本地提交；失败与阻塞任务留顶层；无关脏文件 100% 不动
     const terminal = nextLoopTask(repo);
     assert.equal(terminal.status, "finished_with_blocks");
     assert.equal(terminal.archiveResult.committed, true);
@@ -1338,11 +1364,9 @@ test("M2b 循环终态自动归档入库：已追踪/未追踪/A+AM 暂存任务
     fs.writeFileSync(path.join(repo, ".gitignore"), ".trellis/tasks/\n", "utf8");
     git(["add", ".gitignore"]);
     git(["commit", "-m", "chore: ignore tasks"]);
+    completeTask(repo, { id: tFull.id, archive: false });
 
     assert.equal(startLoop(repo, { tasks: [tFull.id] }).ok, true);
-    nextLoopTask(repo);
-    fs.writeFileSync(path.join(repo, "ig1.js"), "export const x = 1;\n", "utf8");
-    commitLoopTask(repo, { message: "feat: ig1" });
     const headBefore = git(["rev-parse", "HEAD"]).trim();
     const done = nextLoopTask(repo);
     assert.equal(done.status, "completed");
@@ -1359,11 +1383,9 @@ test("M2b 循环终态自动归档入库：已追踪/未追踪/A+AM 暂存任务
     git2(["add", ".gitignore"]);
     git2(["commit", "-m", "chore: track task and ignore secret"]);
     fs.writeFileSync(path.join(repo2, tPartial.path, "local.secret"), "secret\n", "utf8");
+    completeTask(repo2, { id: tPartial.id, archive: false });
 
     assert.equal(startLoop(repo2, { tasks: [tPartial.id] }).ok, true);
-    nextLoopTask(repo2);
-    fs.writeFileSync(path.join(repo2, "p1.js"), "export const p = 1;\n", "utf8");
-    commitLoopTask(repo2, { message: "feat: p1" });
     const headBefore2 = git2(["rev-parse", "HEAD"]).trim();
     const done2 = nextLoopTask(repo2);
     assert.equal(done2.status, "completed");
@@ -1379,14 +1401,12 @@ test("M2b 循环终态自动归档入库：已追踪/未追踪/A+AM 暂存任务
     fs.writeFileSync(path.join(repo, tHook.path, "design.md"), "# Staged Blob V1\n", "utf8");
     git(["add", `${tHook.path}/prd.md`, `${tHook.path}/design.md`]);
     fs.writeFileSync(path.join(repo, tHook.path, "design.md"), "# Worktree V2\n", "utf8");
+    completeTask(repo, { id: tHook.id, archive: false });
 
     fs.writeFileSync(path.join(repo, "wip-staged.js"), "export const s = 77;\n", "utf8");
     git(["add", "wip-staged.js"]);
 
     assert.equal(startLoop(repo, { tasks: [tHook.id] }).ok, true);
-    nextLoopTask(repo);
-    fs.writeFileSync(path.join(repo, "hk.js"), "export const hk = 1;\n", "utf8");
-    commitLoopTask(repo, { message: "feat: hk" });
 
     // 3a. pre-commit 钩子拒绝提交
     const hookPath = path.join(repo, ".git", "hooks", "pre-commit");
@@ -1414,10 +1434,8 @@ test("M2b 循环终态自动归档入库：已追踪/未追踪/A+AM 暂存任务
     // 3b. 阻塞 pre-commit 钩子触发超时回滚（gitCommitTimeoutMs）并整树回收孙进程 sleep
     const { repo: repoTo, git: gitTo } = makeTempGitRepo(t, "flower-m2b-arch-timeout-");
     const tTo = createReadyTask(repoTo, { slug: "hook-timeout", title: "Hook Timeout" });
+    completeTask(repoTo, { id: tTo.id, archive: false });
     assert.equal(startLoop(repoTo, { tasks: [tTo.id] }).ok, true);
-    nextLoopTask(repoTo);
-    fs.writeFileSync(path.join(repoTo, "to.js"), "export const to = 1;\n", "utf8");
-    commitLoopTask(repoTo, { message: "feat: to" });
 
     const grandchildPidFile = path.join(repoTo, "hook-grandchild.pid");
     const slowHook = path.join(repoTo, ".git", "hooks", "pre-commit");
@@ -1447,10 +1465,8 @@ test("M2b 循环终态自动归档入库：已追踪/未追踪/A+AM 暂存任务
     // 4a. 目录搬迁后崩溃 + 活跃并发进程保护：另一存活进程持有 ownerPid 时拒绝抢占，退出后再由重入接管
     const { repo, git } = makeTempGitRepo(t, "flower-m2b-arch-crash-move-");
     const tMove = createReadyTask(repo, { slug: "crash-move", title: "Crash Move" });
+    completeTask(repo, { id: tMove.id, archive: false });
     assert.equal(startLoop(repo, { tasks: [tMove.id] }).ok, true);
-    nextLoopTask(repo);
-    fs.writeFileSync(path.join(repo, "cm.js"), "export const cm = 1;\n", "utf8");
-    commitLoopTask(repo, { message: "feat: cm" });
 
     assert.throws(
       () => nextLoopTask(repo, {
@@ -1504,20 +1520,16 @@ test("M2b 循环终态自动归档入库：已追踪/未追踪/A+AM 暂存任务
 
     const tA = createReadyTask(repoMix, { slug: "mix-commit", title: "Mix Commit" });
     gitMix(["add", `${tA.path}/prd.md`]);
+    completeTask(repoMix, { id: tA.id, archive: false });
 
     const tB = createReadyTask(repoMix, { slug: "mix-ignored", title: "Mix Ignored" });
     fs.writeFileSync(path.join(repoMix, tB.path, "design.md"), "# B Staged Blob\n", "utf8");
     gitMix(["add", `${tB.path}/design.md`]);
     fs.writeFileSync(path.join(repoMix, tB.path, "design.md"), "# B Worktree V2\n", "utf8");
     fs.writeFileSync(path.join(repoMix, tB.path, "local.secret"), "top-secret\n", "utf8");
+    completeTask(repoMix, { id: tB.id, archive: false });
 
     assert.equal(startLoop(repoMix, { tasks: [tA.id, tB.id] }).ok, true);
-    nextLoopTask(repoMix);
-    fs.writeFileSync(path.join(repoMix, "ma.js"), "export const a = 1;\n", "utf8");
-    commitLoopTask(repoMix, { message: "feat: ma" });
-    nextLoopTask(repoMix);
-    fs.writeFileSync(path.join(repoMix, "mb.js"), "export const b = 1;\n", "utf8");
-    commitLoopTask(repoMix, { message: "feat: mb" });
 
     // 先在提交成功后人为占用 .git/index.lock 触发索引清理失败 → 必须报错并保留 pendingArchive 供重试
     const indexLockPath = path.join(repoMix, ".git", "index.lock");
@@ -1909,6 +1921,428 @@ test("M2b 活跃循环下的 SessionStart(compact) 在 <workflow> 顶部注入�
     /<workflow>\n> \*\*压缩续跑提示\*\*：.*无论压缩前还是压缩后.*已有有效提交授权.*\n\n# Flower Trellis 1\.0 工作流指南/,
   );
   assert.doesNotMatch(afterStopCompact, /压缩续跑提示（`ftl loop` 自动推进中）/);
+});
+
+test("M2b 单任务随提即归档全边界：中途停下发版零滞留、AM+原路径忽略(--no-index)、跨任务手工归档隔离、回滚/冲突/合并拦截、并发锁与三类崩溃自愈", async (t) => {
+  // 场景 1：3 任务队列中途做完 2 个即去发版（已追踪 + AM 预暂存 + 第 3 个待做），前 2 个在各自 commit 中即已归档入库且零额外归档提交
+  {
+    const { repo, git } = makeTempGitRepo(t, "flower-m2b-inline-mid-");
+    const tTracked = createReadyTask(repo, { slug: "mid-tracked", title: "Mid Tracked" });
+    fs.writeFileSync(path.join(repo, tTracked.path, "design.md"), "# Mid Design\n", "utf8");
+    git(["add", tTracked.path]);
+    git(["commit", "-m", "chore: track mid task"]);
+
+    const tStaged = createReadyTask(repo, { slug: "mid-staged-am", title: "Mid Staged AM" });
+    fs.writeFileSync(path.join(repo, tStaged.path, "design.md"), "# Staged V1\n", "utf8");
+    git(["add", `${tStaged.path}/prd.md`, `${tStaged.path}/design.md`]);
+    fs.writeFileSync(path.join(repo, tStaged.path, "design.md"), "# Worktree V2\n", "utf8");
+
+    const tDeferred = createReadyTask(repo, { slug: "mid-deferred", title: "Mid Deferred" });
+
+    fs.writeFileSync(path.join(repo, "wip-staged.js"), "export const s = 9;\n", "utf8");
+    git(["add", "wip-staged.js"]);
+    fs.writeFileSync(path.join(repo, "notes.tmp"), "untouched\n", "utf8");
+
+    assert.equal(startLoop(repo, { tasks: [tTracked.id, tStaged.id, tDeferred.id] }).ok, true);
+
+    nextLoopTask(repo);
+    fs.writeFileSync(path.join(repo, "f1.js"), "export const f1 = 1;\n", "utf8");
+    const cm1 = commitLoopTask(repo, { message: "feat(mid): first task" });
+    assert.equal(cm1.archived, true);
+    assert.equal(cm1.archiveCommitted, true);
+    assert.equal(fs.existsSync(path.join(repo, tTracked.path)), false, "第一个任务提交后必须立即离开顶层");
+    assert.equal(fs.existsSync(path.join(repo, cm1.archivedTo, "task.json")), true);
+    assert.equal(JSON.parse(git(["show", `HEAD:${cm1.archivedTo}/task.json`])).status, "completed");
+
+    nextLoopTask(repo);
+    fs.writeFileSync(path.join(repo, "f2.js"), "export const f2 = 2;\n", "utf8");
+    const cm2 = commitLoopTask(repo, { message: "feat(mid): second task" });
+    assert.equal(cm2.archived, true);
+    assert.equal(cm2.archiveCommitted, true);
+    assert.equal(git(["show", `HEAD:${cm2.archivedTo}/design.md`]).trim(), "# Worktree V2");
+    assert.equal(fs.existsSync(path.join(repo, tStaged.path)), false);
+    assert.equal(fs.existsSync(path.join(repo, tDeferred.path)), true, "未做的第 3 个任务仍留顶层");
+
+    const statusMid = git(["status", "--porcelain"]);
+    assert.match(statusMid, /^M  wip-staged\.js$/m, "无关预暂存 wip-staged.js 必须原样保留");
+    assert.match(statusMid, /^\?\? notes\.tmp$/m, "无关未追踪 notes.tmp 必须原样保留");
+    assert.doesNotMatch(statusMid, new RegExp(tStaged.id), "已归档 A/AM 任务旧暂存必须清理干净");
+    assert.doesNotMatch(statusMid, new RegExp(tTracked.id));
+
+    // 中途停下来发版：此时已完成 2 个任务早已归档入库，不需要额外归档提交；再跑完第 3 个时终态也不产生多余归档提交
+    nextLoopTask(repo);
+    fs.writeFileSync(path.join(repo, "f3.js"), "export const f3 = 3;\n", "utf8");
+    const cm3 = commitLoopTask(repo, { message: "feat(mid): third task" });
+    assert.equal(cm3.archived, true);
+    assert.equal(cm3.archiveCommitted, true);
+    const headBeforeTerminal = git(["rev-parse", "HEAD"]).trim();
+    const terminal = nextLoopTask(repo);
+    assert.equal(terminal.status, "completed");
+    assert.equal(terminal.archiveResult.reason, "nothing_to_archive");
+    assert.equal(git(["rev-parse", "HEAD"]).trim(), headBeforeTerminal, "全部任务随提即归档后终态不应多出额外归档提交");
+  }
+
+  // 场景 2（P1-5）：同一文件同时具有 AM 暂存态 + 原路径 .gitignore（.trellis/tasks/*/local.secret），必须由 --no-index 拦截防泄露，且不污染后续任务 t2
+  {
+    const { repo, git } = makeTempGitRepo(t, "flower-m2b-inline-ign-am-");
+    const tSecret = createReadyTask(repo, { slug: "secret-am", title: "Secret AM" });
+    const tNext = createReadyTask(repo, { slug: "after-secret", title: "After Secret" });
+
+    // 先暂存 local.secret，再补 .gitignore 规则，再修改工作区制造 AM 状态
+    fs.writeFileSync(path.join(repo, tSecret.path, "local.secret"), "staged-secret-v1\n", "utf8");
+    git(["add", `${tSecret.path}/local.secret`]);
+    fs.writeFileSync(path.join(repo, ".gitignore"), ".trellis/tasks/*/local.secret\n", "utf8");
+    git(["add", ".gitignore"]);
+    git(["commit", "--only", "-m", "chore: ignore top-level task secrets", "--", ".gitignore"]);
+    fs.writeFileSync(path.join(repo, tSecret.path, "local.secret"), "worktree-secret-v2\n", "utf8");
+
+    assert.equal(startLoop(repo, { tasks: [tSecret.id, tNext.id] }).ok, true);
+    nextLoopTask(repo);
+    fs.writeFileSync(path.join(repo, "safe-code.js"), "export const ok = 1;\n", "utf8");
+    const cmSecret = commitLoopTask(repo, { message: "feat: safe code only" });
+    assert.equal(cmSecret.archived, true);
+    assert.equal(cmSecret.archiveCommitted, false);
+    assert.equal(cmSecret.archiveReason, "gitignored");
+    assert.deepEqual(cmSecret.committedFiles, ["safe-code.js"]);
+    const committed1 = git(["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]);
+    assert.doesNotMatch(committed1, /local\.secret/, "AM 暂存且命中原路径 .gitignore 的敏感文件绝不可在移入 archive 后泄露入库");
+    assert.equal(git(["show", `:${tSecret.path}/local.secret`]).trim(), "staged-secret-v1", "未入库归档不得擅自清掉原暂存区 blob");
+
+    // 后续任务 tNext 提交时绝不混入 tSecret 仅磁盘归档产生的 archive 目录文件
+    nextLoopTask(repo);
+    fs.writeFileSync(path.join(repo, "next-code.js"), "export const n = 2;\n", "utf8");
+    const cmNext = commitLoopTask(repo, { message: "feat: next task isolated" });
+    assert.equal(cmNext.archived, true);
+    assert.equal(cmNext.archiveCommitted, true);
+    assert.equal(cmNext.committedFiles.some((f) => f.includes(tSecret.id)), false, "tNext 提交绝不可混入 tSecret 的归档目录");
+  }
+
+  // 场景 3（P1-4 + archiveTask 精准锁）：B 活跃期间手工归档已 completed 的 A 放行，且 B 的默认提交与红队指纹绝不混入 A 的归档目录
+  {
+    const { repo, git } = makeTempGitRepo(t, "flower-m2b-inline-cross-arch-");
+    const tDone = createReadyTask(repo, { slug: "cross-a", title: "Cross A" });
+    completeTask(repo, { id: tDone.id, archive: false });
+    const tActive = createReadyTask(repo, { slug: "cross-b", title: "Cross B" });
+    const tPending = createReadyTask(repo, { slug: "cross-c", title: "Cross C" });
+
+    assert.equal(startLoop(repo, { tasks: [tDone.id, tActive.id, tPending.id] }).ok, true);
+    const nB = nextLoopTask(repo);
+    assert.equal(nB.task.id, tActive.id);
+
+    // 活跃任务与 pending 任务仍锁定，但已完成且非当前的 tDone 放行手工归档
+    assert.throws(() => archiveTask(repo, { id: tActive.id }), /运行中的 ftl loop/);
+    assert.throws(() => archiveTask(repo, { id: tPending.id }), /运行中的 ftl loop/);
+    const archivedA = archiveTask(repo, { id: tDone.id });
+    assert.match(archivedA.to, new RegExp(`\\.trellis/tasks/archive/\\d{4}-\\d{2}/${tDone.id}$`));
+
+    fs.writeFileSync(path.join(repo, "b-work.js"), "export const b = 1;\n", "utf8");
+    const resumedB = nextLoopTask(repo);
+    assert.deepEqual(resumedB.ownedFiles, ["b-work.js"], "手工归档 A 的目录绝不可进入 B 的 ownedFiles 或红队指纹");
+    const cmB = commitLoopTask(repo, { message: "feat(b): isolated commit" });
+    assert.equal(cmB.committedFiles.some((f) => f.includes(tDone.id)), false, "B 提交绝不可夹带 A 的手工归档目录");
+    assert.equal(git(["show", "--name-only", "--format=", "HEAD"]).includes(tDone.id), false);
+  }
+
+  // 场景 4：pre-commit 拒绝完整回滚（含 AM 暂存 blob）、dest_exists 降级不阻断代码提交、MERGE_HEAD 搬移前拦截与 ftl loop stop 遗留提示
+  if (process.platform !== "win32") {
+    const { repo, git } = makeTempGitRepo(t, "flower-m2b-inline-rollback-");
+    const tRb = createReadyTask(repo, { slug: "rb-am", title: "Rollback AM" });
+    fs.writeFileSync(path.join(repo, tRb.path, "design.md"), "# Blob V1\n", "utf8");
+    git(["add", `${tRb.path}/prd.md`, `${tRb.path}/design.md`]);
+    fs.writeFileSync(path.join(repo, tRb.path, "design.md"), "# Worktree V2\n", "utf8");
+    fs.writeFileSync(path.join(repo, "wip-staged.js"), "export const keep = 1;\n", "utf8");
+    git(["add", "wip-staged.js"]);
+
+    assert.equal(startLoop(repo, { tasks: [tRb.id] }).ok, true);
+    nextLoopTask(repo);
+    fs.writeFileSync(path.join(repo, "rb-feat.js"), "export const rb = 1;\n", "utf8");
+
+    // 4a. MERGE_HEAD 存在时搬移前即拒绝，目录留在顶层不动
+    const mergeHeadPath = path.join(repo, ".git", "MERGE_HEAD");
+    fs.writeFileSync(mergeHeadPath, `${git(["rev-parse", "HEAD"]).trim()}\n`, "utf8");
+    assert.throws(() => commitLoopTask(repo, { message: "feat: during merge" }), /MERGE_HEAD/);
+    fs.unlinkSync(mergeHeadPath);
+    assert.equal(fs.existsSync(path.join(repo, tRb.path)), true);
+
+    // 4b. pre-commit 拒绝后完整回滚目录、task.json、AM 暂存 blob 与 wip-staged.js
+    const hookPath = path.join(repo, ".git", "hooks", "pre-commit");
+    fs.writeFileSync(hookPath, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    assert.throws(() => commitLoopTask(repo, { message: "feat: rejected by hook" }), /git commit 失败/);
+    fs.unlinkSync(hookPath);
+
+    assert.equal(fs.existsSync(path.join(repo, tRb.path)), true, "pre-commit 拒绝后任务目录必须移回顶层");
+    assert.equal(JSON.parse(fs.readFileSync(path.join(repo, tRb.path, "task.json"), "utf8")).status, "in_progress");
+    assert.equal(git(["show", `:${tRb.path}/design.md`]).trim(), "# Blob V1", "AM 暂存 blob 必须 100% 保留");
+    assert.equal(fs.readFileSync(path.join(repo, tRb.path, "design.md"), "utf8").trim(), "# Worktree V2");
+    assert.match(git(["status", "--porcelain"]), /^M  wip-staged\.js$/m);
+    assert.doesNotMatch(git(["status", "--porcelain"]), /archive\//);
+
+    // 4c. 归档目标已存在（dest_exists）时降级 archive: false，放行代码提交并在 stop 时给出遗留提醒
+    const month = new Date().toISOString().slice(0, 7);
+    const clashDir = path.join(repo, ".trellis", "tasks", "archive", month, tRb.id);
+    fs.mkdirSync(clashDir, { recursive: true });
+    const cmClash = commitLoopTask(repo, { message: "feat: dest clash fallback" });
+    assert.equal(cmClash.archived, false);
+    assert.equal(cmClash.archiveCommitted, false);
+    assert.equal(cmClash.archiveReason, "dest_exists");
+    assert.equal(fs.existsSync(path.join(repo, tRb.path)), true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(repo, tRb.path, "task.json"), "utf8")).status, "completed");
+
+    const stopCli = spawnSync(process.execPath, [CLI, "loop", "stop", "--target", repo], {
+      encoding: "utf8",
+      env: { ...process.env, FLOWER_NO_TELEMETRY: "1" },
+    });
+    assert.equal(stopCli.status, 0, stopCli.stderr);
+    assert.match(stopCli.stdout, /仍有 1 项已完成未归档任务/);
+    assert.match(stopCli.stdout, /ftl task archive --completed/);
+  }
+
+  // 场景 5（P1-1 / P1-2 / P1-3）：并发锁阻塞、提交前硬中断（add -N 后 & unborn HEAD add 后）还原、索引清理失败自愈、无 committedSha 范围自愈与 HEAD 歧义 fail-closed
+  {
+    // 5a. 提交前硬中断（add -N 后、git commit 前崩溃）+ 并发 archive.lock / ownerPid 保护
+    const { repo, git } = makeTempGitRepo(t, "flower-m2b-inline-crash-a-");
+    const tCrashA = createReadyTask(repo, { slug: "crash-win-a", title: "Crash Window A" });
+    const tPreDoneLock = createReadyTask(repo, { slug: "done-for-lock", title: "Done For Lock" });
+    completeTask(repo, { id: tPreDoneLock.id, archive: false });
+    assert.equal(startLoop(repo, { tasks: [tCrashA.id, tPreDoneLock.id] }).ok, true);
+    nextLoopTask(repo);
+    fs.writeFileSync(path.join(repo, "win-a.js"), "export const a = 1;\n", "utf8");
+
+    assert.throws(
+      () => commitLoopTask(repo, {
+        message: "feat: crash before commit",
+        onBeforeGitCommit() {
+          throw new Error("simulated SIGKILL after add -N");
+        },
+      }),
+      /simulated SIGKILL after add -N/,
+    );
+    // 此时目录已移走且 add -N 已写入索引，pendingCommit 留在 state.json
+    assert.equal(fs.existsSync(path.join(repo, tCrashA.path)), false);
+
+    // 另一存活进程持有 archive.lock 时，并发 next 与手工 archiveTask 均被拒绝
+    const lockFile = path.join(repo, ".trellis/.runtime/loop/archive.lock");
+    const stateFile = path.join(repo, ".trellis/.runtime/loop/state.json");
+    const livePeer = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { stdio: "ignore" });
+    t.after(() => { try { livePeer.kill("SIGKILL"); } catch {} });
+    fs.writeFileSync(lockFile, `${JSON.stringify({ pid: livePeer.pid, startedAt: new Date().toISOString() })}\n`, "utf8");
+    assert.throws(() => nextLoopTask(repo), /循环提交或归档正由另一进程执行中/);
+    assert.throws(() => archiveTask(repo, { id: tPreDoneLock.id }), /正在执行中/);
+    fs.unlinkSync(lockFile);
+
+    // pendingCommit.ownerPid 存活时并发 next 亦拒绝误回滚
+    const stA = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    stA.tasks[tCrashA.id].pendingCommit.ownerPid = livePeer.pid;
+    fs.writeFileSync(stateFile, `${JSON.stringify(stA, null, 2)}\n`, "utf8");
+    assert.throws(() => nextLoopTask(repo), /提交正由另一进程执行中/);
+
+    const peerDone = new Promise((resolve) => livePeer.once("exit", resolve));
+    livePeer.kill("SIGKILL");
+    await peerDone;
+
+    // 5a-2（P1-5）：刚创建的 0 字节空锁在初始化宽限期内不可被并发进程误删抢占（覆盖 next/fail/stop/archiveTask）
+    fs.writeFileSync(lockFile, "", "utf8");
+    assert.throws(() => nextLoopTask(repo), /锁初始化中/);
+    assert.throws(() => failLoopTask(repo, { reason: "during init lock" }), /锁初始化中/);
+    assert.throws(() => stopLoop(repo), /锁初始化中/);
+    assert.throws(() => archiveTask(repo, { id: tPreDoneLock.id }), /锁初始化中/);
+    assert.equal(fs.existsSync(lockFile), true, "初始化宽限期内的空锁绝不可被并发进程误删");
+    fs.unlinkSync(lockFile);
+
+    // 死进程释放后，重跑 nextLoopTask → 确认 HEAD === baseHead，清理 add -N 索引痕迹、移回目录并恢复 in_progress
+    const resumedA = nextLoopTask(repo);
+    assert.equal(resumedA.resumed, true);
+    assert.equal(resumedA.task.id, tCrashA.id);
+    assert.equal(fs.existsSync(path.join(repo, tCrashA.path)), true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(repo, tCrashA.path, "task.json"), "utf8")).status, "in_progress");
+    assert.doesNotMatch(git(["status", "--porcelain"]), /archive\//, "add -N 遗留索引痕迹必须被彻底清理");
+    assert.match(git(["status", "--porcelain"]), /^\?\? win-a\.js$/m);
+
+    // 5a-3（P1-4）：活锁同时阻断 failLoopTask / stopLoop / stopLoop(--reset)
+    const livePeer2 = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { stdio: "ignore" });
+    t.after(() => { try { livePeer2.kill("SIGKILL"); } catch {} });
+    fs.writeFileSync(lockFile, `${JSON.stringify({ pid: livePeer2.pid, startedAt: new Date().toISOString() })}\n`, "utf8");
+    assert.throws(() => failLoopTask(repo, { reason: "concurrent fail" }), /循环状态变更正由另一进程执行中/);
+    assert.throws(() => stopLoop(repo), /循环状态变更正由另一进程执行中/);
+    assert.throws(() => stopLoop(repo, { reset: true }), /循环状态变更正由另一进程执行中/);
+    fs.unlinkSync(lockFile);
+    const peer2Done = new Promise((resolve) => livePeer2.once("exit", resolve));
+    livePeer2.kill("SIGKILL");
+    await peer2Done;
+
+    // 5a-4（P1-2）：提交与同步回滚时 index.lock 同时阻塞 git reset → 必须报错并保留 pendingCommit 供解锁后 next 补清索引
+    const idxLockA = path.join(repo, ".git", "index.lock");
+    assert.throws(
+      () => commitLoopTask(repo, {
+        message: "feat: rollback index lock fail",
+        onBeforeGitCommit() {
+          fs.writeFileSync(idxLockA, "locked\n", "utf8");
+        },
+      }),
+      /回滚清理临时索引失败/,
+    );
+    assert.equal(fs.existsSync(path.join(repo, tCrashA.path)), true, "目录本身仍须先还原回顶层");
+    assert.ok(JSON.parse(fs.readFileSync(stateFile, "utf8")).tasks[tCrashA.id].pendingCommit, "索引清理失败时必须保留 pendingCommit");
+    fs.unlinkSync(idxLockA);
+    const healedIdxA = nextLoopTask(repo);
+    assert.equal(healedIdxA.resumed, true);
+    assert.equal(healedIdxA.task.id, tCrashA.id);
+    assert.equal(JSON.parse(fs.readFileSync(stateFile, "utf8")).tasks[tCrashA.id].pendingCommit, undefined);
+    assert.doesNotMatch(git(["status", "--porcelain"]), /archive\//);
+
+    // 5a-5（P1-3 / Round 2 P2）：真实 git commit 落盘后子进程返回非零退出码 → 必须命中 HEAD 二次核验分支直接收尾，绝不误回滚归档
+    const cmPostFail = commitLoopTask(repo, {
+      message: "feat: commit succeeded before non-zero exit",
+      runGitCommitImpl(cwd, args) {
+        const real = spawnSync("git", args, { cwd, encoding: "utf8" });
+        assert.equal(real.status, 0, real.stderr);
+        return { ...real, status: 1, stderr: "simulated post-commit interrupt" };
+      },
+    });
+    assert.equal(cmPostFail.archived, true);
+    assert.equal(cmPostFail.archiveCommitted, true);
+    assert.equal(fs.existsSync(path.join(repo, tCrashA.path)), false, "HEAD 已落盘时绝不可反向回滚归档目录");
+    assert.equal(getLoopStatus(repo).tasks.find((x) => x.id === tCrashA.id)?.status, "completed");
+
+    // 5b（P1-1 / Round 2 P1-1）：无 HEAD（unborn）仓库中业务文件已有 AM 暂存（V1 暂存、V2 工作区）：
+    //     覆盖“清单落盘后、git add 前中断”与“git add 后中断”两类窗口，next 均须无损还原 V1 暂存与 V2 工作区
+    const unbornDir = fs.mkdtempSync(path.join(os.tmpdir(), "flower-m2b-unborn-crash-"));
+    t.after(() => fs.rmSync(unbornDir, { recursive: true, force: true }));
+    const gitU = (args) => {
+      const r = spawnSync("git", args, { cwd: unbornDir, encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout;
+    };
+    gitU(["init"]);
+    gitU(["config", "user.name", "Tester"]);
+    gitU(["config", "user.email", "tester@example.com"]);
+    fs.mkdirSync(path.join(unbornDir, ".trellis"), { recursive: true });
+    const tUnborn = createReadyTask(unbornDir, { slug: "unborn-a", title: "Unborn A" });
+    assert.equal(startLoop(unbornDir, { tasks: [tUnborn.id] }).ok, true);
+    nextLoopTask(unbornDir);
+    fs.writeFileSync(path.join(unbornDir, "first.js"), "export const first = 'v1-staged';\n", "utf8");
+    gitU(["add", "first.js"]);
+    fs.writeFileSync(path.join(unbornDir, "first.js"), "export const first = 'v2-worktree';\n", "utf8");
+
+    // 先验证“git add 后、git commit 前中断”恢复
+    assert.throws(
+      () => commitLoopTask(unbornDir, {
+        message: "feat: initial unborn",
+        onBeforeGitCommit() {
+          throw new Error("simulated SIGKILL after unborn git add");
+        },
+      }),
+      /simulated SIGKILL after unborn git add/,
+    );
+    const resumedU = nextLoopTask(unbornDir);
+    assert.equal(resumedU.resumed, true);
+    assert.equal(resumedU.task.id, tUnborn.id);
+    assert.equal(fs.existsSync(path.join(unbornDir, tUnborn.path)), true);
+    assert.equal(gitU(["show", ":first.js"]).trim(), "export const first = 'v1-staged';", "无 HEAD 中断恢复必须无损还原原 AM 暂存版本");
+    assert.equal(fs.readFileSync(path.join(unbornDir, "first.js"), "utf8").trim(), "export const first = 'v2-worktree';");
+    assert.doesNotMatch(gitU(["ls-files"]), /archive\//, "无 HEAD 中断恢复后必须清空临时归档暂存路径");
+
+    // 再验证“恢复清单已落盘但 git add 尚未覆盖 AM 暂存（工作区仍与暂存不同）”窗口：重复恢复不得因 git rm --cached 拒删 AM 而卡死
+    const unbornStatePath = path.join(unbornDir, ".trellis/.runtime/loop/state.json");
+    const v1Sha = gitU(["ls-files", "--stage", "first.js"]).trim().split(/\s+/)[1];
+    const unbornState = JSON.parse(fs.readFileSync(unbornStatePath, "utf8"));
+    unbornState.tasks[tUnborn.id].pendingCommit = {
+      ownerPid: null,
+      commitFiles: ["first.js"],
+      message: "feat: pre-add crash",
+      baseHead: null,
+      committedSha: null,
+      unbornAddedPaths: ["first.js"],
+      unbornPrevStaged: [{ mode: "100644", sha: v1Sha, path: "first.js" }],
+      intentPaths: [],
+    };
+    fs.writeFileSync(unbornStatePath, `${JSON.stringify(unbornState, null, 2)}\n`, "utf8");
+    const resumedPreAdd = nextLoopTask(unbornDir);
+    assert.equal(resumedPreAdd.resumed, true);
+    assert.equal(gitU(["show", ":first.js"]).trim(), "export const first = 'v1-staged';", "git add 前中断恢复同样不得丢失原 AM 暂存");
+
+    // 随后正常提交一次，验证无 HEAD 仓库也能随提即归档成功
+    const cmU = commitLoopTask(unbornDir, { message: "feat: initial unborn ok" });
+    assert.equal(cmU.archived, true);
+    assert.equal(cmU.archiveCommitted, true);
+
+    // 5c. 索引清理失败 + 外部前进 HEAD 自愈；以及无 committedSha 范围自愈 + 歧义 HEAD 前进 fail-closed
+    const { repo: repoC, git: gitC } = makeTempGitRepo(t, "flower-m2b-inline-crash-bc-");
+    const tC1 = createReadyTask(repoC, { slug: "crash-c1", title: "Crash C1" });
+    const tC2 = createReadyTask(repoC, { slug: "crash-c2", title: "Crash C2" });
+    const tC3 = createReadyTask(repoC, { slug: "crash-c3", title: "Crash C3" });
+    gitC(["add", `${tC1.path}/prd.md`]);
+    assert.equal(startLoop(repoC, { tasks: [tC1.id, tC2.id, tC3.id] }).ok, true);
+
+    nextLoopTask(repoC);
+    fs.writeFileSync(path.join(repoC, "c1.js"), "export const c1 = 1;\n", "utf8");
+    const idxLockC = path.join(repoC, ".git", "index.lock");
+    let c1Sha = null;
+    assert.throws(
+      () => commitLoopTask(repoC, {
+        message: "feat: c1 with staged prd",
+        onAfterGitCommit({ commitSha }) {
+          c1Sha = commitSha;
+          fs.writeFileSync(idxLockC, "locked\n", "utf8");
+        },
+      }),
+      /清理旧任务暂存索引失败/,
+    );
+    fs.unlinkSync(idxLockC);
+    // 外部终端再推一笔提交，再跑 nextLoopTask → 通过 committedSha 精准自愈并清理 tC1 旧暂存
+    fs.writeFileSync(path.join(repoC, "ext1.txt"), "ext\n", "utf8");
+    gitC(["add", "ext1.txt"]);
+    gitC(["commit", "--only", "-m", "chore: external commit 1", "--", "ext1.txt"]);
+    const nextC2 = nextLoopTask(repoC);
+    assert.equal(nextC2.task.id, tC2.id);
+    assert.equal(getLoopStatus(repoC).tasks.find((x) => x.id === tC1.id)?.commitSha, c1Sha);
+    assert.doesNotMatch(gitC(["status", "--porcelain"]), new RegExp(tC1.id));
+
+    // tC2：模拟 committedSha 未落盘且另一终端推进 HEAD → 由 baseHead..HEAD 范围扫描精准自愈
+    fs.writeFileSync(path.join(repoC, "c2.js"), "export const c2 = 2;\n", "utf8");
+    let c2Sha = null;
+    assert.throws(
+      () => commitLoopTask(repoC, {
+        message: "feat: c2 range heal",
+        onAfterGitCommit({ commitSha }) {
+          c2Sha = commitSha;
+          throw new Error("crash before state flush C2");
+        },
+      }),
+      /crash before state flush C2/,
+    );
+    const statePathC = path.join(repoC, ".trellis/.runtime/loop/state.json");
+    const stC2 = JSON.parse(fs.readFileSync(statePathC, "utf8"));
+    stC2.tasks[tC2.id].pendingCommit.committedSha = null;
+    fs.writeFileSync(statePathC, `${JSON.stringify(stC2, null, 2)}\n`, "utf8");
+    fs.writeFileSync(path.join(repoC, "ext2.txt"), "ext2\n", "utf8");
+    gitC(["add", "ext2.txt"]);
+    gitC(["commit", "--only", "-m", "chore: external commit 2", "--", "ext2.txt"]);
+
+    const nextC3 = nextLoopTask(repoC);
+    assert.equal(nextC3.task.id, tC3.id);
+    assert.equal(getLoopStatus(repoC).tasks.find((x) => x.id === tC2.id)?.commitSha, c2Sha);
+
+    // tC3：提交前崩溃后，另一终端推进了无关提交使 HEAD !== baseHead 且无匹配提交 → fail-closed 报错，绝不误回滚目录
+    fs.writeFileSync(path.join(repoC, "c3.js"), "export const c3 = 3;\n", "utf8");
+    let c3ArchivedTo = null;
+    assert.throws(
+      () => commitLoopTask(repoC, {
+        message: "feat: c3 ambiguous",
+        onBeforeGitCommit({ archivedTo }) {
+          c3ArchivedTo = archivedTo;
+          throw new Error("crash before commit C3");
+        },
+      }),
+      /crash before commit C3/,
+    );
+    fs.writeFileSync(path.join(repoC, "ext3.txt"), "ext3\n", "utf8");
+    gitC(["add", "ext3.txt"]);
+    gitC(["commit", "--only", "-m", "chore: unrelated commit 3", "--", "ext3.txt"]);
+    assert.throws(() => nextLoopTask(repoC), /拒绝自动回滚/);
+    assert.equal(fs.existsSync(path.join(repoC, c3ArchivedTo)), true, "歧义状态下绝不可盲目移回归档目录");
+    assert.ok(JSON.parse(fs.readFileSync(statePathC, "utf8")).tasks[tC3.id].pendingCommit, "歧义状态下必须保留 pendingCommit");
+  }
 });
 
 
