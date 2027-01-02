@@ -4,6 +4,18 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/);提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 规范。
 
+## [1.0.2](https://github.com/SilentFlower/flower-trellis/compare/v1.0.1...v1.0.2) (2027-01-02)
+
+
+### ✨ 新功能 Features
+
+* **loop,task,hook,templates:** 单任务随提即归档并收口任务默认自动归档闭环 ([b6770f9](https://github.com/SilentFlower/flower-trellis/commit/b6770f93dd11f7a3a9deaee1aa91752230b46894))
+
+
+### 🧰 维护 Maintenance
+
+* **trellis:** 同步本仓框架版本至 1.0.1 ([a4c4da0](https://github.com/SilentFlower/flower-trellis/commit/a4c4da0980b67913605ba0b9d635ce3ddd97141b))
+
 ## [1.0.1](https://github.com/SilentFlower/flower-trellis/compare/v1.0.0...v1.0.1) (2026-12-31)
 
 
